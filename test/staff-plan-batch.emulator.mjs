@@ -9,6 +9,7 @@ import { readStaffRouteRemovals } from '../src/lib/server/staff/history.ts';
 import { applyStaffEditorCommand } from '../src/lib/server/staff/editor-commands.ts';
 import { staffRouteRevision } from '../src/lib/server/staff/route-commands.ts';
 import { readStaffEditor } from '../src/lib/server/staff/editor-read.ts';
+import { staffPlanPayload } from '../src/lib/staff/editor-payload.ts';
 
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8181');
 
@@ -54,6 +55,64 @@ test('staff plan rebase preserves driver proofs, applies retry once and rejects 
     await assert.rejects(applyStaffPlanBatch(db,actor,{...body,commandId:id()}),{status:409});
   } finally {
     await Promise.all([route.delete(),db.doc('routeChangeNotifications/'+route.id).delete(),...receiptIds.flatMap(commandId=>[
+      db.doc('rotaStaffCommands/'+commandId).delete(),db.doc('activity_log/staff-'+commandId).delete(),
+    ])]);
+    await deleteApp(app);
+  }
+});
+
+test('pending Lunna checklist defaults allow drafting and reordering a new service',async()=>{
+  const app=initializeApp({projectId:'demo-rotaexata-driver'},'staff-plan-lunna-checklist');
+  const db=getFirestore(app);
+  const service=db.collection('services').doc();
+  const routes=[db.collection('routes').doc(),db.collection('routes').doc()];
+  const actor={userId:'10000000-0000-4000-8000-000000000001',name:'Operador teste'};
+  const origin={id:'origin',placeId:'origin',address:'Origem fictícia',lat:-16.68,lng:-49.25};
+  const stop=number=>{
+    const orderNumber='P-TESTE-'+number;
+    const items=[0,1].map(index=>({id:orderNumber+'-item-'+index,code:'QA',description:'Item fictício',
+      quantity:1,subtotal:10,tipo:'Venda'}));
+    return {...origin,id:'lunna-'+number,placeId:'place-'+number,orderNumber,deliveryStatus:'pending',
+      items,deliveredItemIds:items.map(item=>item.id)};
+  };
+  const [first,second,third]=['01','02','03'].map(stop);
+  const visited={...stop('04'),arrivedAt:Timestamp.now()};
+  const partial=stop('05');
+  partial.deliveredItemIds=partial.deliveredItemIds.slice(0,1);
+  const commandIds=[];
+  const submit=input=>{
+    const commandId=randomUUID();
+    commandIds.push(commandId);
+    return applyStaffPlanBatch(db,actor,staffPlanPayload(commandId,input));
+  };
+  const createDrafts=planned=>({
+    existingPlans:[],
+    newRoutes:planned.map((plannedStops,index)=>({
+      routeId:routes[index].id,plannedStops,
+      data:{name:'Rota '+(index+1),routeKey:index===0?'A':'B',origin,status:'draft',
+        plannedDate:'2026-11-30T14:00:00-03:00',encodedPolyline:'',distanceMeters:4000,duration:'600s'},
+    })),
+    serviceLink:{serviceId:service.id,routeIds:routes.map(route=>route.id),requireUnplanned:true},
+  });
+  try {
+    await service.create({code:'LNS-CHECKLIST-TESTE',source:'lunna',status:'organizing',routeIds:[],
+      allStops:[first,second,third,visited,partial]});
+    for (const blocked of [visited,partial]) {
+      await assert.rejects(submit(createDrafts([[first],[blocked]])),{status:409,code:'staff_route_conflict'});
+    }
+    assert.deepEqual((await service.get()).get('routeIds'),[]);
+
+    const result=await submit(createDrafts([[first],[second,third]]));
+    assert.deepEqual(result.createdRoutes.map(route=>route.routeId),routes.map(route=>route.id));
+    const routeTwo=(await routes[1].get()).get('stops');
+    await submit({existingPlans:[{routeId:routes[1].id,baseStops:routeTwo,plannedStops:[third,second]}]});
+    assert.deepEqual((await routes[1].get()).get('stops').map(item=>item.id),[third.id,second.id]);
+    const projected=(await readStaffEditor(db,{kind:'service',id:service.id})).record.allStops;
+    assert.deepEqual(projected.slice(0,3).map(item=>item.deliveredItemIds),[undefined,undefined,undefined]);
+    assert.deepEqual(projected.slice(3).map(item=>item.deliveredItemIds),[visited.deliveredItemIds,partial.deliveredItemIds]);
+    assert.deepEqual((await service.get()).get('allStops')[0].deliveredItemIds,first.deliveredItemIds);
+  } finally {
+    await Promise.all([service.delete(),...routes.map(route=>route.delete()),...commandIds.flatMap(commandId=>[
       db.doc('rotaStaffCommands/'+commandId).delete(),db.doc('activity_log/staff-'+commandId).delete(),
     ])]);
     await deleteApp(app);

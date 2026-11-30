@@ -6,7 +6,7 @@ import { availableRouteStops } from '../../route-stop-utils.ts';
 import type { PlaceValue } from '../../types';
 import type { StaffEditorRead } from '../../staff/editor-contract.ts';
 
-import { servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
+import { servicePlanningStops,servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
 
 function route(document:DocumentSnapshot,assigned?:PlaceValue[][],excluded:string[]=[],pool?:PlaceValue[]) {
   if (!document.exists) return null;
@@ -23,7 +23,9 @@ function route(document:DocumentSnapshot,assigned?:PlaceValue[][],excluded:strin
 }
 function service(document:DocumentSnapshot) {
   if (!document.exists) return null;
-  const projected=projectStaffService(document.id,document.data()!,true,staffRouteRevision(document.updateTime));
+  const data=document.data()!;
+  const allStops=Array.isArray(data.allStops) ? servicePlanningStops(places(document,'allStops'),data.source):undefined;
+  const projected=projectStaffService(document.id,{...data,allStops},true,staffRouteRevision(document.updateTime));
   return {...projected,allStops:projected.allStops?.filter(stop=>!stop.unlinkedAt)};
 }
 
