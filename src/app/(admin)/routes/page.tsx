@@ -45,6 +45,7 @@ import { loadStaffPageList } from '@/lib/staff/query-pages';
 import { staffRouteDates } from '@/lib/staff/route-dates';
 import { EarningsRequestError } from '@/lib/earnings/session-request';
 import { staffBoardFreshnessHeader,type StaffRouteCommand } from '@/lib/staff/route-contract';
+import { measureStaffBoardOpening,staffBoardOpeningHeader,type StaffBoardOpeningSource } from '@/lib/staff/route-board-timing';
 import type { StaffBoardPage, StaffBoardRoute } from '@/lib/server/staff/route-board';
 import type { Driver, LunnaService } from '@/lib/types';
 import { ServiceCard } from '@/components/routes/service-card';
@@ -135,6 +136,8 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const [isChangeDriverDialogOpen,setIsChangeDriverDialogOpen]=React.useState(false);
   const refreshFromFirestore=React.useRef(new Set<BoardPart>());
   const firstBoard=React.useRef(initialRoutesBoard);
+  const openingMeasurement=React.useRef<string>();
+  const servicesHeading=React.useRef<HTMLHeadingElement>(null);
   const normalizedSearch=searchQuery.trim().toLowerCase();
 
   React.useEffect(()=>{
@@ -152,7 +155,15 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const requestBoardPart=React.useCallback(async <T,>(part:BoardPart,path:string,signal:AbortSignal)=>{
     const requested=refreshFromFirestore.current;
     const force=requested.has(part);
-    const result=await request<T>(path,{signal,...(force ? {headers:{[staffBoardFreshnessHeader]:'firestore'}}:{})});
+    const measurement=part==='independent' ? openingMeasurement.current:undefined;
+    const headers={
+      ...(force ? {[staffBoardFreshnessHeader]:'firestore'}:{}),
+      ...(measurement ? {[staffBoardOpeningHeader]:measurement}:{}),
+    };
+    const result=await request<T>(path,{signal,headers});
+    if (measurement && (result as {openingMeasured?:boolean}).openingMeasured===true) {
+      openingMeasurement.current=undefined;
+    }
     if (force && !signal.aborted) requested.delete(part);
     return result;
   },[request]);
@@ -162,15 +173,20 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
     await Promise.resolve();
     signal.throwIfAborted();
     const initial=firstBoard.current;
-    firstBoard.current=undefined;
+    if (initial!=='firestore' || !autoRefreshServices) firstBoard.current=undefined;
     if (initial==='firestore' && autoRefreshServices) refreshFromFirestore.current.add('services');
-    const data=initial && initial!=='firestore' && autoRefreshServices && !refreshFromFirestore.current.has('services') ? initial:
+    const useInitial=initial && initial!=='firestore' && autoRefreshServices && !refreshFromFirestore.current.has('services');
+    const data=useInitial ? initial:
       await requestBoardPart<StaffBoardPage>('services',pageUrl,signal);
+    signal.throwIfAborted();
+    if (initial==='firestore') firstBoard.current=undefined;
     const result=staffRouteDates<ServicesPage>(data);
     for (const item of result.services) {
       item.routes.sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
     }
-    return {url:pageUrl,result};
+    const openingSource:StaffBoardOpeningSource|undefined=useInitial ? 'supabase':
+      initial==='firestore' && autoRefreshServices ? 'firestore':undefined;
+    return {url:pageUrl,result,openingSource};
   },[pageUrl,requestBoardPart,autoRefreshServices]);
   const serviceQuery=useStaffQuery(readServices,autoRefreshServices ? 10_000:false);
   const page=serviceQuery.data?.url===pageUrl ? serviceQuery.data.result:undefined;
@@ -191,6 +207,13 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
     const lastPage=Math.max(1,Math.ceil(page.total/itemsPerPage));
     if (currentPage>lastPage) setCurrentPage(lastPage);
   },[currentPage,itemsPerPage,page]);
+
+  React.useEffect(()=>{
+    const source=serviceQuery.data?.openingSource;
+    if (!source || !page || !servicesHeading.current || !autoRefreshServices || normalizedSearch || serviceQuery.error) return;
+    const measurement=measureStaffBoardOpening(source);
+    if (measurement) openingMeasurement.current=measurement;
+  },[autoRefreshServices,normalizedSearch,page,serviceQuery.data,serviceQuery.error]);
 
   const readIndependent=React.useCallback(async (signal:AbortSignal)=>({
     query,
@@ -582,7 +605,7 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
         {/* Seção de Serviços Luna */}
         {services.length > 0 && (
           <div className="space-y-4 mb-6">
-            <h2 className="text-lg font-semibold flex items-center gap-2">
+            <h2 ref={servicesHeading} className="text-lg font-semibold flex items-center gap-2">
               <LunnaBadge />
               Serviços Luna ({services.length}{total===undefined ? '':` de ${total}`})
             </h2>
