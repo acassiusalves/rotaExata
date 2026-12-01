@@ -17,12 +17,14 @@ export async function staffBoardResponse(
 ) {
   request.signal.throwIfAborted();
   const opening=request.headers.get(staffBoardOpeningHeader);
+  let openingMeasured=false;
   if (opening && query.part==='independent' && !query.q && actor.boardPilotMember && actor.boardPilotActive &&
       isStaffBoardChrome(request.headers.get('user-agent') ?? '',request.headers.get('sec-ch-ua'))) {
     const sample=parseStaffBoardOpening(opening);
     if (sample) {
       const operator=createHash('sha256').update(actor.scopeId+'/'+actor.userId).digest('hex').slice(0,16);
       console.info('rota_board_chrome_open',JSON.stringify({operator,...sample}));
+      openingMeasured=true;
     }
   }
   const authorized=performance.now();
@@ -45,7 +47,7 @@ export async function staffBoardResponse(
     const {scopeId,sourceProject}=actor;
     after(()=>compareStaffBoard(db,{scopeId,sourceProject},query,result,firestoreMs));
   }
-  const response=privateJson(wrapInitialPage ? wrapInitialPage(result):result);
+  const response=privateJson(wrapInitialPage ? wrapInitialPage(result):openingMeasured ? {...result,openingMeasured}:result);
   const timings=[`auth;dur=${Math.round(authorized-started)}`];
   if (pilot) timings.push(`supabase;dur=${Math.round(pilotMs)}`);
   if (source==='firestore' && !deferOrigin) timings.push(`firestore;dur=${Math.round(firestoreMs)}`);

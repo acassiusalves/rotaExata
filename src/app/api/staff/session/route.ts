@@ -30,6 +30,7 @@ export async function GET(request:Request) {
       } catch (error) {
         request.signal.throwIfAborted();
         console.warn('rota_board_initial_unavailable');
+        return privateJson({...summary,initialRoutesBoard:'firestore'});
       }
     }
     return privateJson(summary);

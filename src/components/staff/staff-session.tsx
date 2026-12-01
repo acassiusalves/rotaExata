@@ -7,6 +7,7 @@ import { EarningsRequestError,EarningsShell,useEarnings } from '@/components/ear
 import { useNativeSession } from '@/components/providers/native-session-provider';
 import { Button } from '@/components/ui/button';
 import { type StaffPage,type StaffRole } from '@/lib/staff/access';
+import { watchStaffBoardOpening } from '@/lib/staff/route-board-timing';
 import type { StaffBoardPage } from '@/lib/server/staff/route-board';
 import { clearStaffWorkspace,staffWorkspaceKey } from '@/lib/staff/workspace';
 import { DriverPasswordForm } from '@/components/driver/driver-password-form';
@@ -65,6 +66,7 @@ export function StaffGate({children}:{children:ReactNode}) {
   useEffect(()=>{
     let checking:AbortController|undefined;
     let includeBoard=pathname==='/routes';
+    const stopOpeningWatch=watchStaffBoardOpening(pathname);
     const hide=()=>{
       renderedLifetime.current?.abort();
       renderedLifetime.current=undefined;
@@ -124,6 +126,7 @@ export function StaffGate({children}:{children:ReactNode}) {
     window.addEventListener('offline',disconnected);
     window.addEventListener('online',foreground);
     return ()=>{
+      stopOpeningWatch?.();
       checking?.abort();
       hide();
       window.clearInterval(timer);

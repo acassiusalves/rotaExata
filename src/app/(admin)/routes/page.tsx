@@ -156,12 +156,14 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
     const requested=refreshFromFirestore.current;
     const force=requested.has(part);
     const measurement=part==='independent' ? openingMeasurement.current:undefined;
-    if (measurement) openingMeasurement.current=undefined;
     const headers={
       ...(force ? {[staffBoardFreshnessHeader]:'firestore'}:{}),
       ...(measurement ? {[staffBoardOpeningHeader]:measurement}:{}),
     };
     const result=await request<T>(path,{signal,headers});
+    if (measurement && (result as {openingMeasured?:boolean}).openingMeasured===true) {
+      openingMeasurement.current=undefined;
+    }
     if (force && !signal.aborted) requested.delete(part);
     return result;
   },[request]);
@@ -171,11 +173,13 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
     await Promise.resolve();
     signal.throwIfAborted();
     const initial=firstBoard.current;
-    firstBoard.current=undefined;
+    if (initial!=='firestore' || !autoRefreshServices) firstBoard.current=undefined;
     if (initial==='firestore' && autoRefreshServices) refreshFromFirestore.current.add('services');
     const useInitial=initial && initial!=='firestore' && autoRefreshServices && !refreshFromFirestore.current.has('services');
     const data=useInitial ? initial:
       await requestBoardPart<StaffBoardPage>('services',pageUrl,signal);
+    signal.throwIfAborted();
+    if (initial==='firestore') firstBoard.current=undefined;
     const result=staffRouteDates<ServicesPage>(data);
     for (const item of result.services) {
       item.routes.sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
