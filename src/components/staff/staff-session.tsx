@@ -7,12 +7,13 @@ import { EarningsRequestError,EarningsShell,useEarnings } from '@/components/ear
 import { useNativeSession } from '@/components/providers/native-session-provider';
 import { Button } from '@/components/ui/button';
 import { type StaffPage,type StaffRole } from '@/lib/staff/access';
+import type { StaffBoardPage } from '@/lib/server/staff/route-board';
 import { clearStaffWorkspace,staffWorkspaceKey } from '@/lib/staff/workspace';
 import { DriverPasswordForm } from '@/components/driver/driver-password-form';
 import { deniedStaffDestination } from '@/lib/staff/driver-redirect';
 import { useAuth } from '@/hooks/auth-context';
 
-type Summary={userId:string;scopeId:string;name:string;role:StaffRole;paths:StaffPage[];revision:number;policyRevision:number;pathAllowed?:boolean;rotaPolicyRevision?:string|null};
+type Summary={userId:string;scopeId:string;name:string;role:StaffRole;paths:StaffPage[];revision:number;policyRevision:number;pathAllowed?:boolean;rotaPolicyRevision?:string|null;initialRoutesBoard?:StaffBoardPage|'firestore'};
 type StaffSession=Summary & ReturnType<typeof useEarnings>;
 const Context=createContext<StaffSession|null>(null);
 
@@ -63,6 +64,7 @@ export function StaffGate({children}:{children:ReactNode}) {
 
   useEffect(()=>{
     let checking:AbortController|undefined;
+    let includeBoard=pathname==='/routes';
     const hide=()=>{
       renderedLifetime.current?.abort();
       renderedLifetime.current=undefined;
@@ -79,8 +81,10 @@ export function StaffGate({children}:{children:ReactNode}) {
       if (checking) return;
       const operation=new AbortController();
       checking=operation;
+      const sessionPath='/api/staff/session?path='+encodeURIComponent(pathname)+(includeBoard ? '&include=routes-board':'');
+      includeBoard=false;
       try {
-        const actor=await request<Summary>('/api/staff/session?path='+encodeURIComponent(pathname),{signal:operation.signal});
+        const actor=await request<Summary>(sessionPath,{signal:operation.signal});
         if (!operation.signal.aborted) {
           knownActor.current=actor;
           if (actor.pathAllowed) renderedLifetime.current ??=new AbortController();

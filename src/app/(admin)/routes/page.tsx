@@ -128,12 +128,13 @@ export default function RoutesPage() {
 
 function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const router = useRouter();
-  const { request,role:userRole }=useStaff();
+  const { request,role:userRole,initialRoutesBoard }=useStaff();
   const [currentPage,setCurrentPage]=React.useState(1);
   const [itemsPerPage,setItemsPerPage]=React.useState(10);
   const [query,setQuery]=React.useState('');
   const [isChangeDriverDialogOpen,setIsChangeDriverDialogOpen]=React.useState(false);
   const refreshFromFirestore=React.useRef(new Set<BoardPart>());
+  const firstBoard=React.useRef(initialRoutesBoard);
   const normalizedSearch=searchQuery.trim().toLowerCase();
 
   React.useEffect(()=>{
@@ -155,14 +156,22 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
     if (force && !signal.aborted) requested.delete(part);
     return result;
   },[request]);
+  const autoRefreshServices=!query && currentPage===1 && itemsPerPage===10;
   const readServices=React.useCallback(async (signal:AbortSignal)=>{
-    const result=staffRouteDates<ServicesPage>(await requestBoardPart<StaffBoardPage>('services',pageUrl,signal));
+    // Give an effect that was cleaned up during mounting a chance to abort before consuming the page.
+    await Promise.resolve();
+    signal.throwIfAborted();
+    const initial=firstBoard.current;
+    firstBoard.current=undefined;
+    if (initial==='firestore' && autoRefreshServices) refreshFromFirestore.current.add('services');
+    const data=initial && initial!=='firestore' && autoRefreshServices && !refreshFromFirestore.current.has('services') ? initial:
+      await requestBoardPart<StaffBoardPage>('services',pageUrl,signal);
+    const result=staffRouteDates<ServicesPage>(data);
     for (const item of result.services) {
       item.routes.sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
     }
     return {url:pageUrl,result};
-  },[pageUrl,requestBoardPart]);
-  const autoRefreshServices=!query && currentPage===1 && itemsPerPage===10;
+  },[pageUrl,requestBoardPart,autoRefreshServices]);
   const serviceQuery=useStaffQuery(readServices,autoRefreshServices ? 10_000:false);
   const page=serviceQuery.data?.url===pageUrl ? serviceQuery.data.result:undefined;
   const services=React.useMemo(()=>page?.services ?? [],[page]);
