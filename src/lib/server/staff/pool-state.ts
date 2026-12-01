@@ -48,5 +48,5 @@ export function servicePoolState(
     ...readableMembers, ...targetPool,
     ...mirrors.filter(({ doc }) => doc.id !== target?.id && (!visibility || visibility.route(doc))).flatMap(row => row.pool),
   ];
-  return { targetPool, members, candidates, mirrors, excluded };
+  return { targetPool, members, planningMembers, candidates, mirrors, excluded };
 }

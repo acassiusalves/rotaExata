@@ -151,14 +151,14 @@ async function preparePoolMove(
   if (status!==plan.expectedStatus) throw new EarningsError(409,'staff_route_conflict');
   if (service?.get('status')==='completed') throw new EarningsError(409,'staff_service_closed');
 
-  const {targetPool,members,candidates,mirrors,excluded}=await poolRouteState(db,tx,target,service,visibility);
+  const {targetPool,planningMembers,candidates,mirrors,excluded}=await poolRouteState(db,tx,target,service,visibility);
   const hasKey=(stop:Partial<PlaceValue>)=>getStopIdentityKey(stop)===move.stopKey;
   const matches=places(target,'stops').filter(hasKey);
   const chosen=allocate ? candidates.find(hasKey) : matches.length===1 ? matches[0]:undefined;
   const keys=new Set(chosen ? poolStopKeys(chosen):[move.stopKey]);
   const samePoint=(stop:PlaceValue)=>poolStopKeys(stop).some(key=>keys.has(key));
   const otherAssigned=mirrors.some(row=>row.doc.id!==target.id && row.stops.some(samePoint));
-  const allCopies=[...members,...mirrors.flatMap(row=>[...row.stops,...row.pool])];
+  const allCopies=[...planningMembers,...mirrors.flatMap(row=>[...row.stops,...row.pool])];
   if (allCopies.some(stop=>samePoint(stop) && stopHasExecution(stop))) {
     throw new EarningsError(409,'staff_stop_execution_exists');
   }
