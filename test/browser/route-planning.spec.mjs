@@ -110,6 +110,32 @@ test('service allocation survives reload and can return through the route page',
   expect(linked.get('logisticsStatus')).toBe('programado');
 });
 
+test('a new Lunna order with the default checklist stays in the service draft after reload', async ({ page, planning }) => {
+  const { service, active, order, first, second, old, pool } = planning;
+  const items = [{id:pool.orderNumber+'-item-0', code:'QA', description:'Item fictício', quantity:1, subtotal:10, tipo:'Venda'}];
+  const preselected = items.map(item => item.id);
+  await Promise.all([
+    service.update({source:'lunna', status:'organizing',
+      allStops:[first, second, old, {...pool, deliveryStatus:'pending', items, deliveredItemIds:preselected}]}),
+    active.update({status:'draft'}),
+    order.update({logisticsStatus:'pendente', rotaExataRouteId:null, rotaExataRouteCode:null}),
+  ]);
+
+  await page.goto(pages.service);
+  const allocated = planResponse(page,'allocate');
+  await drag(page, available(page,pool.customerName), stop(page,first.customerName));
+  const response = await allocated;
+  expect(response.status(), await response.text()).toBe(200);
+  await expect(stop(page,pool.customerName)).toBeVisible();
+  expect((await active.get()).get('stops').filter(item => item.id === pool.id)).toHaveLength(1);
+  expect((await order.get()).get('rotaExataRouteId')).toBeNull();
+  expect((await service.get()).get('allStops').find(item => item.id === pool.id).deliveredItemIds).toEqual(preselected);
+
+  await page.reload();
+  await expect(stop(page,pool.customerName)).toBeVisible();
+  await expect(available(page,pool.customerName)).toHaveCount(0);
+});
+
 test('a rejected allocation leaves the point available', async ({ page, planning }) => {
   const { active, order, pool } = planning;
   await order.update({rotaExataServiceId:'another-fixture-service'});

@@ -358,6 +358,30 @@ test('allocating a service stop clears its availability and corrects the order w
   });
 });
 
+test('the Lunna checklist default never hides execution in a service stop or route copy',async()=>{
+  await withPoolFixture(async ({db,service,active,sibling,item,base,actor,move})=>{
+    const items=[0,1].map(index=>({id:item.orderNumber+'-item-'+index}));
+    const pending={...item,deliveryStatus:'pending',items,deliveredItemIds:items.map(row=>row.id)};
+    const visited={...pending,arrivedAt:Timestamp.now()};
+    const partial={...pending,deliveredItemIds:[items[0].id]};
+    const proof={...item,photoUrl:'/api/driver/media/synthetic-proof'};
+    const cases=[
+      {serviceStop:visited, poolCopy:item},
+      {serviceStop:partial, poolCopy:item},
+      {serviceStop:pending, poolCopy:proof},
+    ];
+    for (const {serviceStop,poolCopy} of cases) {
+      await service.update({source:'lunna',allStops:[serviceStop]});
+      await sibling.update({unassignedStops:[poolCopy]});
+      const body=move(active);
+      await assert.rejects(applyStaffPlanBatch(db,actor,body),{status:409,code:'staff_stop_execution_exists'});
+      assert.deepEqual((await active.get()).get('stops'),[base]);
+      assert.deepEqual((await sibling.get()).get('unassignedStops'),[poolCopy]);
+      assert.equal((await db.doc('rotaStaffCommands/'+body.commandId).get()).exists,false);
+    }
+  });
+});
+
 test('returning an unvisited point to the service pool clears its route link but retains the service',async()=>{
   await withPoolFixture(async ({db,service,active,order,item,actor,move})=>{
     await applyStaffPlanBatch(db,actor,move(active));
