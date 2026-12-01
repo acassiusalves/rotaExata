@@ -1,4 +1,4 @@
-import { requireStaffActor } from '@/lib/server/staff/actor';
+import { requireStaffActor, requireStaffBoardActor } from '@/lib/server/staff/actor';
 import { previewStaffRouteCodes, repairStaffRouteCodes } from '@/lib/server/staff/history-commands';
 import { staffSourceDb } from '@/lib/server/staff/source';
 import { historyRepairQuerySchema, historyRepairSchema } from '@/lib/staff/history-contract';
@@ -18,7 +18,7 @@ export async function GET(request:Request) {
 
 export async function POST(request:Request) {
   try {
-    const actor=await requireStaffActor(request,'routes:repair-codes');
+    const actor=await requireStaffBoardActor(request,'routes:repair-codes');
     const input=historyRepairSchema.safeParse(await readJsonBody(request,20_000));
     if (!input.success) throw new EarningsError(422,'staff_invalid_command');
     return privateJson(await repairStaffRouteCodes(staffSourceDb(actor),actor,input.data));

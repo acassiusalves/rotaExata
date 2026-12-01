@@ -1,11 +1,13 @@
-import { Timestamp, FieldValue } from 'firebase-admin/firestore';
+import { isDeepStrictEqual } from 'node:util';
+import { Timestamp, FieldValue, type DocumentData, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { adminDb } from '@/lib/firebase/admin';
 import { factsHash, plannedFingerprint, protectCompletion, sourceStopKey, timestampIso } from '../../../../functions/src/earnings-source-adapter';
 import { getRouteChangeNotificationFingerprint } from '@/lib/route-change-fingerprint';
 import { activeDriverStop } from '@/lib/driver/runtime-contract';
 import { finishReadiness, routeActionLogLine } from '@/lib/driver/route-lifecycle';
-import type { RouteAssist } from '@/lib/driver/assist-policy';
+import type { RouteAssistAuthority } from '@/lib/server/driver/authority';
+import { recordBoardWrite } from '@/lib/server/staff/route-board-write';
 import { confirmationReplay,deliveryDistanceProblem,deliveryValidation,stopConfirmationProblem } from '@/lib/driver/stop-policy';
 import { getStopIdentityKey } from '@/lib/route-stop-utils';
 import { clearRouteChangeFlags, updateStopByIdentity } from '@/lib/route-stop-reconciliation';
@@ -40,7 +42,7 @@ const actions = z.discriminatedUnion('action', [
   z.object({ action: z.literal('acknowledge'), routeId, fingerprint: z.string().min(1).max(60000) }).strict(),
 ]);
 
-export async function performDriverRouteAction(request: Request, uid: string, authority: {canonical?:boolean;bindMedia?:boolean;assist?:RouteAssist} = {}) {
+export async function performDriverRouteAction(request: Request, uid: string, authority: {canonical?:boolean;bindMedia?:boolean;assist?:RouteAssistAuthority} = {}) {
   if (!adminDb) return Response.json({ code: 'route_unavailable' }, { status: 503 });
   let input: z.infer<typeof actions>;
   try {
@@ -76,6 +78,17 @@ export async function performDriverRouteAction(request: Request, uid: string, au
       const assisted = assist ? { by: assist.staffSourceUid, name: assist.staffName, grantId: assist.grantId, at: now } : null;
       const markRoute = assisted ? { staffAssist: assisted } : {};
       const actorName = assist?.staffName ?? (user.displayName || user.name || 'Motorista');
+      const recordAssistedWrite = assist?.boardPilotTrack ? (
+        updates: [DocumentSnapshot, DocumentData][], receiptId?: string,
+      ) => {
+        const changed = updates.filter(([doc, fields]) => Object.entries(fields).some(
+          ([field, value]) => !isDeepStrictEqual(doc.get(field), value),
+        )).map(([doc]) => doc.ref);
+        if (!changed.length) return;
+        const revisions = updates.map(([doc]) => [doc.ref.path, doc.updateTime?.seconds, doc.updateTime?.nanoseconds]);
+        const id = receiptId ?? factsHash([assist.grantId, input.action, revisions]);
+        recordBoardWrite(db, tx, {userId: assist.staffUserId, boardPilotTrack: true}, 'driver-assist-' + id, changed);
+      } : undefined;
       const logAssist = (eventType: string, action: string) => {
         if (!assist) return;
         tx.create(db.collection('activity_log').doc(), {
@@ -90,20 +103,26 @@ export async function performDriverRouteAction(request: Request, uid: string, au
         if (data.status !== 'dispatched') {
           return { status: 409, body: { code: 'route_invalid_state', routeStatus: typeof data.status === 'string' ? data.status : null } };
         }
-        tx.update(routeRef, { status: 'in_progress', startedAt: now, currentStopIndex: 0, ...markRoute });
+        const routePatch = { status: 'in_progress', startedAt: now, currentStopIndex: 0, ...markRoute };
+        tx.update(routeRef, routePatch);
         tx.set(evidenceRef, { start: { driverUid: uid, plan: plannedFingerprint(data), confirmations: {}, startedAt: now }, completion: null });
         logAssist('route_started', 'Rota iniciada pelo painel em nome do motorista');
+        recordAssistedWrite?.([[routeSnap, routePatch]]);
         return { status: 200, body: { ok: true } };
       }
       if (input.action === 'acknowledge') {
         const noticeRef = db.collection('routeChangeNotifications').doc(input.routeId);
-        const notice = (await tx.get(noticeRef)).data() as RouteChangeNotification | undefined;
+        const noticeSnap = await tx.get(noticeRef);
+        const notice = noticeSnap.data() as RouteChangeNotification | undefined;
         if (!notice || notice.driverId !== uid || getRouteChangeNotificationFingerprint(notice) !== input.fingerprint) {
           return { status: 409, body: { code: 'route_notice_changed' } };
         }
-        tx.update(routeRef, { stops: clearRouteChangeFlags(stops), pendingChanges: false, updatedAt: now });
-        tx.update(noticeRef, { acknowledged: true, acknowledgedAt: now });
+        const routePatch = { stops: clearRouteChangeFlags(stops), pendingChanges: false, updatedAt: now };
+        const noticePatch = { acknowledged: true, acknowledgedAt: now };
+        tx.update(routeRef, routePatch);
+        tx.update(noticeRef, noticePatch);
         logAssist('route_changes_acknowledged', 'Alterações da rota confirmadas pelo painel em nome do motorista');
+        recordAssistedWrite?.([[routeSnap, routePatch], [noticeSnap, noticePatch]]);
         return { status: 200, body: { ok: true } };
       }
       if (input.action === 'finish') {
@@ -114,9 +133,11 @@ export async function performDriverRouteAction(request: Request, uid: string, au
         // Finalização pelo painel usa o tipo de evidência do painel; só há evidência se o motorista confirmou cada parada.
         const completion = protectCompletion({ ...data, ...closed, earningsSourceStart: evidence?.start },
           assist ? 'admin-server-v1' : 'driver-server-v1');
-        tx.update(routeRef, { ...closed, ...markRoute });
+        const routePatch = { ...closed, ...markRoute };
+        tx.update(routeRef, routePatch);
         tx.set(evidenceRef, { completion: completion ?? null }, { merge: true });
         logAssist('route_completed', 'Rota finalizada pelo painel em nome do motorista');
+        recordAssistedWrite?.([[routeSnap, routePatch]]);
         return { status: 200, body: { ok: true } };
       }
 
@@ -178,7 +199,8 @@ export async function performDriverRouteAction(request: Request, uid: string, au
         ? { ...mutation.updatedStop, completedAt:retainedTime, ...(assist ? {}:{editedByDriver:true}),editedAt:now }
         : mutation.updatedStop;
       const updatedStops = mutation.stops.map((stop,index)=>index===mutation.index ? updatedStop:stop);
-      tx.update(routeRef, { stops: updatedStops, currentStopIndex: mutation.index + 1, updatedAt: now, ...markRoute });
+      const routePatch = { stops: updatedStops, currentStopIndex: mutation.index + 1, updatedAt: now, ...markRoute };
+      tx.update(routeRef, routePatch);
       if (prior !== 'completed' && input.patch.deliveryStatus === 'completed') tx.update(userRef, { totalDeliveries: FieldValue.increment(1) });
 
       if (authority.bindMedia) {
@@ -221,6 +243,7 @@ export async function performDriverRouteAction(request: Request, uid: string, au
       }
       const response={updatedStop,stopIndex:mutation.index,wasPreviouslyFinalized};
       if (commandRef) tx.create(commandRef,{digest,response,createdAt:now});
+      recordAssistedWrite?.([[routeSnap, routePatch]], commandRef?.id);
       return { status:200,body:response };
     });
     if (result.status >= 400) {

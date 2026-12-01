@@ -21,6 +21,7 @@ export const staffBoardQuery=z.object({
   q:z.string().trim().toLowerCase().default(''),
 }).strict();
 export type StaffBoardQuery=z.infer<typeof staffBoardQuery>;
+export const staffBoardFreshnessHeader='X-Rota-Board-Freshness';
 
 export const staffServiceCloseSchema=z.object({...staffWriteFields,kind:z.literal('force-complete')}).strict();
 

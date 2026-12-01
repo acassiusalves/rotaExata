@@ -2,8 +2,9 @@ import { FieldValue,Timestamp,type Firestore } from 'firebase-admin/firestore';
 import { factsHash } from '../../../../functions/src/earnings-source-adapter.ts';
 import { staffRouteDraftSchema } from '../../staff/route-contract.ts';
 import { EarningsError } from '../earnings/transport.ts';
+import { recordBoardWrite,type BoardWriteActor } from './route-board-write.ts';
 
-export async function createStaffDraft(db:Firestore,actor:{userId:string;sourceUid?:string},value:unknown) {
+export async function createStaffDraft(db:Firestore,actor:BoardWriteActor & {sourceUid?:string},value:unknown) {
   const draft=staffRouteDraftSchema.parse(value);
   const fingerprint=factsHash({actor:actor.userId,draft});
   const receipt=db.collection('rotaStaffCommands').doc(draft.commandId);
@@ -21,6 +22,7 @@ export async function createStaffDraft(db:Firestore,actor:{userId:string;sourceU
       organizedRoutes:null,createdBy:actor.sourceUid ?? actor.userId,
     });
     tx.create(receipt,{fingerprint,resultRouteId:route.id,actorId:actor.userId,createdAt:FieldValue.serverTimestamp()});
+    recordBoardWrite(db,tx,actor,draft.commandId,[route]);
     return {routeId:route.id,replayed:false};
   });
 }

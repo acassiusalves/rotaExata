@@ -4,9 +4,9 @@ import type { StaffBoardQuery } from '../../staff/route-contract';
 import { staffRouteRevision } from './route-commands';
 import { staffQueryPage } from './query-page';
 import { EarningsError } from '../earnings/transport';
+import { activeRouteStatuses,activeServiceStatuses } from './route-board-status.ts';
 
-export const activeRouteStatuses=['draft','pending','dispatched','in_progress'];
-export const activeServiceStatuses=['organizing','dispatched','in_progress','partial'];
+export { activeRouteStatuses,activeServiceStatuses } from './route-board-status.ts';
 export const serviceCardFields=['status','code','name','source','createdAt','plannedDate','stats','allStops'];
 export const routeCardFields=['status','code','name','source','plannedDate','serviceId','driverId','driverInfo',
   'distanceMeters','duration','color','stops'];

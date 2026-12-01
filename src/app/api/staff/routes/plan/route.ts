@@ -14,7 +14,7 @@ export async function POST(request:Request) {
     const parsed=input.safeParse(await readJsonBody(request,1024*1024));
     if (!parsed.success) throw new EarningsError(422,'staff_invalid_plan');
     const {surface,body}=parsed.data;
-    const {actor,db}=await requireStaffEditor(request,surface);
+    const {actor,db}=await requireStaffEditor(request,surface,true);
     await assertEditorResources(db,actor,surface,{
       routeIds:body.existingPlans.map(plan=>plan.routeId),serviceId:body.serviceLink?.serviceId ?? body.unlink?.serviceId,
       creating:!!body.newRoutes?.length,draftId:body.draftDispatch?.routeId,

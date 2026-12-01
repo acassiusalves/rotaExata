@@ -1,14 +1,17 @@
-import { FieldPath, FieldValue, Timestamp, type DocumentData, type Firestore, type Query, type Transaction } from 'firebase-admin/firestore';
+import { isDeepStrictEqual } from 'node:util';
+import { FieldPath, FieldValue, Timestamp, type DocumentData, type DocumentReference, type Firestore, type Query, type Transaction } from 'firebase-admin/firestore';
 import { factsHash } from '../../../../functions/src/earnings-source-adapter.ts';
 import { driverTimestamp } from '../../driver/runtime-contract.ts';
 import { reportRouteDate, reportStatuses, type ReportCommand, type ReportSelection, type ReportStopRef } from '../../staff/reports-contract.ts';
 import { routeDocumentId } from '../../staff/route-contract.ts';
 import { EarningsError } from '../earnings/transport.ts';
 import { staffRouteRevision } from './route-commands.ts';
+import { activeRouteStatuses, activeServiceStatuses } from './route-board-status.ts';
+import { recordBoardWrite, type BoardWriteActor } from './route-board-write.ts';
 import { projectStaffEvidencePlace } from './route-projection.ts';
 
 const pageSize=50;
-type ReportOperator={userId:string;name:string;sourceUid?:string;role:string};
+type ReportOperator=BoardWriteActor & {name:string;sourceUid?:string;role:string};
 
 function readCursor(cursor:string,planned:boolean) {
   let value:unknown;
@@ -122,6 +125,7 @@ export async function applyStaffReportCommand(db:Firestore,actor:ReportOperator,
     const updatedStops:DocumentData[]=Array.isArray(route.stops) ? [...route.stops]:[];
     const now=Timestamp.now();
     const who=actor.sourceUid ?? actor.userId;
+    const changed:DocumentReference[]=[];
     let updated=0;
     let orderSyncWarning=false;
 
@@ -162,11 +166,14 @@ export async function applyStaffReportCommand(db:Firestore,actor:ReportOperator,
       if (linked.length===1) tx.update(linked[0].ref,{logisticsStatus:values.status==='completed'?'entregue':'falha',updatedAt:now});
       if (service && related) {
         const stops=related.docs.flatMap(row=>row.id===routeId ? updatedStops : Array.isArray(row.get('stops')) ? row.get('stops'):[]);
-        tx.update(service.ref,{
+        const patch={
           'stats.completedDeliveries':stops.filter(stop=>stop && !stop.unlinkedAt && stop.deliveryStatus==='completed').length,
           'stats.failedDeliveries':stops.filter(stop=>stop && !stop.unlinkedAt && stop.deliveryStatus==='failed').length,
           updatedAt:now,
-        });
+        };
+        tx.update(service.ref,patch);
+        if (activeServiceStatuses.includes(service.get('status')) &&
+            Object.entries(patch).some(([field,value])=>!isDeepStrictEqual(service.get(field),value))) changed.push(service.ref);
       }
       const changes=[
         {field:'adminEditReason',oldValue:prior.adminEditReason ?? null,newValue:values.adminEditReason,fieldLabel:'Motivo da correção'},
@@ -191,9 +198,15 @@ export async function applyStaffReportCommand(db:Firestore,actor:ReportOperator,
       }
     }
 
-    if (updated) tx.update(routeRef,{stops:updatedStops,lastModifiedAt:now,lastModifiedBy:who});
+    if (updated) {
+      const patch={stops:updatedStops,lastModifiedAt:now,lastModifiedBy:who};
+      tx.update(routeRef,patch);
+      if (command.kind==='edit' && activeRouteStatuses.includes(route.status) &&
+          Object.entries(patch).some(([field,value])=>!isDeepStrictEqual(route[field],value))) changed.push(routeRef);
+    }
     const result={updated,orderSyncWarning};
     tx.create(receiptRef,{fingerprint,result,actorId:actor.userId,createdAt:now});
+    recordBoardWrite(db,tx,actor,'report-edit-'+command.commandId,changed);
     return {...result,replayed:false};
   });
 }

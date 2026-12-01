@@ -6,8 +6,9 @@ import { routeDocumentId } from '../../staff/route-contract.ts';
 import { isSourceDriverAssignable } from '../../dispatch-driver.ts';
 import { EarningsError } from '../earnings/transport.ts';
 import { staffRouteRevision } from './route-commands.ts';
+import { recordBoardWrite, type BoardWriteActor } from './route-board-write.ts';
 
-type Operator={userId:string;name:string;sourceUid?:string;role:string};
+type Operator=BoardWriteActor & {name:string;sourceUid?:string;role:string};
 type ResendDelivery={routeId:string;driverId:string;profile:DocumentData};
 const finalStatuses=['completed','completed_auto'];
 
@@ -63,6 +64,7 @@ export async function resendStaffHistoryRoute(db:Firestore,actor:Operator,comman
       changes:[{field:'status',oldValue:'completed_auto',newValue:'dispatched',fieldLabel:'Status'}],
     });
     tx.create(commandRef,{fingerprint,actorId:actor.userId,routeId:route.id,driverId:driverId.data,state:'ready',createdAt:when});
+    recordBoardWrite(db,tx,actor,'history-resend-'+command.commandId,[routeRef,...(service && siblings ? [service.ref]:[])]);
     return false;
   });
 
@@ -150,6 +152,7 @@ export async function repairStaffRouteCodes(db:Firestore,actor:Operator,command:
     });
     tx.set(counter,{count:count+routes.length},{merge:true});
     tx.create(receiptRef,{fingerprint,actorId:actor.userId,routes:result,createdAt:when});
+    recordBoardWrite(db,tx,actor,'history-codes-'+command.commandId,routes.map(route=>route.ref));
     return {routes:result,replayed:false};
   });
 }

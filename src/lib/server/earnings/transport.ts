@@ -21,7 +21,7 @@ export function earningsSupabaseUrl() {
   return url.origin;
 }
 
-async function request(path: string, headers: Record<string, string>, body?: Record<string, unknown>, method = body ? 'POST' : 'GET') {
+async function request(path: string, headers: Record<string, string>, body?: Record<string, unknown>, method = body ? 'POST' : 'GET', signal?:AbortSignal) {
   try {
     return await fetch(earningsSupabaseUrl() + path, {
       method,
@@ -29,7 +29,7 @@ async function request(path: string, headers: Record<string, string>, body?: Rec
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.timeout(8000),
+      signal: signal ? AbortSignal.any([signal,AbortSignal.timeout(8000)]):AbortSignal.timeout(8000),
     });
   } catch {
     throw new EarningsError(503, 'earnings_unavailable');
@@ -91,9 +91,9 @@ export async function createSupabaseDriverAuth(id:string,email:string,commandId:
   return response.json();
 }
 
-export async function earningsRpc<Result = unknown>(name: string, params: Record<string, unknown>): Promise<Result> {
+export async function earningsRpc<Result = unknown>(name: string, params: Record<string, unknown>, signal?:AbortSignal): Promise<Result> {
   if (!/^[a-z][a-z_]+$/.test(name)) throw new EarningsError(503, 'earnings_unavailable');
-  const response = await request('/rest/v1/rpc/' + name, earningsServiceHeaders(), params);
+  const response = await request('/rest/v1/rpc/' + name, earningsServiceHeaders(),params,'POST',signal);
   if (!response.ok) throw new EarningsError(503, 'earnings_unavailable');
   try {
     return await response.json() as Result;

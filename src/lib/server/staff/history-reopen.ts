@@ -8,6 +8,7 @@ import { serviceStatsAfterReopen } from '../../staff/service-after-reopen.ts';
 import { isSourceDriverAssignable } from '../../dispatch-driver.ts';
 import { EarningsError } from '../earnings/transport.ts';
 import { staffRouteRevision } from './route-commands.ts';
+import { recordBoardWrite, type BoardWriteActor } from './route-board-write.ts';
 
 /**
  * Reabertura de rota finalizada pelo painel nativo (par de `resendStaffHistoryRoute`).
@@ -16,7 +17,7 @@ import { staffRouteRevision } from './route-commands.ts';
  * functions/src/route-reopen.ts e sao as mesmas do callable legado. Aqui ficam
  * a idempotencia por `commandId`, a checagem de revisao e o aviso ao motorista.
  */
-type Operator={userId:string;name:string;sourceUid?:string;role:string};
+type Operator=BoardWriteActor & {name:string;sourceUid?:string;role:string};
 type ReopenDelivery={routeId:string;driverId:string;profile:DocumentData};
 type Target='dispatched'|'in_progress';
 
@@ -99,6 +100,7 @@ export async function reopenStaffHistoryRoute(db:Firestore,actor:Operator,comman
       fingerprint,actorId:actor.userId,routeId:route.id,driverId:driverId.data,
       targetStatus:decision.targetStatus,hasPendingPayment,state:'ready',createdAt:when,
     });
+    recordBoardWrite(db,tx,actor,'history-reopen-'+command.commandId,[routeRef,...(service && siblings ? [service.ref]:[])]);
     return {replayed:false,targetStatus:decision.targetStatus,hasPendingPayment};
   });
 

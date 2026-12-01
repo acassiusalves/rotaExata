@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { FieldValue,type Firestore } from 'firebase-admin/firestore';
+import { FieldValue,type DocumentReference,type Firestore } from 'firebase-admin/firestore';
 import { factsHash } from '../../../../functions/src/earnings-source-adapter.ts';
 import { staffEditorCommandSchema,type StaffEditorCommand } from '../../staff/editor-contract.ts';
 import { routeDocumentId } from '../../staff/route-contract.ts';
@@ -7,9 +7,10 @@ import { availableRouteStops,getStopIdentityKey,poolStopKeys } from '../../route
 import type { PlaceValue } from '../../types';
 import { EarningsError } from '../earnings/transport.ts';
 import { staffRouteRevision } from './route-commands.ts';
+import { recordBoardWrite,type BoardWriteActor } from './route-board-write.ts';
 import { servicePoolState,type PoolVisibility } from './pool-state.ts';
 
-type EditorActor={userId:string;sourceUid?:string;name:string};
+type EditorActor=BoardWriteActor & {sourceUid?:string;name:string};
 export const staffManualStopPrefix='staff-manual-';
 export const staffManualStopId=/^staff-manual-[a-f0-9-]{36}$/;
 
@@ -56,6 +57,7 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
     if (collection==='routes' && !activeStatuses.includes(data.status)) throw new EarningsError(409,'staff_route_closed');
 
     let manualStop;
+    const changed:DocumentReference[]=[];
     switch (command.kind) {
       case 'arrange': {
         if (data.status!=='draft') throw new EarningsError(409,'staff_route_conflict');
@@ -73,6 +75,7 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
         tx.update(target,{organizedRoutes,
           ...(command.unassignedStops ? {unassignedStops:command.unassignedStops}:{}),
           routeNames:Object.fromEntries(organizedRoutes.map(route=>[route.key,route.name])),updatedAt:stamp()});
+        changed.push(target);
         break;
       }
       case 'add-manual-stop': {
@@ -112,9 +115,11 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
           return index<0 ? [...copies,edited]:copies.map((stop,i)=>index===i ? edited:stop);
         };
         tx.update(target,{unassignedStops:updateCopies(targetPool),updatedAt:stamp()});
+        changed.push(target);
         if (service) {
           const allStops=updateCopies(members);
           tx.update(service.ref,{allStops,'stats.totalDeliveries':allStops.filter(stop=>!stop.unlinkedAt).length,updatedAt:stamp()});
+          changed.push(service.ref);
         }
         break;
       }
@@ -122,6 +127,7 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
         const assigned=new Set((Array.isArray(data.stops) ? data.stops:[]).map(stop=>String(stop?.id ?? stop?.placeId)));
         if (command.stops.some(stop=>assigned.has(stop.id))) throw new EarningsError(409,'staff_route_conflict');
         tx.update(target,{unassignedStops:command.stops,updatedAt:stamp()});
+        changed.push(target);
         break;
       }
       case 'delete-draft': {
@@ -133,9 +139,11 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
           if (service.exists && Array.isArray(link)) {
             const routeIds=link.filter(id=>id!==entityId);
             tx.update(service.ref,{routeIds,'stats.totalRoutes':routeIds.length,updatedAt:stamp()});
+            changed.push(service.ref);
           }
         }
         tx.delete(target);
+        changed.push(target);
         break;
       }
     }
@@ -147,6 +155,7 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
       entityType:'route',entityId,
       action:command.kind,
     });
+    recordBoardWrite(db,tx,actor,command.commandId,changed);
     return {ok:true,replayed:false,...(manualStop ? {stop:manualStop}:{})};
   });
 }

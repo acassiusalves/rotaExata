@@ -41,7 +41,7 @@ export async function PATCH(request:Request) {
     const parsed=mutation.safeParse(await readJsonBody(request,1024*1024));
     if (!parsed.success) throw new EarningsError(422,'staff_invalid_editor_command');
     const {surface,body}=parsed.data;
-    const {actor,db}=await requireStaffEditor(request,surface);
+    const {actor,db}=await requireStaffEditor(request,surface,true);
     await assertEditorResources(db,actor,surface,{routeIds:[body.routeId]});
     return privateJson(await applyStaffEditorCommand(db,actor,body,{
       service:id=>editorCanReadService(actor,surface,id),
