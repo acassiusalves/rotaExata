@@ -17,10 +17,10 @@ export const boardDocumentId=z.string().min(1).max(1500).refine(id=>
 const leaseSchema=z.object({kind:z.enum(boardKinds),documentId:boardDocumentId,leaseToken:z.string().uuid()});
 type Lease=z.infer<typeof leaseSchema>;
 
-export function boardRpc<T>(binding:BoardBinding,operation:string,params:Record<string,unknown>={}) {
+export function boardRpc<T>(binding:BoardBinding,operation:string,params:Record<string,unknown>={},signal?:AbortSignal) {
   return earningsRpc<T>('rota_board_'+operation,{
     ...params,p_scope_id:binding.scopeId,p_source_project:binding.sourceProject,
-  });
+  },signal);
 }
 
 function timestampOrder(value:Timestamp) {
@@ -50,8 +50,9 @@ const projectFields:Record<BoardKind,string[]>={
 
 export function projectBoardDocument(kind:BoardKind,snapshot:DocumentSnapshot) {
   const revision=staffRouteRevision(snapshot.updateTime) ?? null;
+  const observedRevision=staffRouteRevision(snapshot.readTime);
   const empty={
-    revision,deleted:!snapshot.exists,status:null,serviceId:null,independent:false,
+    revision,observedRevision,deleted:!snapshot.exists,status:null,serviceId:null,independent:false,
     ...firestoreOrder(undefined),card:null,searchValues:[],acknowledged:false,
   };
   const data=snapshot.data();

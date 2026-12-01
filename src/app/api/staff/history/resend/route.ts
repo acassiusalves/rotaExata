@@ -1,4 +1,4 @@
-import { requireStaffActor } from '@/lib/server/staff/actor';
+import { requireStaffBoardActor } from '@/lib/server/staff/actor';
 import { resendStaffHistoryRoute } from '@/lib/server/staff/history-commands';
 import { staffSourceDb } from '@/lib/server/staff/source';
 import { publishStaffDriverPush } from '@/lib/server/staff/push-delivery';
@@ -9,7 +9,7 @@ import { privateJson } from '@/lib/server/earnings/store';
 
 export async function POST(request:Request) {
   try {
-    const actor=await requireStaffActor(request,'route:resend');
+    const actor=await requireStaffBoardActor(request,'route:resend');
     const input=historyResendSchema.safeParse(await readJsonBody(request,1200));
     if (!input.success) throw new EarningsError(422,'staff_invalid_command');
     const db=staffSourceDb(actor);

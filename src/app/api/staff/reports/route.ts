@@ -1,4 +1,4 @@
-import { requireStaffActor } from '@/lib/server/staff/actor';
+import { requireStaffActor, requireStaffBoardActor } from '@/lib/server/staff/actor';
 import { staffSourceDb } from '@/lib/server/staff/source';
 import { applyStaffReportCommand, readStaffReport } from '@/lib/server/staff/reports';
 import { reportCommandSchema, reportSelectionSchema } from '@/lib/staff/reports-contract';
@@ -20,7 +20,9 @@ export async function PATCH(request:Request) {
   try {
     const command=reportCommandSchema.safeParse(await readJsonBody(request,48_000));
     if (!command.success) throw new EarningsError(422,'staff_invalid_command');
-    const actor=await requireStaffActor(request,command.data.kind==='edit'?'reports:edit':'reports:reconcile');
+    const actor=command.data.kind==='edit'
+      ? await requireStaffBoardActor(request,'reports:edit')
+      : await requireStaffActor(request,'reports:reconcile');
     return privateJson(await applyStaffReportCommand(staffSourceDb(actor),actor,command.data));
   } catch (error) {
     return earningsErrorResponse(error);

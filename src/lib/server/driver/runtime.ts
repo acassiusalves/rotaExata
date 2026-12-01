@@ -174,7 +174,7 @@ async function postRuntime(request:Request,actor:DriverAuthority) {
   const prefs=preferences(db,uid);
   if (data.kind==='route') {
     const assist=actor.assist && {grantId:actor.assist.grantId,staffUserId:actor.assist.staffUserId,
-      staffSourceUid:actor.assist.staffSourceUid,staffName:actor.assist.staffName};
+      staffSourceUid:actor.assist.staffSourceUid,staffName:actor.assist.staffName,boardPilotTrack:actor.assist.boardPilotTrack};
     return performDriverRouteAction(new Request(request.url,{method:'POST',body:JSON.stringify(data.command)}),uid,
       {canonical:actor.native,bindMedia:true,...(assist ? {assist}:{})});
   }

@@ -1,4 +1,4 @@
-import { requireStaffActor } from '@/lib/server/staff/actor';
+import { requireStaffActor,requireStaffBoardActor } from '@/lib/server/staff/actor';
 import { projectStaffRoute } from '@/lib/server/staff/route-projection';
 import { applyStaffRouteCommand,staffRouteRevision } from '@/lib/server/staff/route-commands';
 import { staffSourceDb } from '@/lib/server/staff/source';
@@ -32,7 +32,7 @@ export async function PATCH(request:Request,context:Context) {
   try {
     const parsed=staffRouteCommandSchema.safeParse(await readJsonBody(request,4096));
     if (!parsed.success) throw new EarningsError(422,'staff_invalid_command');
-    const actor=await requireStaffActor(request,operations[parsed.data.kind]);
+    const actor=await requireStaffBoardActor(request,operations[parsed.data.kind]);
     const result=await applyStaffRouteCommand(staffSourceDb(actor),actor,await routeId(context),parsed.data);
     return privateJson(result);
   } catch(error) {return earningsErrorResponse(error);}

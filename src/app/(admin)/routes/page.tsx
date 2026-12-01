@@ -44,7 +44,7 @@ import { StaffRefreshNotice } from '@/components/staff/staff-refresh-notice';
 import { loadStaffPageList } from '@/lib/staff/query-pages';
 import { staffRouteDates } from '@/lib/staff/route-dates';
 import { EarningsRequestError } from '@/lib/earnings/session-request';
-import type { StaffRouteCommand } from '@/lib/staff/route-contract';
+import { staffBoardFreshnessHeader,type StaffRouteCommand } from '@/lib/staff/route-contract';
 import type { StaffBoardPage, StaffBoardRoute } from '@/lib/server/staff/route-board';
 import type { Driver, LunnaService } from '@/lib/types';
 import { ServiceCard } from '@/components/routes/service-card';
@@ -108,6 +108,8 @@ type ServiceWithRoutes = {
 
 type ServicesPage=Omit<StaffBoardPage,'services'> & {services:ServiceWithRoutes[]};
 type IndependentRoutes={routes:RouteDocument[];pendingNotifications:string[]};
+const boardParts=['services','total','independent'] as const;
+type BoardPart=typeof boardParts[number];
 const routesEndpoint='/api/staff/routes';
 const boardPartUrl=(query:string,part:'total'|'independent')=>
   routesEndpoint+'?'+new URLSearchParams({view:'board',part,q:query});
@@ -131,6 +133,7 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const [itemsPerPage,setItemsPerPage]=React.useState(10);
   const [query,setQuery]=React.useState('');
   const [isChangeDriverDialogOpen,setIsChangeDriverDialogOpen]=React.useState(false);
+  const refreshFromFirestore=React.useRef(new Set<BoardPart>());
   const normalizedSearch=searchQuery.trim().toLowerCase();
 
   React.useEffect(()=>{
@@ -145,13 +148,20 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const pageUrl=routesEndpoint+'?'+new URLSearchParams({
     view:'board',page:String(currentPage),pageSize:String(itemsPerPage),q:query,
   });
+  const requestBoardPart=React.useCallback(async <T,>(part:BoardPart,path:string,signal:AbortSignal)=>{
+    const requested=refreshFromFirestore.current;
+    const force=requested.has(part);
+    const result=await request<T>(path,{signal,...(force ? {headers:{[staffBoardFreshnessHeader]:'firestore'}}:{})});
+    if (force && !signal.aborted) requested.delete(part);
+    return result;
+  },[request]);
   const readServices=React.useCallback(async (signal:AbortSignal)=>{
-    const result=staffRouteDates<ServicesPage>(await request<StaffBoardPage>(pageUrl,{signal}));
+    const result=staffRouteDates<ServicesPage>(await requestBoardPart<StaffBoardPage>('services',pageUrl,signal));
     for (const item of result.services) {
       item.routes.sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
     }
     return {url:pageUrl,result};
-  },[pageUrl,request]);
+  },[pageUrl,requestBoardPart]);
   const autoRefreshServices=!query && currentPage===1 && itemsPerPage===10;
   const serviceQuery=useStaffQuery(readServices,autoRefreshServices ? 10_000:false);
   const page=serviceQuery.data?.url===pageUrl ? serviceQuery.data.result:undefined;
@@ -160,8 +170,8 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
 
   const readTotal=React.useCallback(async (signal:AbortSignal)=>({
     query,
-    ...(await request<{total:number}>(boardPartUrl(query,'total'),{signal})),
-  }),[request,query]);
+    ...(await requestBoardPart<{total:number}>('total',boardPartUrl(query,'total'),signal)),
+  }),[requestBoardPart,query]);
   const totalQuery=useStaffQuery(readTotal,false,page?.hasNext===true && page.total===undefined);
   const total=page?.total ?? (totalQuery.data?.query===query ? totalQuery.data.total:undefined);
   const refreshServices=serviceQuery.refresh;
@@ -175,8 +185,8 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
 
   const readIndependent=React.useCallback(async (signal:AbortSignal)=>({
     query,
-    result:staffRouteDates<IndependentRoutes>(await request(boardPartUrl(query,'independent'),{signal})),
-  }),[request,query]);
+    result:staffRouteDates<IndependentRoutes>(await requestBoardPart('independent',boardPartUrl(query,'independent'),signal)),
+  }),[requestBoardPart,query]);
   const independentQuery=useStaffQuery(readIndependent,query ? false:10_000,Boolean(serviceQuery.data || serviceQuery.error));
   const independent=independentQuery.data?.query===query ? independentQuery.data.result:undefined;
   const refreshIndependent=independentQuery.refresh;
@@ -207,6 +217,7 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
       if (error instanceof EarningsRequestError && error.status<500) {
         retryCommand.current=undefined;
         if (error.status===409) {
+          refreshFromFirestore.current=new Set(boardParts);
           setIsChangeDriverDialogOpen(false);
           setIsEditNameDialogOpen(false);
           setIsDeleteDialogOpen(false);
@@ -249,7 +260,10 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
       if (!controller.signal.aborted) show(staffRouteDates<T>(target));
     } catch(error) {
       if (controller.signal.aborted) return;
-      if (error instanceof EarningsRequestError && error.status===404) refresh();
+      if (error instanceof EarningsRequestError && error.status===404) {
+        refreshFromFirestore.current=new Set(boardParts);
+        refresh();
+      }
       toast({variant:'destructive',title:'Não foi possível conferir os dados',description:'Atualize a lista e tente novamente.'});
     } finally {
       if (actionRead.current===controller) actionRead.current=undefined;

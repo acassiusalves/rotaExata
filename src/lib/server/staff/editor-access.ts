@@ -1,11 +1,11 @@
 import type { Firestore,DocumentSnapshot } from 'firebase-admin/firestore';
-import { requireStaffActor,type StaffActor } from './actor';
+import { requireStaffActor,requireStaffBoardActor,type StaffActor } from './actor';
 import { staffSourceDb } from './source';
 import { staffEditorPath,staffPathAllowed,type StaffEditorSurface } from '../../staff/access';
 import { EarningsError } from '../earnings/transport';
 
-export async function requireStaffEditor(request:Request,surface:StaffEditorSurface) {
-  const actor=await requireStaffActor(request,'session');
+export async function requireStaffEditor(request:Request,surface:StaffEditorSurface,trackBoard=false) {
+  const actor=await (trackBoard ? requireStaffBoardActor : requireStaffActor)(request,'session');
   const path=staffEditorPath(surface);
   if (!path || !staffPathAllowed(actor,path)) throw new EarningsError(403,'staff_access_denied');
   const db=staffSourceDb(actor);

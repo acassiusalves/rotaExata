@@ -1,10 +1,12 @@
-import { FieldValue,Timestamp,type DocumentData,type Firestore,type Transaction } from 'firebase-admin/firestore';
+import { isDeepStrictEqual } from 'node:util';
+import { FieldValue,Timestamp,type DocumentData,type DocumentReference,type Firestore,type Transaction } from 'firebase-admin/firestore';
 import { factsHash,firestoreRevision,protectCompletion } from '../../../../functions/src/earnings-source-adapter.ts';
 import { InvalidDispatchDriverError,resolveDispatchDriver } from '../../dispatch-driver.ts';
 import { routeDocumentId,staffRouteCommandSchema,staffServiceCloseSchema,type StaffRouteCommand } from '../../staff/route-contract.ts';
 import { EarningsError } from '../earnings/transport.ts';
+import { recordBoardWrite,type BoardWriteActor } from './route-board-write.ts';
 
-type RouteOperator={userId:string;name:string;sourceUid?:string};
+type RouteOperator=BoardWriteActor & {name:string;sourceUid?:string};
 type Outcome={ok:true;routeId:string;replayed:boolean};
 const final=(status:unknown)=>status==='completed' || status==='completed_auto';
 
@@ -49,9 +51,9 @@ function serviceProgress(routes:DocumentData[],before:DocumentData) {
   };
 }
 
-async function completeRoute(db:Firestore,tx:Transaction,routeId:string,route:DocumentData,actor:RouteOperator) {
-  if (final(route.status)) return;
-  const routeRef=db.collection('routes').doc(routeId);
+async function completeRoute(db:Firestore,tx:Transaction,routeRef:DocumentReference,route:DocumentData,actor:RouteOperator) {
+  if (final(route.status)) return [];
+  const routeId=routeRef.id;
   const evidenceRef=db.collection('rotaEarningRouteEvidence').doc(routeId);
   const evidence=await tx.get(evidenceRef);
   const serviceId=routeDocumentId.safeParse(route.serviceId);
@@ -64,7 +66,9 @@ async function completeRoute(db:Firestore,tx:Transaction,routeId:string,route:Do
   if (service && siblings) {
     const rows=siblings.docs.map(snapshot=>snapshot.id===routeId ? {...snapshot.data(),...closed} : snapshot.data());
     tx.update(service.ref,serviceProgress(rows,service.data() ?? {}));
+    return [routeRef,service.ref];
   }
+  return [routeRef];
 }
 
 const events:Record<StaffRouteCommand['kind'],{type:string;label:string}>={
@@ -94,15 +98,21 @@ export async function applyStaffRouteCommand(db:Firestore,actor:RouteOperator,in
     const data=current.data()!;
     let target=route;
     let code=data.code as string|undefined;
-    if (command.kind==='rename') tx.update(route,{name:command.name});
-    else if (command.kind==='assign') {
+    let changed:DocumentReference[]=[];
+    if (command.kind==='rename') {
+      tx.update(route,{name:command.name});
+      if (data.name!==command.name) changed.push(route);
+    } else if (command.kind==='assign') {
       if (final(data.status)) throw new EarningsError(409,'staff_route_closed');
       const driver=await assignableDriver(db,tx,command.driverId);
-      tx.update(route,{driverId:driver.id,driverInfo:{name:driver.name,vehicle:driver.vehicle},
-        ...(data.status==='draft' || data.status==='pending' ? {status:'dispatched'}:{})});
+      const driverInfo={name:driver.name,vehicle:driver.vehicle};
+      const dispatch=data.status==='draft' || data.status==='pending';
+      tx.update(route,{driverId:driver.id,driverInfo,...(dispatch ? {status:'dispatched'}:{})});
+      if (dispatch || data.driverId!==driver.id || !isDeepStrictEqual(data.driverInfo,driverInfo)) changed.push(route);
     } else if (command.kind==='delete') {
       if (data.serviceId) throw new EarningsError(409,'staff_route_linked_to_service');
       tx.delete(route);
+      changed.push(route);
     } else if (command.kind==='duplicate') {
       const originalDriver=routeDocumentId.safeParse(data.driverId);
       const driver=originalDriver.success ? await assignableDriver(db,tx,originalDriver.data):null;
@@ -123,7 +133,8 @@ export async function applyStaffRouteCommand(db:Firestore,actor:RouteOperator,in
         createdBy:actor.sourceUid ?? actor.userId,createdAt:FieldValue.serverTimestamp(),
       });
       target=copy;
-    } else await completeRoute(db,tx,routeId,data,actor);
+      changed.push(copy);
+    } else changed=await completeRoute(db,tx,route,data,actor);
 
     const event=events[command.kind];
     tx.create(db.collection('activity_log').doc('staff-'+command.commandId),{
@@ -133,6 +144,7 @@ export async function applyStaffRouteCommand(db:Firestore,actor:RouteOperator,in
       action:event.label,
     });
     tx.create(receipt,{fingerprint,routeId,resultRouteId:target.id,actorId:actor.userId,createdAt:FieldValue.serverTimestamp()});
+    recordBoardWrite(db,tx,actor,command.commandId,changed);
     return {ok:true,routeId:target.id,replayed:false};
   });
 }
@@ -160,12 +172,13 @@ export async function applyStaffServiceClose(db:Firestore,actor:RouteOperator,in
     const routes=await tx.get(db.collection('routes').where('serviceId','==',serviceId));
     const toClose=routes.docs.filter(route=>!final(route.get('status')));
     const by=actor.sourceUid ?? actor.userId;
+    const completedDeliveries=source.stats?.totalDeliveries ?? 0;
     for (const route of toClose) tx.update(route.ref,{
       status:'completed_auto',autoCompletedAt:FieldValue.serverTimestamp(),forceCompletedBy:by,
     });
     tx.update(service,{
       status:'completed',completedAt:source.completedAt ?? FieldValue.serverTimestamp(),forceCompletedBy:by,
-      'stats.completedRoutes':routes.size,'stats.completedDeliveries':source.stats?.totalDeliveries ?? 0,
+      'stats.completedRoutes':routes.size,'stats.completedDeliveries':completedDeliveries,
     });
     tx.create(db.collection('activity_log').doc('staff-'+command.commandId),{
       timestamp:FieldValue.serverTimestamp(),eventType:'service_force_completed',entityType:'service',entityId:serviceId,
@@ -175,6 +188,12 @@ export async function applyStaffServiceClose(db:Firestore,actor:RouteOperator,in
       metadata:{totalRoutes:routes.size,completedRoutes:toClose.length},
     });
     tx.create(receipt,{fingerprint,serviceId,actorId:actor.userId,completedRoutes:toClose.length,createdAt:FieldValue.serverTimestamp()});
+    const changed=toClose.map(route=>route.ref);
+    if (source.status!=='completed' || source.completedAt==null || source.forceCompletedBy!==by ||
+        !isDeepStrictEqual(source.stats?.completedRoutes,routes.size) || !isDeepStrictEqual(source.stats?.completedDeliveries,completedDeliveries)) {
+      changed.push(service);
+    }
+    recordBoardWrite(db,tx,actor,command.commandId,changed);
     return {ok:true,completedRoutes:toClose.length,replayed:false};
   });
 }

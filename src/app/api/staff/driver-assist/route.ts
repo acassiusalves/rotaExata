@@ -10,7 +10,7 @@ import { privateJson } from '@/lib/server/earnings/store';
 export const runtime='nodejs';
 
 async function serve(request:Request) {
-  try { return await serveDriverRuntimeAs(request,await driverAssistAuthority(request)); }
+  try { return await serveDriverRuntimeAs(request,await driverAssistAuthority(request,request.method==='POST')); }
   catch(error) {return earningsErrorResponse(error);}
 }
 export const GET=serve;

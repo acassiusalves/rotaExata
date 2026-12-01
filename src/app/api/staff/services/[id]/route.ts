@@ -1,5 +1,5 @@
 import { readStaffCursor } from '@/lib/server/staff/query-page';
-import { requireStaffActor } from '@/lib/server/staff/actor';
+import { requireStaffActor,requireStaffBoardActor } from '@/lib/server/staff/actor';
 import { applyStaffServiceClose } from "@/lib/server/staff/route-commands";
 import { readStaffService } from '@/lib/server/staff/route-board';
 import { staffSourceDb } from '@/lib/server/staff/source';
@@ -18,7 +18,7 @@ export async function GET(request:Request,{params}:{params:Promise<{id:string}>}
 
 export async function PATCH(request:Request,{params}:{params:Promise<{id:string}>}) {
   try {
-    const actor=await requireStaffActor(request,'service:force-complete');
+    const actor=await requireStaffBoardActor(request,'service:force-complete');
     const id=routeDocumentId.safeParse((await params).id);
     if (!id.success) throw new EarningsError(404,'staff_service_not_found');
     const body=staffServiceCloseSchema.safeParse(await readJsonBody(request,4096));

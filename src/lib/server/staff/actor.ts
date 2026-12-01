@@ -20,6 +20,9 @@ const identitySchema=z.object({
   sourceDocumentId:z.string().min(1).max(128).optional(),
   sourceProvisionId:uuid.optional(),
   sourceUid:z.string().min(1).max(128).refine(value=>!value.includes('/')).optional(),
+  boardPilotMember:z.boolean().optional(),
+  boardPilotActive:z.boolean().optional(),
+  boardPilotTrack:z.boolean().optional(),
 });
 
 export type StaffActor = z.infer<typeof identitySchema> & { rotaPolicy: StaffPolicy; rotaPolicyRevision?:string|null };
@@ -57,6 +60,29 @@ export async function requireStaffActor(request:Request,operation:StaffOperation
   const auth=authority ?? defaultAuthority();
   const identity=await verifyNativeSession(request,auth);
   return resolveStaffActor(identity,operation,auth);
+}
+
+export function requireStaffBoardActor(request:Request,operation:StaffOperation) {
+  const original=defaultAuthority();
+  return requireStaffActor(request,operation,{
+    ...original,
+    resolve:async(identity)=>{
+      const params={p_user_id:identity.userId,p_session_id:identity.sessionId,p_scope_id:identity.scopeId};
+      try {
+        const signal=AbortSignal.any([request.signal,AbortSignal.timeout(1000)]);
+        const actor=await earningsRpc<Record<string,unknown>>('rota_board_resolve_actor',params,signal);
+        if (actor?.errorCode) return actor;
+        if (typeof actor?.boardPilotMember==='boolean' && typeof actor.boardPilotActive==='boolean') {
+          return {...actor,boardPilotTrack:actor.boardPilotMember};
+        }
+      } catch {
+        request.signal.throwIfAborted();
+      }
+      const actor=await original.resolve(identity);
+      // Keep tracking commands if the pilot configuration could not be read.
+      return actor && typeof actor==='object' ? {...actor,boardPilotTrack:true}:actor;
+    },
+  });
 }
 
 export async function resolveStaffActor(
