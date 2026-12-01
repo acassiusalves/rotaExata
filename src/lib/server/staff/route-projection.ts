@@ -108,7 +108,7 @@ export type StaffService = Pick<LunnaService,'code'|'name'|'source'|'status'> &
     id:string; revision?:string; origin:StaffPlace; routeIds:string[]; lunnaOrderIds:string[];
     stats?:LunnaService['stats'];allStops?:StaffPlace[];searchStops?:StaffServiceSearchStop[];
   };
-export function projectStaffService(id:string,data:Fields,includeStops:boolean,revision?:string):StaffService {
+export function projectStaffService(id:string,data:Fields,includeStops:boolean,revision?:string,includeSearchStops=!includeStops):StaffService {
   const stats=row(data.stats);
   return {
     id,revision,code:'',name:'Serviço',source:'lunna',status:'organizing',
@@ -124,7 +124,7 @@ export function projectStaffService(id:string,data:Fields,includeStops:boolean,r
       ...project(stats,['totalRoutes','completedRoutes','totalDeliveries','completedDeliveries','failedDeliveries']),
     }}:{}),
     ...(includeStops ? {allStops:Array.isArray(data.allStops) ? data.allStops.map(projectStaffPlace):[]}:{}),
-    ...(!includeStops && Array.isArray(data.allStops) ? {searchStops:data.allStops.filter(stop=>!stop?.unlinkedAt).map(projectServiceSearchStop)}:{}),
+    ...(includeSearchStops && Array.isArray(data.allStops) ? {searchStops:data.allStops.filter(stop=>!stop?.unlinkedAt).map(projectServiceSearchStop)}:{}),
   };
 }
 

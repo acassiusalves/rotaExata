@@ -26,7 +26,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { LunnaBadge } from './lunna-badge';
-import type { LunnaService, LunnaServiceStatus, RouteInfo, Driver } from '@/lib/types';
+import type { LunnaService, LunnaServiceStatus } from '@/lib/types';
+import type { StaffBoardRoute } from '@/lib/server/staff/route-board';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { summarizeServiceDispatch } from '@/lib/service-dispatch-summary';
@@ -39,7 +40,8 @@ import {
 
 interface ServiceCardProps {
   service: LunnaService;
-  routes: Array<{ id: string; data: RouteInfo; driverInfo?: { name: string; vehicle: { type: string; plate: string } } }>;
+  routes: Array<{ id: string; data: Pick<StaffBoardRoute,'status'|'driverId'|'color'|'name'|'code'|'stopCount'>;
+    driverInfo?: { name: string; vehicle: { type: string; plate: string } } }>;
   onOrganize?: (serviceId: string) => void;
   onExpandRoute?: (routeId: string) => void;
   defaultExpanded?: boolean;
@@ -84,6 +86,7 @@ const statusConfig: Record<LunnaServiceStatus, { label: string; color: string; i
 
 const routeStatusConfig: Record<string, { label: string; color: string }> = {
   draft: { label: 'Rascunho', color: 'bg-gray-500' },
+  pending: { label: 'Pendente', color: 'bg-amber-500' },
   dispatched: { label: 'Despachada', color: 'bg-blue-500' },
   in_progress: { label: 'Em Andamento', color: 'bg-purple-500' },
   completed: { label: 'Concluída', color: 'bg-green-500' },
@@ -128,7 +131,7 @@ export function ServiceCard({
   // Isso garante que a contagem esteja sempre sincronizada com as rotas
   const totalStops = React.useMemo(() => {
     if (routes.length > 0) {
-      return routes.reduce((sum, route) => sum + (route.data.stops?.length || 0), 0);
+      return routes.reduce((sum, route) => sum + route.data.stopCount, 0);
     }
     // Fallback para quando não há rotas ainda
     return service.stats?.totalDeliveries || service.allStops?.length || 0;
@@ -305,7 +308,7 @@ export function ServiceCard({
                       {/* Número de paradas */}
                       <span className="text-sm text-muted-foreground flex items-center gap-1">
                         <MapPin className="h-3 w-3" />
-                        {route.data.stops?.length || 0} paradas
+                        {route.data.stopCount} paradas
                       </span>
                     </div>
 
