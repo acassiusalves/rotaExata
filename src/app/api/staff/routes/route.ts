@@ -1,6 +1,8 @@
+import { after } from 'next/server';
 import { z } from 'zod';
 import { requireStaffActor } from '@/lib/server/staff/actor';
-import { countStaffBoardServices,readStaffBoardIndependent,readStaffBoardPage,readStaffRouteBoard,readStaffRouteBoardOptions } from '@/lib/server/staff/route-board';
+import { readStaffBoard,readStaffRouteBoard,readStaffRouteBoardOptions } from '@/lib/server/staff/route-board';
+import { compareStaffBoard,shouldCompareStaffBoard } from '@/lib/server/staff/route-board-shadow';
 import { staffSourceDb } from '@/lib/server/staff/source';
 import { createStaffDraft } from '@/lib/server/staff/route-draft';
 import { staffCursorInput } from '@/lib/server/staff/query-page';
@@ -20,11 +22,14 @@ export async function GET(request:Request) {
       const query=staffBoardQuery.safeParse(input);
       if (!query.success) throw new EarningsError(422,'staff_invalid_query');
       const db=staffSourceDb(actor);
-      const {part,q}=query.data;
-      const result=part==='total' ? await countStaffBoardServices(db,q):
-        part==='independent' ? await readStaffBoardIndependent(db,q):await readStaffBoardPage(db,query.data);
+      const result=await readStaffBoard(db,query.data);
+      const firestoreMs=performance.now()-authorized;
+      if (shouldCompareStaffBoard()) {
+        const {scopeId,sourceProject}=actor;
+        after(()=>compareStaffBoard(db,{scopeId,sourceProject},query.data,result,firestoreMs));
+      }
       const response=privateJson(result);
-      response.headers.set('Server-Timing',`auth;dur=${Math.round(authorized-started)}, firestore;dur=${Math.round(performance.now()-authorized)}`);
+      response.headers.set('Server-Timing',`auth;dur=${Math.round(authorized-started)}, firestore;dur=${Math.round(firestoreMs)}`);
       return response;
     }
     const query=listQuery.safeParse(input);
