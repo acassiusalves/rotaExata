@@ -3,6 +3,7 @@ import {defineString} from "firebase-functions/params";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import {protectCompletion} from "./earnings-source-adapter";
 import {captureFinancialRoute,reconcileFinancialRoutes,retryCapturedFinancialRoutes} from "./earnings-source-bridge";
+import {captureRouteBoardChange,retryRouteBoardMirror} from "./route-board-bridge";
 
 import {onCall,HttpsError,type CallableRequest} from "firebase-functions/v2/https";
 import * as functionsV1 from "firebase-functions/v1";
@@ -1994,4 +1995,26 @@ export const retryRotaEarnings = onSchedule(
 export const reconcileRotaEarnings = onSchedule(
   {schedule: "every 10 minutes", region: "southamerica-east1", timeoutSeconds: 540, maxInstances: 1, serviceAccount: earningsBridgeAccount},
   async () => { await reconcileFinancialRoutes(); },
+);
+
+const rotaBoardTriggerOptions = {region: "southamerica-east1", retry: true, serviceAccount: earningsBridgeAccount};
+
+export const captureRotaBoardRoutes = onDocumentWritten(
+  {...rotaBoardTriggerOptions, document: "routes/{documentId}"},
+  (event) => captureRouteBoardChange("routes", event),
+);
+
+export const captureRotaBoardServices = onDocumentWritten(
+  {...rotaBoardTriggerOptions, document: "services/{documentId}"},
+  (event) => captureRouteBoardChange("services", event),
+);
+
+export const captureRotaBoardNotices = onDocumentWritten(
+  {...rotaBoardTriggerOptions, document: "routeChangeNotifications/{documentId}"},
+  (event) => captureRouteBoardChange("routeChangeNotifications", event),
+);
+
+export const retryRotaBoardMirror = onSchedule(
+  {schedule: "* * * * *", region: "southamerica-east1", timeoutSeconds: 60, maxInstances: 1, serviceAccount: earningsBridgeAccount},
+  retryRouteBoardMirror,
 );

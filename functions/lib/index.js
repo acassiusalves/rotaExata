@@ -33,12 +33,13 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.reconcileRotaEarnings = exports.retryRotaEarnings = exports.captureRotaEarnings = exports.forceCompleteService = exports.reopenRoute = exports.resendRouteToDriver = exports.autoCompleteRoutes = exports.generateDriverImpersonationToken = exports.forceCleanupOfflineDrivers = exports.cleanupOfflineDrivers = exports.syncAuthUsers = exports.forceLogoutDriver = exports.authUserMirror = exports.sendCustomNotification = exports.notifyRouteChanges = exports.completeRoute = exports.duplicateRoute = exports.updateRouteDriver = exports.updateRouteName = exports.deleteRoute = exports.updateDriverProfile = exports.resetUserPassword = exports.deleteUser = exports.inviteUser = void 0;
+exports.retryRotaBoardMirror = exports.captureRotaBoardNotices = exports.captureRotaBoardServices = exports.captureRotaBoardRoutes = exports.reconcileRotaEarnings = exports.retryRotaEarnings = exports.captureRotaEarnings = exports.forceCompleteService = exports.reopenRoute = exports.resendRouteToDriver = exports.autoCompleteRoutes = exports.generateDriverImpersonationToken = exports.forceCleanupOfflineDrivers = exports.cleanupOfflineDrivers = exports.syncAuthUsers = exports.forceLogoutDriver = exports.authUserMirror = exports.sendCustomNotification = exports.notifyRouteChanges = exports.completeRoute = exports.duplicateRoute = exports.updateRouteDriver = exports.updateRouteName = exports.deleteRoute = exports.updateDriverProfile = exports.resetUserPassword = exports.deleteUser = exports.inviteUser = void 0;
 const firestore_1 = require("firebase-functions/v2/firestore");
 const params_1 = require("firebase-functions/params");
 const scheduler_1 = require("firebase-functions/v2/scheduler");
 const earnings_source_adapter_1 = require("./earnings-source-adapter");
 const earnings_source_bridge_1 = require("./earnings-source-bridge");
+const route_board_bridge_1 = require("./route-board-bridge");
 const https_1 = require("firebase-functions/v2/https");
 const functionsV1 = __importStar(require("firebase-functions/v1"));
 const app_1 = require("firebase-admin/app");
@@ -1675,4 +1676,9 @@ exports.captureRotaEarnings = (0, firestore_1.onDocumentWritten)({ document: "ro
 });
 exports.retryRotaEarnings = (0, scheduler_1.onSchedule)({ schedule: "every 2 minutes", region: "southamerica-east1", timeoutSeconds: 120, maxInstances: 1, serviceAccount: earningsBridgeAccount }, async () => { await (0, earnings_source_bridge_1.retryCapturedFinancialRoutes)(); });
 exports.reconcileRotaEarnings = (0, scheduler_1.onSchedule)({ schedule: "every 10 minutes", region: "southamerica-east1", timeoutSeconds: 540, maxInstances: 1, serviceAccount: earningsBridgeAccount }, async () => { await (0, earnings_source_bridge_1.reconcileFinancialRoutes)(); });
+const rotaBoardTriggerOptions = { region: "southamerica-east1", retry: true, serviceAccount: earningsBridgeAccount };
+exports.captureRotaBoardRoutes = (0, firestore_1.onDocumentWritten)({ ...rotaBoardTriggerOptions, document: "routes/{documentId}" }, (event) => (0, route_board_bridge_1.captureRouteBoardChange)("routes", event));
+exports.captureRotaBoardServices = (0, firestore_1.onDocumentWritten)({ ...rotaBoardTriggerOptions, document: "services/{documentId}" }, (event) => (0, route_board_bridge_1.captureRouteBoardChange)("services", event));
+exports.captureRotaBoardNotices = (0, firestore_1.onDocumentWritten)({ ...rotaBoardTriggerOptions, document: "routeChangeNotifications/{documentId}" }, (event) => (0, route_board_bridge_1.captureRouteBoardChange)("routeChangeNotifications", event));
+exports.retryRotaBoardMirror = (0, scheduler_1.onSchedule)({ schedule: "* * * * *", region: "southamerica-east1", timeoutSeconds: 60, maxInstances: 1, serviceAccount: earningsBridgeAccount }, route_board_bridge_1.retryRouteBoardMirror);
 //# sourceMappingURL=index.js.map

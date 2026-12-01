@@ -5,10 +5,10 @@ import { staffRouteRevision } from './route-commands';
 import { staffQueryPage } from './query-page';
 import { EarningsError } from '../earnings/transport';
 
-const activeRouteStatuses=['draft','pending','dispatched','in_progress'];
-const activeServiceStatuses=['organizing','dispatched','in_progress','partial'];
-const serviceCardFields=['status','code','name','source','createdAt','plannedDate','stats','allStops'];
-const routeCardFields=['status','code','name','source','plannedDate','serviceId','driverId','driverInfo',
+export const activeRouteStatuses=['draft','pending','dispatched','in_progress'];
+export const activeServiceStatuses=['organizing','dispatched','in_progress','partial'];
+export const serviceCardFields=['status','code','name','source','createdAt','plannedDate','stats','allStops'];
+export const routeCardFields=['status','code','name','source','plannedDate','serviceId','driverId','driverInfo',
   'distanceMeters','duration','color','stops'];
 const serviceStopSearchFields=['customerName','address','phone','orderNumber'];
 const routeStopSearchFields=[...serviceStopSearchFields,'notes','complemento'];
@@ -35,24 +35,37 @@ function serviceIsVisible(service:DocumentSnapshot,linked:Set<string>) {
   return service.get('status')==='organizing' || linked.has(service.id);
 }
 
-function matches(value:unknown,q:string) {
-  return (typeof value==='string' || typeof value==='number') && String(value).toLowerCase().includes(q);
+function* searchValues(values:unknown[]) {
+  for (const value of values) {
+    if (typeof value==='string' || typeof value==='number') yield String(value).toLowerCase();
+  }
 }
 
-function serviceMatches(service:DocumentSnapshot,q:string) {
-  const stops:unknown=service.get('allStops');
-  return matches(service.get('code'),q) || (Array.isArray(stops) && stops.some(stop=>
-    stop && !stop.unlinkedAt && serviceStopSearchFields.some(field=>matches(stop[field],q))));
+export function* boardServiceSearchValues(data:DocumentData) {
+  yield* searchValues([data.code]);
+  if (!Array.isArray(data.allStops)) return;
+  for (const stop of data.allStops) {
+    if (stop && !stop.unlinkedAt) yield* searchValues(serviceStopSearchFields.map(field=>stop[field]));
+  }
 }
 
-function routeMatches(data:DocumentData,q:string) {
+export function* boardRouteSearchValues(data:DocumentData) {
   const name=typeof data.name==='string' ? data.name:'Rota';
-  return matches(name,q) || matches(data.driverInfo?.name,q) || matches(data.driverInfo?.vehicle?.plate,q) ||
-    (Array.isArray(data.stops) && data.stops.some(stop=>stop &&
-      routeStopSearchFields.some(field=>matches(stop[field],q))));
+  yield* searchValues([name,data.driverInfo?.name,data.driverInfo?.vehicle?.plate]);
+  if (!Array.isArray(data.stops)) return;
+  for (const stop of data.stops) {
+    if (stop) yield* searchValues(routeStopSearchFields.map(field=>stop[field]));
+  }
 }
 
-function routeCard(doc:DocumentSnapshot,data:DocumentData) {
+function searchMatches(values:Iterable<string>,q:string) {
+  for (const value of values) {
+    if (value.includes(q)) return true;
+  }
+  return false;
+}
+
+export function boardRouteCard(doc:DocumentSnapshot,data:DocumentData) {
   const {stops,...details}=data;
   const {id,revision,name,code,status,source,plannedDate,serviceId,driverId,driverInfo,distanceMeters,duration,color}=
     projectStaffRoute(doc.id,details,staffRouteRevision(doc.updateTime));
@@ -60,7 +73,11 @@ function routeCard(doc:DocumentSnapshot,data:DocumentData) {
     stopCount:Array.isArray(stops) ? stops.length : 0};
 }
 
-export type StaffBoardRoute=ReturnType<typeof routeCard>;
+export function boardServiceCard(doc:DocumentSnapshot,data:DocumentData) {
+  return projectStaffService(doc.id,data,false,staffRouteRevision(doc.updateTime),false);
+}
+
+export type StaffBoardRoute=ReturnType<typeof boardRouteCard>;
 export type StaffBoardPage={
   services:{service:ReturnType<typeof projectStaffService>;routes:StaffBoardRoute[]}[];
   hasNext:boolean;
@@ -71,8 +88,8 @@ async function readRouteCards(db:Firestore,refs:DocumentReference[],q='') {
   const snapshots=refs.length ? await db.getAll(...refs,{fieldMask:routeCardFields}):[];
   return snapshots.flatMap(doc=>{
     const data=doc.data();
-    if (!data || !activeRouteStatuses.includes(data.status) || (q && !routeMatches(data,q))) return [];
-    const card=routeCard(doc,data);
+    if (!data || !activeRouteStatuses.includes(data.status) || (q && !searchMatches(boardRouteSearchValues(data),q))) return [];
+    const card=boardRouteCard(doc,data);
     return card.plannedDate ? [card]:[];
   });
 }
@@ -117,7 +134,8 @@ export async function readStaffBoardPage(db:Firestore,{page,pageSize,q}:StaffBoa
     const headers=q ? serviceQuery.select('status','code','allStops'):serviceQuery.select('status');
     const [links,services]=await Promise.all([routeLinks,headers.get()]);
     const linked=linkedServiceIds(links.docs);
-    const eligible=services.docs.filter(service=>serviceIsVisible(service,linked) && (!q || serviceMatches(service,q)));
+    const eligible=services.docs.filter(service=>serviceIsVisible(service,linked) &&
+      (!q || searchMatches(boardServiceSearchValues(service.data()),q)));
     const start=(page-1)*pageSize;
     const pageRefs=eligible.slice(start,start+pageSize).map(service=>service.ref);
     selected=await readServiceCards(db,pageRefs,linked);
@@ -129,7 +147,7 @@ export async function readStaffBoardPage(db:Firestore,{page,pageSize,q}:StaffBoa
   const links=await routeLinks;
   const routes=await readRouteCards(db,links.docs.filter(link=>selectedIds.has(link.get('serviceId'))).map(link=>link.ref));
   return {services:selected.map(doc=>({
-    service:projectStaffService(doc.id,doc.data()!,false,staffRouteRevision(doc.updateTime),false),
+    service:boardServiceCard(doc,doc.data()!),
     routes:routes.filter(route=>route.serviceId===doc.id),
   })),hasNext,total};
 }
@@ -141,7 +159,8 @@ export async function countStaffBoardServices(db:Firestore,q:string) {
     (q ? services.select('status','code','allStops'):services.select('status')).get(),
   ]);
   const linked=linkedServiceIds(links.docs);
-  return {total:candidates.docs.filter(service=>serviceIsVisible(service,linked) && (!q || serviceMatches(service,q))).length};
+  return {total:candidates.docs.filter(service=>serviceIsVisible(service,linked) &&
+    (!q || searchMatches(boardServiceSearchValues(service.data()),q))).length};
 }
 
 export async function readStaffBoardIndependent(db:Firestore,q:string) {
@@ -154,6 +173,13 @@ export async function readStaffBoardIndependent(db:Firestore,q:string) {
     routes,
     pendingNotifications:notices.filter(notice=>notice.exists && !notice.get('acknowledged')).map(notice=>notice.id),
   };
+}
+
+export function readStaffBoard(db:Firestore,query:StaffBoardQuery) {
+  const {part,q}=query;
+  if (part==='total') return countStaffBoardServices(db,q);
+  if (part==='independent') return readStaffBoardIndependent(db,q);
+  return readStaffBoardPage(db,query);
 }
 
 export async function readStaffRouteBoard(db:Firestore,cursor?:string) {
