@@ -521,9 +521,8 @@ async function compare(ctx: Context) {
     const documents = await ctx.db.getAll(...refs, { fieldMask: ['allStops'] });
     for (const doc of documents) {
       for (const value of boardServiceSearchValues(doc.data() ?? {})) {
-        if (value.trim().length < 4) continue;
         offPageTerm = await checkSearch(value);
-        break;
+        if (offPageTerm) break;
       }
       if (offPageTerm) break;
     }
