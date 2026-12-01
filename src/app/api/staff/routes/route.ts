@@ -1,13 +1,11 @@
-import { after } from 'next/server';
 import { z } from 'zod';
 import { requireStaffActor,requireStaffBoardActor } from '@/lib/server/staff/actor';
-import { readStaffBoard,readStaffRouteBoard,readStaffRouteBoardOptions } from '@/lib/server/staff/route-board';
-import { pruneVerifiedBoardWrites,readStaffBoardPilot } from '@/lib/server/staff/route-board-pilot';
-import { compareStaffBoard,shouldCompareStaffBoard } from '@/lib/server/staff/route-board-shadow';
+import { readStaffRouteBoard,readStaffRouteBoardOptions } from '@/lib/server/staff/route-board';
+import { staffBoardResponse } from '@/lib/server/staff/route-board-response';
 import { staffSourceDb } from '@/lib/server/staff/source';
 import { createStaffDraft } from '@/lib/server/staff/route-draft';
 import { staffCursorInput } from '@/lib/server/staff/query-page';
-import { staffBoardFreshnessHeader,staffBoardQuery,staffRouteDraftSchema } from '@/lib/staff/route-contract';
+import { staffBoardQuery,staffRouteDraftSchema } from '@/lib/staff/route-contract';
 import { earningsErrorResponse,EarningsError,readJsonBody } from '@/lib/server/earnings/transport';
 import { privateJson } from '@/lib/server/earnings/store';
 
@@ -19,40 +17,9 @@ export async function GET(request:Request) {
     const input=Object.fromEntries(new URL(request.url).searchParams);
     if (input.view==='board') {
       const actor=await requireStaffBoardActor(request,'routes:list');
-      const authorized=performance.now();
       const query=staffBoardQuery.safeParse(input);
       if (!query.success) throw new EarningsError(422,'staff_invalid_query');
-      const db=staffSourceDb(actor);
-      const forceOrigin=request.headers.get(staffBoardFreshnessHeader)==='firestore';
-      const pilot=actor.boardPilotActive && actor.boardPilotMember && !forceOrigin ?
-        await readStaffBoardPilot(db,actor,query.data,request.signal):undefined;
-      const pilotMs=performance.now()-authorized;
-      const originStarted=performance.now();
-      const source=pilot?.source ?? 'firestore';
-      const result=pilot?.source==='supabase' ? pilot.data:await readStaffBoard(db,query.data);
-      const firestoreMs=performance.now()-originStarted;
-      if (pilot?.verified?.length) {
-        const {verified}=pilot;
-        after(()=>pruneVerifiedBoardWrites(db,verified));
-      }
-      if (source==='firestore' && shouldCompareStaffBoard()) {
-        const {scopeId,sourceProject}=actor;
-        after(()=>compareStaffBoard(db,{scopeId,sourceProject},query.data,result,firestoreMs));
-      }
-      const response=privateJson(result);
-      const timings=[`auth;dur=${Math.round(authorized-started)}`];
-      if (pilot) timings.push(`supabase;dur=${Math.round(pilotMs)}`);
-      if (source==='firestore') timings.push(`firestore;dur=${Math.round(firestoreMs)}`);
-      response.headers.set('Server-Timing',timings.join(', '));
-      response.headers.set('X-Rota-Board-Source',source);
-      if (actor.boardPilotMember || actor.boardPilotTrack) {
-        const reason=pilot?.source==='firestore' ? pilot.reason:forceOrigin ? 'source_requested':
-          !actor.boardPilotMember ? 'pilot_control_unavailable':!pilot ? 'pilot_disabled':undefined;
-        if (reason) response.headers.set('X-Rota-Board-Fallback',reason);
-        console.info('rota_board_pilot',{source,reason,part:query.data.part,pageSize:query.data.pageSize,
-          search:Boolean(query.data.q),durationMs:Math.round(performance.now()-started)});
-      }
-      return response;
+      return await staffBoardResponse(request,actor,query.data,started);
     }
     const actor=await requireStaffActor(request,'routes:list');
     const query=listQuery.safeParse(input);
