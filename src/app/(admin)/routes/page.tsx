@@ -41,11 +41,12 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { useStaff } from '@/components/staff/staff-session';
 import { useStaffQuery } from '@/components/staff/use-staff-query';
 import { StaffRefreshNotice } from '@/components/staff/staff-refresh-notice';
-import { collectStaffPages,loadStaffPageList,staffPageUrl } from '@/lib/staff/query-pages';
+import { loadStaffPageList } from '@/lib/staff/query-pages';
 import { staffRouteDates } from '@/lib/staff/route-dates';
 import { EarningsRequestError } from '@/lib/earnings/session-request';
 import type { StaffRouteCommand } from '@/lib/staff/route-contract';
-import type { RouteInfo, Driver, LunnaService, PlaceValue } from '@/lib/types';
+import type { StaffBoardPage, StaffBoardRoute } from '@/lib/server/staff/route-board';
+import type { Driver, LunnaService } from '@/lib/types';
 import { ServiceCard } from '@/components/routes/service-card';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -72,19 +73,9 @@ import { LunnaBadge } from '@/components/routes/lunna-badge';
 import { Pagination } from '@/components/ui/pagination';
 
 
-// Extend RouteInfo to include fields from Firestore doc
-type RouteDocument = RouteInfo & {
-  id: string;
-  name: string;
-  status: 'draft' | 'dispatched' | 'in_progress' | 'completed' | 'completed_auto';
-  driverId: string;
-  driverInfo: {
-    name: string;
-    vehicle: { type: string; plate: string };
-  } | null;
+type RouteDocument = Omit<StaffBoardRoute,'plannedDate'|'revision'> & {
   plannedDate: Date;
   revision: string;
-  origin: any; // Can be complex object
 };
 
 const formatDistance = (meters: number = 0) => (meters / 1000).toFixed(2);
@@ -111,48 +102,98 @@ const getRoutePeriod = (date: Date): { label: string; color: string; icon: React
 
 // Type for Luna Service with its routes
 type ServiceWithRoutes = {
-  service: LunnaService & { id: string;revision:string;searchStops?:Partial<Pick<PlaceValue,'customerName'|'address'|'phone'|'orderNumber'>>[] };
+  service: LunnaService & { id: string;revision:string };
   routes: RouteDocument[];
 };
 
+type ServicesPage=Omit<StaffBoardPage,'services'> & {services:ServiceWithRoutes[]};
+type IndependentRoutes={routes:RouteDocument[];pendingNotifications:string[]};
+const routesEndpoint='/api/staff/routes';
+const boardPartUrl=(query:string,part:'total'|'independent')=>
+  routesEndpoint+'?'+new URLSearchParams({view:'board',part,q:query});
+
 export default function RoutesPage() {
+  const {searchQuery,setSearchQuery}=useRouteSearch();
+  return <>
+    <div className="max-w-md">
+      <Label htmlFor="route-board-search" className="sr-only">Buscar rotas e serviços</Label>
+      <Input id="route-board-search" type="search" value={searchQuery}
+        placeholder="Buscar rotas e serviços" onChange={event=>setSearchQuery(event.target.value)} />
+    </div>
+    <RoutesBoard searchQuery={searchQuery} />
+  </>;
+}
+
+function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const router = useRouter();
-  const { searchQuery } = useRouteSearch();
   const { request,role:userRole }=useStaff();
-  const readBoard=React.useCallback(async (signal:AbortSignal)=>{
-    const endpoint='/api/staff/routes';
-    const pending=new Set<string>();
-    const [services,drivers,routes]=await Promise.all([
-      loadStaffPageList<ServiceWithRoutes['service'],'services'>(request,endpoint+'?view=services','services',signal),
-      loadStaffPageList<Driver,'drivers'>(request,endpoint+'?view=drivers','drivers',signal),
-      collectStaffPages<RouteDocument>(async cursor=>{
-        const page=await request<{routes:RouteDocument[];pendingNotifications:string[];cursor:string|null}>(
-          staffPageUrl(endpoint,cursor),{signal});
-        for (const id of page.pendingNotifications) pending.add(id);
-        return {items:page.routes,cursor:page.cursor};
-      }),
-    ]);
-    const current=staffRouteDates<RouteDocument[]>(routes).sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
-    return {
-      routes:current,
-      services:staffRouteDates<ServiceWithRoutes['service'][]>(services).flatMap(service=>{
-        const related=current.filter(route=>route.serviceId===service.id);
-        return related.length || service.status==='organizing' ? [{service,routes:related}]:[];
-      }),
-      drivers:drivers.map(driver=>({
-        ...staffRouteDates<Driver>(driver),status:driver.status ?? 'offline',phone:driver.phone ?? 'N/A',
-        totalDeliveries:driver.totalDeliveries ?? 0,rating:driver.rating ?? 0,lastSeenAt:driver.lastSeenAt ?
-          new Date(driver.lastSeenAt.valueOf()) : new Date(0),
-        avatarUrl:(driver as Driver & {photoURL?:string}).photoURL ?? '',
-      })),
-      pending,
-    };
+  const [currentPage,setCurrentPage]=React.useState(1);
+  const [itemsPerPage,setItemsPerPage]=React.useState(10);
+  const [query,setQuery]=React.useState('');
+  const [isChangeDriverDialogOpen,setIsChangeDriverDialogOpen]=React.useState(false);
+  const normalizedSearch=searchQuery.trim().toLowerCase();
+
+  React.useEffect(()=>{
+    if (normalizedSearch===query) return;
+    const timer=window.setTimeout(()=>{
+      setCurrentPage(1);
+      setQuery(normalizedSearch);
+    },300);
+    return ()=>window.clearTimeout(timer);
+  },[normalizedSearch,query]);
+
+  const pageUrl=routesEndpoint+'?'+new URLSearchParams({
+    view:'board',page:String(currentPage),pageSize:String(itemsPerPage),q:query,
+  });
+  const readServices=React.useCallback(async (signal:AbortSignal)=>{
+    const result=staffRouteDates<ServicesPage>(await request<StaffBoardPage>(pageUrl,{signal}));
+    for (const item of result.services) {
+      item.routes.sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
+    }
+    return {url:pageUrl,result};
+  },[pageUrl,request]);
+  const autoRefreshServices=!query && currentPage===1 && itemsPerPage===10;
+  const serviceQuery=useStaffQuery(readServices,autoRefreshServices ? 10_000:false);
+  const page=serviceQuery.data?.url===pageUrl ? serviceQuery.data.result:undefined;
+  const services=React.useMemo(()=>page?.services ?? [],[page]);
+  const routes=React.useMemo(()=>services.flatMap(service=>service.routes),[services]);
+
+  const readTotal=React.useCallback(async (signal:AbortSignal)=>({
+    query,
+    ...(await request<{total:number}>(boardPartUrl(query,'total'),{signal})),
+  }),[request,query]);
+  const totalQuery=useStaffQuery(readTotal,false,page?.hasNext===true && page.total===undefined);
+  const total=page?.total ?? (totalQuery.data?.query===query ? totalQuery.data.total:undefined);
+  const refreshServices=serviceQuery.refresh;
+  const refreshTotal=totalQuery.refresh;
+
+  React.useEffect(()=>{
+    if (page?.total===undefined || page.services.length) return;
+    const lastPage=Math.max(1,Math.ceil(page.total/itemsPerPage));
+    if (currentPage>lastPage) setCurrentPage(lastPage);
+  },[currentPage,itemsPerPage,page]);
+
+  const readIndependent=React.useCallback(async (signal:AbortSignal)=>({
+    query,
+    result:staffRouteDates<IndependentRoutes>(await request(boardPartUrl(query,'independent'),{signal})),
+  }),[request,query]);
+  const independentQuery=useStaffQuery(readIndependent,query ? false:10_000,Boolean(serviceQuery.data || serviceQuery.error));
+  const independent=independentQuery.data?.query===query ? independentQuery.data.result:undefined;
+  const refreshIndependent=independentQuery.refresh;
+  const pendingNotifications=React.useMemo(()=>new Set(independent?.pendingNotifications),[independent]);
+
+  const readDrivers=React.useCallback(async (signal:AbortSignal)=>{
+    const rows=await loadStaffPageList<Driver & {photoURL?:string},'drivers'>(request,routesEndpoint+'?view=drivers','drivers',signal);
+    return rows.map(driver=>({...driver,avatarUrl:driver.photoURL ?? ''}));
   },[request]);
-  const {data,error:boardError,loading:isLoading,refresh}=useStaffQuery(readBoard);
-  const routes=React.useMemo(()=>data?.routes ?? [],[data]);
-  const services=React.useMemo(()=>data?.services ?? [],[data]);
-  const availableDrivers=data?.drivers ?? [];
-  const pendingNotifications=data?.pending ?? new Set<string>();
+  const driverQuery=useStaffQuery(readDrivers,false,isChangeDriverDialogOpen);
+  const availableDrivers=driverQuery.data ?? [];
+  const boardError=serviceQuery.error ?? independentQuery.error;
+  const refresh=React.useCallback(()=>{
+    refreshServices();
+    refreshTotal();
+    refreshIndependent();
+  },[refreshServices,refreshTotal,refreshIndependent]);
   const retryCommand=React.useRef<{fingerprint:string;id:string}>();
   async function write(path:string,revision:string,command:{kind:StaffRouteCommand['kind']|'force-complete';name?:string;driverId?:string}) {
     const fingerprint=JSON.stringify({path,revision,command});
@@ -165,13 +206,20 @@ export default function RoutesPage() {
     } catch(error) {
       if (error instanceof EarningsRequestError && error.status<500) {
         retryCommand.current=undefined;
-        if (error.status===409) refresh();
+        if (error.status===409) {
+          setIsChangeDriverDialogOpen(false);
+          setIsEditNameDialogOpen(false);
+          setIsDeleteDialogOpen(false);
+          setIsCompleteRouteDialogOpen(false);
+          setIsForceCompleteServiceDialogOpen(false);
+          refresh();
+          throw new Error('Confira os dados atualizados antes de confirmar novamente.');
+        }
       }
       throw error;
     }
   }
   const routeEndpoint=(id:string)=>'/api/staff/routes/'+encodeURIComponent(id);
-  const [isChangeDriverDialogOpen, setIsChangeDriverDialogOpen] = React.useState(false);
   const [isEditNameDialogOpen, setIsEditNameDialogOpen] = React.useState(false);
   const [isCompleteRouteDialogOpen, setIsCompleteRouteDialogOpen] = React.useState(false);
   const [routeToModify, setRouteToModify] = React.useState<RouteDocument | null>(null);
@@ -183,46 +231,65 @@ export default function RoutesPage() {
   const [isCompleting, setIsCompleting] = React.useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = React.useState(false);
   const [openDropdownId, setOpenDropdownId] = React.useState<string | null>(null);
-  const [currentPage, setCurrentPage] = React.useState(1);
-  const [itemsPerPage, setItemsPerPage] = React.useState(10);
   const [isForceCompleteServiceDialogOpen, setIsForceCompleteServiceDialogOpen] = React.useState(false);
   const [serviceToForceComplete, setServiceToForceComplete] = React.useState<ServiceWithRoutes | null>(null);
   const [isCompletingService, setIsCompletingService] = React.useState(false);
   const { toast } = useToast();
 
-  React.useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery]);
+  const actionRead=React.useRef<AbortController>();
+  React.useEffect(()=>()=>actionRead.current?.abort(),[]);
+
+  async function readActionTarget<T>(path:string,show:(value:T)=>void) {
+    setOpenDropdownId(null);
+    actionRead.current?.abort();
+    const controller=new AbortController();
+    actionRead.current=controller;
+    try {
+      const target=await request<T>(path,{signal:controller.signal});
+      if (!controller.signal.aborted) show(staffRouteDates<T>(target));
+    } catch(error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof EarningsRequestError && error.status===404) refresh();
+      toast({variant:'destructive',title:'Não foi possível conferir os dados',description:'Atualize a lista e tente novamente.'});
+    } finally {
+      if (actionRead.current===controller) actionRead.current=undefined;
+    }
+  }
 
   const handleOpenChangeDriver = (route: RouteDocument) => {
-    setOpenDropdownId(null); // Close dropdown first
-    setRouteToModify(route);
-    setNewDriverId(route.driverId || '');
-    setTimeout(() => setIsChangeDriverDialogOpen(true), 100); // Small delay to ensure dropdown closes
+    void readActionTarget<{route:RouteDocument}>(routeEndpoint(route.id),({route:current})=>{
+      setRouteToModify(current);
+      setNewDriverId(current.driverId ?? '');
+      setIsChangeDriverDialogOpen(true);
+    });
   };
 
   const handleOpenDeleteDialog = (route: RouteDocument) => {
-    setOpenDropdownId(null); // Close dropdown first
-    setRouteToModify(route);
-    setTimeout(() => setIsDeleteDialogOpen(true), 100); // Small delay to ensure dropdown closes
+    void readActionTarget<{route:RouteDocument}>(routeEndpoint(route.id),({route:current})=>{
+      setRouteToModify(current);
+      setIsDeleteDialogOpen(true);
+    });
   };
 
   const handleOpenEditNameDialog = (route: RouteDocument) => {
-    setOpenDropdownId(null); // Close dropdown first
-    setRouteToModify(route);
-    setNewRouteName(route.name);
-    setTimeout(() => setIsEditNameDialogOpen(true), 100); // Small delay to ensure dropdown closes
+    void readActionTarget<{route:RouteDocument}>(routeEndpoint(route.id),({route:current})=>{
+      setRouteToModify(current);
+      setNewRouteName(current.name);
+      setIsEditNameDialogOpen(true);
+    });
   };
 
   const handleOpenCompleteRouteDialog = (route: RouteDocument) => {
-    setOpenDropdownId(null); // Close dropdown first
-    setRouteToModify(route);
-    setTimeout(() => setIsCompleteRouteDialogOpen(true), 100); // Small delay to ensure dropdown closes
+    void readActionTarget<{route:RouteDocument}>(routeEndpoint(route.id),({route:current})=>{
+      setRouteToModify(current);
+      setIsCompleteRouteDialogOpen(true);
+    });
   };
 
+  const selectedDriver=availableDrivers.find(driver=>driver.id===newDriverId);
 
   const handleChangeDriver = async () => {
-    if (!routeToModify || !newDriverId) {
+    if (!routeToModify || !selectedDriver) {
       toast({
         variant: 'destructive',
         title: 'Erro',
@@ -234,12 +301,11 @@ export default function RoutesPage() {
     setIsUpdating(true);
 
     try {
-      const driver = availableDrivers.find(d => d.id === newDriverId);
       await write(routeEndpoint(routeToModify.id),routeToModify.revision,{kind:'assign',driverId:newDriverId});
 
       toast({
         title: 'Motorista Alterado!',
-        description: `A rota "${routeToModify.name}" foi atribuída a ${driver?.name}.`,
+        description: `A rota "${routeToModify.name}" foi atribuída a ${selectedDriver.name}.`,
       });
 
       setIsChangeDriverDialogOpen(false);
@@ -345,11 +411,10 @@ export default function RoutesPage() {
   };
 
   const handleOpenForceCompleteServiceDialog = (serviceId: string) => {
-    const service = services.find(s => s.service.id === serviceId);
-    if (service) {
-      setServiceToForceComplete(service);
+    void readActionTarget<ServiceWithRoutes>('/api/staff/services/'+encodeURIComponent(serviceId),current=>{
+      setServiceToForceComplete(current);
       setIsForceCompleteServiceDialogOpen(true);
-    }
+    });
   };
 
   const handleForceCompleteService = async () => {
@@ -369,7 +434,7 @@ export default function RoutesPage() {
       setServiceToForceComplete(null);
     } catch (error: any) {
       const errorMessage=error instanceof EarningsRequestError && error.status===403 ?
-        'Você não tem permissão para executar esta ação.' : 'Não foi possível forçar a conclusão do serviço.';
+        'Você não tem permissão para executar esta ação.' : error instanceof Error ? error.message:'Não foi possível forçar a conclusão do serviço.';
 
       toast({
         variant: 'destructive',
@@ -403,117 +468,16 @@ export default function RoutesPage() {
   };
 
   const handleEditRoute = (route: RouteDocument) => {
-    const routeDate = route.plannedDate;
-    const period = getRoutePeriod(routeDate).label; // Matutino, Vespertino ou Noturno
-    const routeData = {
-      origin: route.origin,
-      stops: route.stops,
-      routeDate: routeDate.toISOString(),
-      routeTime: format(routeDate, 'HH:mm'),
-      isExistingRoute: true, // Flag para indicar que é uma rota já organizada
-      currentRouteId: route.id, // ID da rota atual para filtrar das adicionais
-      period, // Período da rota para filtrar na página de acompanhamento
-      routeName: route.name, // Nome da rota para exibir na página de acompanhamento
-      existingRouteData: {
-        distanceMeters: route.distanceMeters,
-        duration: route.duration,
-        encodedPolyline: route.encodedPolyline,
-        color: route.color,
-      }
-    };
-    // Não precisa mais do sessionStorage - usar URL diretamente
-    // sessionStorage.setItem('newRouteData', JSON.stringify(routeData));
-    router.push(`/routes/${route.id}/acompanhar`); // Redirecionar para página de acompanhamento com routeId na URL
+    router.push(`/routes/${route.id}/acompanhar`);
   }
 
   const handleEditDraft = (route: RouteDocument) => {
     router.push('/routes/organize?draft='+encodeURIComponent(route.id));
   };
 
-  // Filter routes based on search query
-  // Rotas que pertencem a serviços (serão exibidas dentro do ServiceCard)
-  const serviceRouteIds = React.useMemo(() => {
-    return new Set(routes.filter(r => r.serviceId).map(r => r.id));
-  }, [routes]);
-
-  // Rotas independentes (não pertencem a serviços) - rotas legadas do Luna e rotas normais
-  const independentRoutes = React.useMemo(() => {
-    return routes.filter(r => !r.serviceId);
-  }, [routes]);
-
-  const filteredRoutes = React.useMemo(() => {
-    if (!searchQuery.trim()) {
-      return independentRoutes;
-    }
-
-    const normalizedQuery = searchQuery.toLowerCase().trim();
-
-    return independentRoutes.filter((route) => {
-      // Search in route name
-      if (route.name?.toLowerCase().includes(normalizedQuery)) {
-        return true;
-      }
-
-      // Search in driver name
-      if (route.driverInfo?.name?.toLowerCase().includes(normalizedQuery)) {
-        return true;
-      }
-
-      // Search in driver vehicle plate
-      if (route.driverInfo?.vehicle?.plate?.toLowerCase().includes(normalizedQuery)) {
-        return true;
-      }
-
-      // Search in stops (customer name, address, phone, order number, notes)
-      if (route.stops?.some((stop) => {
-        return (
-          stop.customerName?.toLowerCase().includes(normalizedQuery) ||
-          stop.address?.toLowerCase().includes(normalizedQuery) ||
-          stop.phone?.toLowerCase().includes(normalizedQuery) ||
-          stop.orderNumber?.toLowerCase().includes(normalizedQuery) ||
-          stop.notes?.toLowerCase().includes(normalizedQuery) ||
-          stop.complemento?.toLowerCase().includes(normalizedQuery)
-        );
-      })) {
-        return true;
-      }
-
-      return false;
-    });
-  }, [independentRoutes, searchQuery]);
-
-  // Filtrar serviços pela busca
-  const filteredServices = React.useMemo(() => {
-    if (!searchQuery.trim()) {
-      return services;
-    }
-
-    const normalizedQuery = searchQuery.toLowerCase().trim();
-
-    return services.filter((s) => {
-      // Buscar no código do serviço
-      if (s.service.code?.toLowerCase().includes(normalizedQuery)) {
-        return true;
-      }
-
-      // Buscar nos stops do serviço
-      if ((s.service.searchStops ?? s.service.allStops)?.some((stop) => {
-        return (
-          stop.customerName?.toLowerCase().includes(normalizedQuery) ||
-          stop.address?.toLowerCase().includes(normalizedQuery) ||
-          stop.phone?.toLowerCase().includes(normalizedQuery) ||
-          stop.orderNumber?.toLowerCase().includes(normalizedQuery)
-        );
-      })) {
-        return true;
-      }
-
-      return false;
-    });
-  }, [services, searchQuery]);
-
   const groupedRoutes = React.useMemo(() => {
-    return filteredRoutes.reduce((acc, route) => {
+    const ordered=[...independent?.routes ?? []].sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
+    return ordered.reduce((acc, route) => {
       const dateKey = format(route.plannedDate, 'yyyy-MM-dd');
       if (!acc[dateKey]) {
         acc[dateKey] = [];
@@ -521,29 +485,27 @@ export default function RoutesPage() {
       acc[dateKey].push(route);
       return acc;
     }, {} as Record<string, RouteDocument[]>);
-  }, [filteredRoutes]);
+  }, [independent]);
 
-  const paginatedServices = React.useMemo(() => {
-    const startIndex = (currentPage - 1) * itemsPerPage;
-    const endIndex = startIndex + itemsPerPage;
-    return filteredServices.slice(startIndex, endIndex);
-  }, [filteredServices, currentPage, itemsPerPage]);
-
-
-  if (!data && boardError) return <div className="space-y-3 p-6">
+  const boardReady=Boolean(page || independent);
+  const accessDenied=[serviceQuery.error,independentQuery.error,totalQuery.error].some(error=>
+    error instanceof EarningsRequestError && (error.status===401 || error.status===403));
+  if (accessDenied || (!boardReady && boardError)) return <div className="space-y-3 p-6">
     <p role="alert">Não foi possível carregar as rotas.</p>
     <Button variant="outline" onClick={refresh}>Tentar novamente</Button>
   </div>;
 
-  if (isLoading) {
+  if (!boardReady) {
       return (
-          <div className="flex h-[400px] items-center justify-center rounded-lg border border-dashed">
+          <div role="status" aria-label="Carregando rotas" className="flex h-[400px] items-center justify-center rounded-lg border border-dashed">
             <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
           </div>
       );
   }
 
-  if (routes.length === 0 && services.length === 0) {
+  const empty=Boolean(page && independent && normalizedSearch===query &&
+    currentPage===1 && !page.hasNext && !services.length && !independent.routes.length);
+  if (empty && !query) {
       return (
         <Card className="min-h-[400px] flex items-center justify-center border-dashed">
             <CardContent className="text-center pt-6">
@@ -561,14 +523,14 @@ export default function RoutesPage() {
       );
   }
 
-  if (searchQuery && filteredRoutes.length === 0 && filteredServices.length === 0) {
+  if (empty && query) {
       return (
         <Card className="min-h-[400px] flex items-center justify-center border-dashed">
             <CardContent className="text-center pt-6">
                 <RouteIcon className="mx-auto h-12 w-12 text-muted-foreground" />
             <h3 className="mt-4 text-lg font-semibold">Nenhum resultado encontrado</h3>
             <p className="mt-2 text-sm text-muted-foreground">
-                Não encontramos rotas que correspondam à busca &quot;{searchQuery}&quot;.
+                Não encontramos rotas que correspondam à busca &quot;{searchQuery.trim()}&quot;.
             </p>
             <p className="mt-1 text-sm text-muted-foreground">
                 Tente buscar por nome da rota, motorista, cliente, endereço ou placa.
@@ -585,46 +547,24 @@ export default function RoutesPage() {
 
   // Função para expandir rota (de dentro do ServiceCard)
   const handleExpandRoute = (routeId: string) => {
-    const route = routes.find(r => r.id === routeId);
-    if (route) {
-      // Preparar sessionStorage como handleEditRoute faz
-      const routeDate = route.plannedDate || new Date();
-      const period = getRoutePeriod(routeDate).label;
-      const routeData = {
-        origin: route.origin,
-        stops: route.stops || [],
-        routeDate: routeDate.toISOString(),
-        routeTime: format(routeDate, 'HH:mm'),
-        isExistingRoute: true,
-        currentRouteId: route.id,
-        period,
-        routeName: route.name,
-        existingRouteData: {
-          distanceMeters: route.distanceMeters,
-          duration: route.duration,
-          encodedPolyline: route.encodedPolyline,
-          color: route.color,
-        },
-      };
-      // Não precisa mais do sessionStorage - usar URL diretamente
-      // sessionStorage.setItem('newRouteData', JSON.stringify(routeData));
-    }
-    router.push(`/routes/${routeId}/acompanhar`); // Usar routeId na URL
+    router.push(`/routes/${routeId}/acompanhar`);
   };
 
   return (
     <>
       <div className="space-y-4">
       {!!boardError && <StaffRefreshNotice retry={refresh} />}
+      {normalizedSearch!==query && <p role="status" className="text-sm text-muted-foreground">Buscando rotas e serviços…</p>}
+      {!page && !serviceQuery.error && <p role="status" className="text-sm text-muted-foreground">Carregando serviços…</p>}
         {/* Seção de Serviços Luna */}
-        {filteredServices.length > 0 && (
+        {services.length > 0 && (
           <div className="space-y-4 mb-6">
             <h2 className="text-lg font-semibold flex items-center gap-2">
               <LunnaBadge />
-              Serviços Luna ({paginatedServices.length} de {filteredServices.length})
+              Serviços Luna ({services.length}{total===undefined ? '':` de ${total}`})
             </h2>
             <div className="space-y-4">
-              {paginatedServices.map((s) => (
+              {services.map((s) => (
                 <ServiceCard
                   key={s.service.id}
                   service={s.service}
@@ -664,19 +604,23 @@ export default function RoutesPage() {
             </div>
 
             {/* Paginação de Serviços */}
-            {filteredServices.length > itemsPerPage && (
+            {total!==undefined && total>itemsPerPage && (
               <Pagination
                 currentPage={currentPage}
-                totalPages={Math.ceil(filteredServices.length / itemsPerPage)}
+                totalPages={Math.ceil(total / itemsPerPage)}
                 onPageChange={setCurrentPage}
                 itemsPerPage={itemsPerPage}
                 onItemsPerPageChange={setItemsPerPage}
-                totalItems={filteredServices.length}
+                totalItems={total}
                 showItemsPerPage={true}
               />
             )}
+            {total===undefined && page?.hasNext && (
+              <Button variant="outline" onClick={()=>setCurrentPage(currentPage+1)}>Próxima página</Button>
+            )}
           </div>
         )}
+        {!independent && !independentQuery.error && <p role="status" className="text-sm text-muted-foreground">Carregando rotas independentes…</p>}
         <Accordion type="single" collapsible className="w-full space-y-4">
           {Object.entries(groupedRoutes).map(([date, dailyRoutes]) => {
             const totalDistance = dailyRoutes.reduce((sum, route) => sum + (route.distanceMeters || 0), 0);
@@ -831,7 +775,7 @@ export default function RoutesPage() {
                                             </div>
                                           <div className="flex items-center gap-3 text-sm">
                                               <MapPin className="h-4 w-4 text-muted-foreground" />
-                                              <span>{route.stops.length} paradas</span>
+                                              <span>{route.stopCount} paradas</span>
                                           </div>
                                           <div className="flex items-center gap-3 text-sm">
                                               <Milestone className="h-4 w-4 text-muted-foreground" />
@@ -891,9 +835,10 @@ export default function RoutesPage() {
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">Novo Motorista</label>
-              <Select value={newDriverId} onValueChange={setNewDriverId}>
+              <Select value={newDriverId} onValueChange={setNewDriverId}
+                disabled={driverQuery.loading || Boolean(driverQuery.error) || !availableDrivers.length}>
                 <SelectTrigger>
-                  <SelectValue placeholder="Selecione um motorista..." />
+                  <SelectValue placeholder={driverQuery.loading ? 'Carregando motoristas…':'Selecione um motorista...'} />
                 </SelectTrigger>
                 <SelectContent>
                   {availableDrivers.map((driver) => (
@@ -912,13 +857,18 @@ export default function RoutesPage() {
                   ))}
                 </SelectContent>
               </Select>
+              {Boolean(driverQuery.error) && <div className="flex items-center gap-2">
+                <p role="alert" className="text-sm">Não foi possível carregar os motoristas.</p>
+                <Button variant="outline" size="sm" onClick={driverQuery.refresh}>Tentar novamente</Button>
+              </div>}
+              {driverQuery.data?.length===0 && <p role="status" className="text-sm text-muted-foreground">Nenhum motorista disponível.</p>}
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsChangeDriverDialogOpen(false)}>
               Cancelar
             </Button>
-            <Button onClick={handleChangeDriver} disabled={isUpdating || !newDriverId}>
+            <Button onClick={handleChangeDriver} disabled={isUpdating || !selectedDriver || Boolean(driverQuery.error)}>
               {isUpdating ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -1042,9 +992,9 @@ export default function RoutesPage() {
               <span className="font-semibold">{serviceToForceComplete?.service.code}</span>.
             </p>
             <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md p-3">
-              <p className="text-sm font-medium text-amber-900 dark:text-amber-100">Esta ação irá:</p>
+              <p className="text-sm font-medium text-amber-900 dark:text-amber-100">Ao confirmar, você encerra este serviço.</p>
               <ul className="text-sm text-amber-800 dark:text-amber-200 list-disc list-inside mt-2 space-y-1">
-                <li>Marcar TODAS as {serviceToForceComplete?.routes.length || 0} rotas como concluídas automaticamente</li>
+                <li>Marcar as rotas ainda abertas como concluídas automaticamente</li>
                 <li>Arquivar o serviço e removê-lo desta página</li>
                 <li>Mover tudo para o histórico</li>
               </ul>

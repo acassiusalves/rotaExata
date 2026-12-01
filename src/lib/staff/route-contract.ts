@@ -12,6 +12,16 @@ export const staffRouteCommandSchema=z.discriminatedUnion('kind',[
 ]);
 export type StaffRouteCommand=z.infer<typeof staffRouteCommandSchema>;
 
+export const staffBoardPageSize=z.union([z.literal(10),z.literal(20),z.literal(50),z.literal(100)]);
+export const staffBoardQuery=z.object({
+  view:z.literal('board'),
+  part:z.enum(['services','total','independent']).default('services'),
+  page:z.coerce.number().int().positive().max(Math.floor(Number.MAX_SAFE_INTEGER/100)).default(1),
+  pageSize:z.coerce.number().pipe(staffBoardPageSize).default(10),
+  q:z.string().trim().toLowerCase().default(''),
+}).strict();
+export type StaffBoardQuery=z.infer<typeof staffBoardQuery>;
+
 export const staffServiceCloseSchema=z.object({...staffWriteFields,kind:z.literal('force-complete')}).strict();
 
 const shortText=z.string().max(500).optional();
