@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { after } from 'next/server';
 import { privateJson } from '../earnings/store';
 import { staffBoardFreshnessHeader,type StaffBoardQuery } from '../../staff/route-contract';
+import { isStaffBoardChrome,parseStaffBoardOpening,staffBoardOpeningHeader } from '../../staff/route-board-timing';
 import type { StaffActor } from './actor';
 import { readStaffBoard } from './route-board';
 import { pruneVerifiedBoardWrites,readStaffBoardPilot } from './route-board-pilot';
@@ -14,6 +16,15 @@ export async function staffBoardResponse(
   wrapInitialPage?:(data:BoardData|undefined)=>unknown,
 ) {
   request.signal.throwIfAborted();
+  const opening=request.headers.get(staffBoardOpeningHeader);
+  if (opening && query.part==='independent' && !query.q && actor.boardPilotMember && actor.boardPilotActive &&
+      isStaffBoardChrome(request.headers.get('user-agent') ?? '',request.headers.get('sec-ch-ua'))) {
+    const sample=parseStaffBoardOpening(opening);
+    if (sample) {
+      const operator=createHash('sha256').update(actor.scopeId+'/'+actor.userId).digest('hex').slice(0,16);
+      console.info('rota_board_chrome_open',JSON.stringify({operator,...sample}));
+    }
+  }
   const authorized=performance.now();
   const db=staffSourceDb(actor);
   const forceOrigin=request.headers.get(staffBoardFreshnessHeader)==='firestore';
