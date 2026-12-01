@@ -5,7 +5,7 @@ import { staffBoardResponse } from '@/lib/server/staff/route-board-response';
 import { staffSourceDb } from '@/lib/server/staff/source';
 import { createStaffDraft } from '@/lib/server/staff/route-draft';
 import { staffCursorInput } from '@/lib/server/staff/query-page';
-import { staffBoardQuery,staffRouteDraftSchema } from '@/lib/staff/route-contract';
+import { staffBoardFreshnessHeader,staffBoardQuery,staffRouteDraftSchema } from '@/lib/staff/route-contract';
 import { earningsErrorResponse,EarningsError,readJsonBody } from '@/lib/server/earnings/transport';
 import { privateJson } from '@/lib/server/earnings/store';
 
@@ -16,7 +16,8 @@ export async function GET(request:Request) {
     const started=performance.now();
     const input=Object.fromEntries(new URL(request.url).searchParams);
     if (input.view==='board') {
-      const actor=await requireStaffBoardActor(request,'routes:list');
+      const forceOrigin=request.headers.get(staffBoardFreshnessHeader)==='firestore';
+      const actor=await (forceOrigin ? requireStaffActor(request,'routes:list'):requireStaffBoardActor(request,'routes:list'));
       const query=staffBoardQuery.safeParse(input);
       if (!query.success) throw new EarningsError(422,'staff_invalid_query');
       return await staffBoardResponse(request,actor,query.data,started);

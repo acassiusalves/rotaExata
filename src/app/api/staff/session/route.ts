@@ -20,7 +20,9 @@ export async function GET(request:Request) {
       paths:allowedStaffPaths(actor),rotaPolicyRevision:actor.rotaPolicyRevision ?? null,
       ...(path ? {pathAllowed:staffPathAllowed(actor,path)}:{}),
     };
-    if (wantsInitialBoard && summary.pathAllowed && actor.boardPilotActive && actor.boardPilotMember &&
+    const pilotActive=actor.boardPilotActive && actor.boardPilotMember;
+    const pilotControlUnavailable=actor.boardPilotTrack && actor.boardPilotMember===undefined;
+    if (wantsInitialBoard && summary.pathAllowed && (pilotActive || pilotControlUnavailable) &&
         staffOperationAllowed(actor,'routes:list')) {
       try {
         const {staffBoardResponse}=await import('@/lib/server/staff/route-board-response');

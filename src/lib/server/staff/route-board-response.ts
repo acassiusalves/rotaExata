@@ -40,7 +40,7 @@ export async function staffBoardResponse(
   if (source==='firestore' && !deferOrigin) timings.push(`firestore;dur=${Math.round(firestoreMs)}`);
   response.headers.set('Server-Timing',timings.join(', '));
   if (!deferOrigin) response.headers.set('X-Rota-Board-Source',source);
-  if (actor.boardPilotMember || actor.boardPilotTrack) {
+  if (forceOrigin || actor.boardPilotMember || actor.boardPilotTrack) {
     const reason=pilot?.source==='firestore' ? pilot.reason:forceOrigin ? 'source_requested':
       !actor.boardPilotMember ? 'pilot_control_unavailable':!pilot ? 'pilot_disabled':undefined;
     if (reason) response.headers.set('X-Rota-Board-Fallback',reason);
