@@ -3,6 +3,7 @@ import { earningsScopeId, verifyNativeSession, type ActorAuthority } from '../ea
 import { firestoreRevision } from '../../../../functions/src/earnings-source-adapter.ts';
 import { EarningsError, earningsRpc, earningsSupabaseUrl, verifySupabaseUser } from '../earnings/transport.ts';
 import { refreshStaffSource,staffDirectoryError } from './source-auth.ts';
+import { measureStaffAuthorization,type StaffAuthorizationTimings } from './authorization-timing.ts';
 import { defaultStaffPolicy, staffOperationAllowed, staffPolicySchema, staffRoles, type StaffOperation, type StaffPolicy } from '../../staff/access.ts';
 
 const uuid=z.string().uuid();
@@ -62,10 +63,11 @@ export async function requireStaffActor(request:Request,operation:StaffOperation
   return resolveStaffActor(identity,operation,auth);
 }
 
-export function requireStaffBoardActor(request:Request,operation:StaffOperation) {
+export async function requireStaffBoardActor(request:Request,operation:StaffOperation,openingTimings?:StaffAuthorizationTimings) {
   const original=defaultAuthority();
-  return requireStaffActor(request,operation,{
+  const auth:StaffAuthority={
     ...original,
+    ...(openingTimings && {refreshSource:identity=>refreshStaffSource(identity,undefined,openingTimings)}),
     resolve:async(identity)=>{
       const params={p_user_id:identity.userId,p_session_id:identity.sessionId,p_scope_id:identity.scopeId};
       try {
@@ -82,15 +84,21 @@ export function requireStaffBoardActor(request:Request,operation:StaffOperation)
       // Keep tracking commands if the pilot configuration could not be read.
       return actor && typeof actor==='object' ? {...actor,boardPilotTrack:true}:actor;
     },
-  });
+  };
+  const identity=await measureStaffAuthorization(openingTimings,'session',()=>verifyNativeSession(request,auth));
+  return resolveStaffActor(identity,operation,auth,openingTimings);
 }
 
 export async function resolveStaffActor(
   identity:Awaited<ReturnType<typeof verifyNativeSession>>,operation:StaffOperation,auth:StaffAuthority=defaultAuthority(),
+  openingTimings?:StaffAuthorizationTimings,
 ):Promise<StaffActor> {
   const scope={userId:identity.userId,sessionId:identity.sessionId,scopeId:auth.scopeId};
   await auth.refreshSource?.(scope);
-  const result=await auth.resolve(scope);
+  const directory=measureStaffAuthorization(openingTimings,'directory',()=>auth.resolve(scope));
+  // For the initial board, both fresh checks can run together. Directory errors still take precedence.
+  const currentPolicy=openingTimings ? readCurrentRotaPolicy(auth,openingTimings):undefined;
+  const result=await directory;
   const code=(result as {errorCode?:unknown}|null)?.errorCode;
   if (code) throw staffDirectoryError(code);
 
@@ -105,17 +113,22 @@ export async function resolveStaffActor(
     throw new EarningsError(403,'staff_access_denied');
   }
 
-  let rotaPolicy:StaffPolicy;
-  let rotaPolicyRevision:string|null=null;
-  try {
-    const read=await auth.readPolicy();
-    const envelope=z.object({policy:staffPolicySchema,revision:z.string().nullable()}).safeParse(read);
-    rotaPolicy=envelope.success ? envelope.data.policy:staffPolicySchema.parse(read);
-    rotaPolicyRevision=envelope.success ? envelope.data.revision:null;
-  } catch {
-    throw new EarningsError(503,'staff_unavailable');
-  }
-  const authorized={...actor,rotaPolicy,rotaPolicyRevision};
+  const policy=await (currentPolicy ?? readCurrentRotaPolicy(auth));
+  if (!policy) throw new EarningsError(503,'staff_unavailable');
+  const authorized={...actor,...policy};
   if (!staffOperationAllowed(authorized,operation)) throw new EarningsError(403,'staff_access_denied');
   return authorized;
+}
+
+function readCurrentRotaPolicy(auth:StaffAuthority,timings?:StaffAuthorizationTimings) {
+  return measureStaffAuthorization(timings,'permissions',async()=>{
+    try {
+      const read=await auth.readPolicy();
+      const envelope=z.object({policy:staffPolicySchema,revision:z.string().nullable()}).safeParse(read);
+      return envelope.success ? {rotaPolicy:envelope.data.policy,rotaPolicyRevision:envelope.data.revision}:
+        {rotaPolicy:staffPolicySchema.parse(read),rotaPolicyRevision:null};
+    } catch {
+      return undefined;
+    }
+  });
 }

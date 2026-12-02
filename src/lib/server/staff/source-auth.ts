@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { firestoreRevision } from '../../../../functions/src/earnings-source-adapter.ts';
 import { EarningsError,earningsRpc } from '../earnings/transport.ts';
+import { measureStaffAuthorization,type StaffAuthorizationTimings } from './authorization-timing.ts';
 
 type Identity={userId:string;sessionId:string;scopeId:string};
 type SourceRows={profile?:unknown;profileRevision?:string;settings:unknown;policyRevision?:string};
@@ -55,9 +56,11 @@ function defaultAuthority(identity:Identity):SourceAuthority {
   };
 }
 
-export async function refreshStaffSource(identity:Identity,authority:SourceAuthority=defaultAuthority(identity)) {
+export async function refreshStaffSource(
+  identity:Identity,authority:SourceAuthority=defaultAuthority(identity),timings?:StaffAuthorizationTimings,
+) {
   for (let attempt=0;attempt<2;attempt++) {
-    const result=await authority.context();
+    const result=await measureStaffAuthorization(timings,'source-context',()=>authority.context());
     const code=(result as {errorCode?:unknown}|null)?.errorCode;
     if (code) throw staffDirectoryError(code);
     const parsed=contextSchema.safeParse(result);
@@ -77,7 +80,7 @@ export async function refreshStaffSource(identity:Identity,authority:SourceAutho
     }
 
     let rows:SourceRows;
-    try {rows=await authority.read(documentId);}
+    try {rows=await measureStaffAuthorization(timings,'source-firestore',()=>authority.read(documentId));}
     catch {throw new EarningsError(503,'staff_unavailable');}
     const policy=sourcePolicy.safeParse(rows.settings);
     if (!policy.success || !rows.policyRevision) throw new EarningsError(503,'staff_unavailable');
@@ -97,7 +100,7 @@ export async function refreshStaffSource(identity:Identity,authority:SourceAutho
       role:profile.data.role,sourceProfileRevision:rows.profileRevision,
       policy:policy.data,sourcePolicyRevision:rows.policyRevision,profileRevision:context.revision,policyRevision:context.policyRevision,
     };
-    const changed=await authority.apply(command) as {ok?:boolean;errorCode?:string}|null;
+    const changed=await measureStaffAuthorization(timings,'source-projection',()=>authority.apply(command)) as {ok?:boolean;errorCode?:string}|null;
     if (changed?.ok===true) return;
     if (changed?.errorCode==='platform_version_conflict' || changed?.errorCode==='platform_authority_changed') continue;
     if (changed?.errorCode==='platform_invalid_projection' || !changed?.errorCode) throw new EarningsError(503,'staff_unavailable');
