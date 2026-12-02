@@ -14,7 +14,7 @@ import { DriverPasswordForm } from '@/components/driver/driver-password-form';
 import { deniedStaffDestination } from '@/lib/staff/driver-redirect';
 import { useAuth } from '@/hooks/auth-context';
 
-type Summary={userId:string;scopeId:string;name:string;role:StaffRole;paths:StaffPage[];revision:number;policyRevision:number;pathAllowed?:boolean;rotaPolicyRevision?:string|null;initialRoutesBoard?:StaffBoardPage|'firestore'};
+type Summary={userId:string;scopeId:string;name:string;role:StaffRole;paths:StaffPage[];revision:number;policyRevision:number;pathAllowed?:boolean;rotaPolicyRevision?:string|null;initialRoutesBoard?:StaffBoardPage|'firestore';routesBoardRefresh?:true};
 type StaffSession=Summary & ReturnType<typeof useEarnings>;
 const Context=createContext<StaffSession|null>(null);
 

@@ -46,7 +46,7 @@ import { staffRouteDates } from '@/lib/staff/route-dates';
 import { EarningsRequestError } from '@/lib/earnings/session-request';
 import { staffBoardFreshnessHeader,type StaffRouteCommand } from '@/lib/staff/route-contract';
 import { measureStaffBoardOpening,staffBoardOpeningHeader,type StaffBoardOpeningSource } from '@/lib/staff/route-board-timing';
-import type { StaffBoardPage, StaffBoardRoute } from '@/lib/server/staff/route-board';
+import type { StaffBoardPage, StaffBoardRefresh, StaffBoardRoute } from '@/lib/server/staff/route-board';
 import type { Driver, LunnaService } from '@/lib/types';
 import { ServiceCard } from '@/components/routes/service-card';
 import { format } from 'date-fns';
@@ -111,9 +111,21 @@ type ServicesPage=Omit<StaffBoardPage,'services'> & {services:ServiceWithRoutes[
 type IndependentRoutes={routes:RouteDocument[];pendingNotifications:string[]};
 const boardParts=['services','total','independent'] as const;
 type BoardPart=typeof boardParts[number];
+const refreshParts=['services','independent'] as const;
 const routesEndpoint='/api/staff/routes';
-const boardPartUrl=(query:string,part:'total'|'independent')=>
+const boardPageUrl=(page:number,pageSize:number,q:string)=>
+  routesEndpoint+'?'+new URLSearchParams({view:'board',page:String(page),pageSize:String(pageSize),q});
+const boardPartUrl=(query:string,part:'total'|'independent'|'refresh')=>
   routesEndpoint+'?'+new URLSearchParams({view:'board',part,q:query});
+const firstBoardPageUrl=boardPageUrl(1,10,'');
+
+function formatServicesPage(data:StaffBoardPage) {
+  const result=staffRouteDates<ServicesPage>(data);
+  for (const item of result.services) {
+    item.routes.sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
+  }
+  return result;
+}
 
 export default function RoutesPage() {
   const {searchQuery,setSearchQuery}=useRouteSearch();
@@ -129,13 +141,15 @@ export default function RoutesPage() {
 
 function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const router = useRouter();
-  const { request,role:userRole,initialRoutesBoard }=useStaff();
+  const { request,role:userRole,initialRoutesBoard,routesBoardRefresh }=useStaff();
   const [currentPage,setCurrentPage]=React.useState(1);
   const [itemsPerPage,setItemsPerPage]=React.useState(10);
   const [query,setQuery]=React.useState('');
+  const [canCombineRefresh,setCanCombineRefresh]=React.useState(routesBoardRefresh===true);
   const [isChangeDriverDialogOpen,setIsChangeDriverDialogOpen]=React.useState(false);
   const refreshFromFirestore=React.useRef(new Set<BoardPart>());
   const firstBoard=React.useRef(initialRoutesBoard);
+  const initialIndependentRequested=React.useRef(false);
   const openingMeasurement=React.useRef<string>();
   const servicesHeading=React.useRef<HTMLHeadingElement>(null);
   const normalizedSearch=searchQuery.trim().toLowerCase();
@@ -149,13 +163,12 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
     return ()=>window.clearTimeout(timer);
   },[normalizedSearch,query]);
 
-  const pageUrl=routesEndpoint+'?'+new URLSearchParams({
-    view:'board',page:String(currentPage),pageSize:String(itemsPerPage),q:query,
-  });
-  const requestBoardPart=React.useCallback(async <T,>(part:BoardPart,path:string,signal:AbortSignal)=>{
+  const pageUrl=boardPageUrl(currentPage,itemsPerPage,query);
+  const requestBoardPart=React.useCallback(async <T,>(part:BoardPart|'refresh',path:string,signal:AbortSignal)=>{
     const requested=refreshFromFirestore.current;
-    const force=requested.has(part);
-    const measurement=part==='independent' ? openingMeasurement.current:undefined;
+    const parts=part==='refresh' ? refreshParts:[part];
+    const force=parts.some(current=>requested.has(current));
+    const measurement=part==='independent' || part==='refresh' ? openingMeasurement.current:undefined;
     const headers={
       ...(force ? {[staffBoardFreshnessHeader]:'firestore'}:{}),
       ...(measurement ? {[staffBoardOpeningHeader]:measurement}:{}),
@@ -164,10 +177,11 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
     if (measurement && (result as {openingMeasured?:boolean}).openingMeasured===true) {
       openingMeasurement.current=undefined;
     }
-    if (force && !signal.aborted) requested.delete(part);
+    if (force && !signal.aborted) for (const current of parts) requested.delete(current);
     return result;
   },[request]);
   const autoRefreshServices=!query && currentPage===1 && itemsPerPage===10;
+  const combineRefresh=autoRefreshServices && canCombineRefresh;
   const readServices=React.useCallback(async (signal:AbortSignal)=>{
     // Give an effect that was cleaned up during mounting a chance to abort before consuming the page.
     await Promise.resolve();
@@ -180,15 +194,12 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
       await requestBoardPart<StaffBoardPage>('services',pageUrl,signal);
     signal.throwIfAborted();
     if (initial==='firestore') firstBoard.current=undefined;
-    const result=staffRouteDates<ServicesPage>(data);
-    for (const item of result.services) {
-      item.routes.sort((a,b)=>b.plannedDate.valueOf()-a.plannedDate.valueOf());
-    }
     const openingSource:StaffBoardOpeningSource|undefined=useInitial ? 'supabase':
       initial==='firestore' && autoRefreshServices ? 'firestore':undefined;
-    return {url:pageUrl,result,openingSource};
+    return {url:pageUrl,result:formatServicesPage(data),openingSource};
   },[pageUrl,requestBoardPart,autoRefreshServices]);
-  const serviceQuery=useStaffQuery(readServices,autoRefreshServices ? 10_000:false);
+  const serviceQuery=useStaffQuery(readServices,autoRefreshServices && !combineRefresh ? 10_000:false,true,!combineRefresh);
+  const {cancel:cancelServices,replaceData:replaceServices}=serviceQuery;
   const page=serviceQuery.data?.url===pageUrl ? serviceQuery.data.result:undefined;
   const services=React.useMemo(()=>page?.services ?? [],[page]);
   const routes=React.useMemo(()=>services.flatMap(service=>service.routes),[services]);
@@ -215,10 +226,31 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
     if (measurement) openingMeasurement.current=measurement;
   },[autoRefreshServices,normalizedSearch,page,serviceQuery.data,serviceQuery.error]);
 
-  const readIndependent=React.useCallback(async (signal:AbortSignal)=>({
-    query,
-    result:staffRouteDates<IndependentRoutes>(await requestBoardPart('independent',boardPartUrl(query,'independent'),signal)),
-  }),[requestBoardPart,query]);
+  const readIndependent=React.useCallback(async (signal:AbortSignal)=>{
+    if (combineRefresh && initialIndependentRequested.current) {
+      try {
+        cancelServices();
+        const result=await requestBoardPart<StaffBoardRefresh>('refresh',boardPartUrl('','refresh'),signal);
+        signal.throwIfAborted();
+        replaceServices({url:firstBoardPageUrl,result:formatServicesPage(result.page),openingSource:undefined});
+        return {query,result:staffRouteDates<IndependentRoutes>(result.independent)};
+      } catch(error) {
+        if (!signal.aborted) {
+          if (error instanceof EarningsRequestError && (error.status===401 || error.status===403)) {
+            replaceServices(undefined,error);
+          } else {
+            setCanCombineRefresh(false);
+          }
+        }
+        throw error;
+      }
+    }
+    initialIndependentRequested.current=combineRefresh;
+    return {
+      query,
+      result:staffRouteDates<IndependentRoutes>(await requestBoardPart('independent',boardPartUrl(query,'independent'),signal)),
+    };
+  },[combineRefresh,cancelServices,replaceServices,requestBoardPart,query]);
   const independentQuery=useStaffQuery(readIndependent,query ? false:10_000,Boolean(serviceQuery.data || serviceQuery.error));
   const independent=independentQuery.data?.query===query ? independentQuery.data.result:undefined;
   const refreshIndependent=independentQuery.refresh;
@@ -232,10 +264,10 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const availableDrivers=driverQuery.data ?? [];
   const boardError=serviceQuery.error ?? independentQuery.error;
   const refresh=React.useCallback(()=>{
-    refreshServices();
+    if (!combineRefresh || !initialIndependentRequested.current) refreshServices();
     refreshTotal();
     refreshIndependent();
-  },[refreshServices,refreshTotal,refreshIndependent]);
+  },[combineRefresh,refreshServices,refreshTotal,refreshIndependent]);
   const retryCommand=React.useRef<{fingerprint:string;id:string}>();
   async function write(path:string,revision:string,command:{kind:StaffRouteCommand['kind']|'force-complete';name?:string;driverId?:string}) {
     const fingerprint=JSON.stringify({path,revision,command});

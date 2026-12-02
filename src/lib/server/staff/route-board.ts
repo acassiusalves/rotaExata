@@ -83,6 +83,8 @@ export type StaffBoardPage={
   hasNext:boolean;
   total?:number;
 };
+export type StaffBoardIndependent=Awaited<ReturnType<typeof readStaffBoardIndependent>>;
+export type StaffBoardRefresh={page:StaffBoardPage;independent:StaffBoardIndependent};
 
 async function readRouteCards(db:Firestore,refs:DocumentReference[],q='') {
   const snapshots=refs.length ? await db.getAll(...refs,{fieldMask:routeCardFields}):[];
@@ -99,9 +101,10 @@ async function readServiceCards(db:Firestore,refs:DocumentReference[],linked:Set
   return docs.filter(service=>service.exists && activeServiceStatuses.includes(service.get('status')) && serviceIsVisible(service,linked));
 }
 
-export async function readStaffBoardPage(db:Firestore,{page,pageSize,q}:StaffBoardQuery):Promise<StaffBoardPage> {
+export async function readStaffBoardPage(
+  db:Firestore,{page,pageSize,q}:StaffBoardQuery,routeLinks=readRouteLinks(db),
+):Promise<StaffBoardPage> {
   const serviceQuery=activeServices(db);
-  const routeLinks=readRouteLinks(db);
   let selected:DocumentSnapshot[];
   let total:number|undefined;
   let hasNext:boolean;
@@ -163,8 +166,8 @@ export async function countStaffBoardServices(db:Firestore,q:string) {
     (!q || searchMatches(boardServiceSearchValues(service.data()),q))).length};
 }
 
-export async function readStaffBoardIndependent(db:Firestore,q:string) {
-  const links=await readRouteLinks(db);
+export async function readStaffBoardIndependent(db:Firestore,q:string,routeLinks=readRouteLinks(db)) {
+  const links=await routeLinks;
   const refs=links.docs.filter(route=>!route.get('serviceId')).map(route=>route.ref);
   const routes=(await readRouteCards(db,refs,q)).filter(route=>!route.serviceId);
   const notices=routes.length ? await db.getAll(...routes.map(route=>db.collection('routeChangeNotifications').doc(route.id)),
@@ -179,6 +182,11 @@ export function readStaffBoard(db:Firestore,query:StaffBoardQuery) {
   const {part,q}=query;
   if (part==='total') return countStaffBoardServices(db,q);
   if (part==='independent') return readStaffBoardIndependent(db,q);
+  if (part==='refresh') {
+    const links=readRouteLinks(db);
+    return Promise.all([readStaffBoardPage(db,query,links),readStaffBoardIndependent(db,q,links)])
+      .then(([page,independent]):StaffBoardRefresh=>({page,independent}));
+  }
   return readStaffBoardPage(db,query);
 }
 
