@@ -24,13 +24,14 @@ export async function GET(request:Request) {
     const pilotControlUnavailable=actor.boardPilotTrack && actor.boardPilotMember===undefined;
     if (wantsInitialBoard && summary.pathAllowed && (pilotActive || pilotControlUnavailable) &&
         staffOperationAllowed(actor,'routes:list')) {
+      const boardSession={...summary,...(pilotActive ? {routesBoardRefresh:true}:{})};
       try {
         const {staffBoardResponse}=await import('@/lib/server/staff/route-board-response');
-        return await staffBoardResponse(request,actor,firstRoutesPage,started,page=>({...summary,initialRoutesBoard:page ?? 'firestore'}));
+        return await staffBoardResponse(request,actor,firstRoutesPage,started,page=>({...boardSession,initialRoutesBoard:page ?? 'firestore'}));
       } catch (error) {
         request.signal.throwIfAborted();
         console.warn('rota_board_initial_unavailable');
-        return privateJson({...summary,initialRoutesBoard:'firestore'});
+        return privateJson({...boardSession,initialRoutesBoard:'firestore'});
       }
     }
     return privateJson(summary);

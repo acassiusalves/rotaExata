@@ -15,11 +15,11 @@ export type StaffRouteCommand=z.infer<typeof staffRouteCommandSchema>;
 export const staffBoardPageSize=z.union([z.literal(10),z.literal(20),z.literal(50),z.literal(100)]);
 export const staffBoardQuery=z.object({
   view:z.literal('board'),
-  part:z.enum(['services','total','independent']).default('services'),
+  part:z.enum(['services','total','independent','refresh']).default('services'),
   page:z.coerce.number().int().positive().max(Math.floor(Number.MAX_SAFE_INTEGER/100)).default(1),
   pageSize:z.coerce.number().pipe(staffBoardPageSize).default(10),
   q:z.string().trim().toLowerCase().default(''),
-}).strict();
+}).strict().refine(query=>query.part!=='refresh' || (query.page===1 && query.pageSize===10 && !query.q));
 export type StaffBoardQuery=z.infer<typeof staffBoardQuery>;
 export const staffBoardFreshnessHeader='X-Rota-Board-Freshness';
 

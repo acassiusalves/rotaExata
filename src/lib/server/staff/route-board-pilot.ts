@@ -2,7 +2,7 @@ import { FieldPath,type Firestore,type QueryDocumentSnapshot } from 'firebase-ad
 import { z } from 'zod';
 import { routeRevisionSchema,type StaffBoardQuery } from '../../staff/route-contract';
 import type { StaffActor } from './actor';
-import { activeRouteStatuses,activeServiceStatuses,type readStaffBoard } from './route-board';
+import { activeRouteStatuses,activeServiceStatuses,type StaffBoardIndependent,type StaffBoardPage,type readStaffBoard } from './route-board';
 import { boardDocumentId,boardKinds,boardRpc } from './route-board-store';
 import { boardWriteCollection,boardWriteTargetLimit } from './route-board-write';
 import { staffRouteRevision } from './route-commands';
@@ -48,12 +48,14 @@ const mirrorResponse=z.discriminatedUnion('source',[
 ]);
 
 type BoardData=Awaited<ReturnType<typeof readStaffBoard>>;
+type BoardPartQuery=StaffBoardQuery & {part:'services'|'total'|'independent'};
+type BoardActor=Pick<StaffActor,'userId'|'scopeId'|'sourceProject'>;
 type WriteReceipt=QueryDocumentSnapshot;
 type BoardReason=Extract<z.infer<typeof mirrorResponse>,{source:'firestore'}>['reason'];
-type PilotResult=
-  | {source:'supabase';data:BoardData;verified:WriteReceipt[]}
-  | {source:'firestore';reason:BoardReason|'reader_timeout'|'reader_unavailable'|'invalid_mirror'|
-      'guard_unavailable'|'guard_backlog';verified?:WriteReceipt[]};
+type PilotFallback={source:'firestore';reason:BoardReason|'reader_timeout'|'reader_unavailable'|'invalid_mirror'|
+  'guard_unavailable'|'guard_backlog';verified?:WriteReceipt[]};
+type MirrorResult={source:'supabase';data:BoardData}|PilotFallback;
+type PilotResult={source:'supabase';data:BoardData;verified:WriteReceipt[]}|PilotFallback;
 
 async function readFences(db:Firestore,userId:string,signal:AbortSignal) {
   const writes=await boardWriteCollection(db,userId).orderBy(FieldPath.documentId()).limit(maxWriteReceipts+1).get();
@@ -85,7 +87,7 @@ async function readFences(db:Firestore,userId:string,signal:AbortSignal) {
   return {receipts,fences,hasMore:receipts.length<writes.size};
 }
 
-function readBoardPayload(value:unknown,query:StaffBoardQuery):BoardData|null {
+function readBoardPayload(value:unknown,query:BoardPartQuery):BoardData|null {
   if (query.part!=='services') {
     const parsed=(query.part==='total' ? totalResult:independentResult).safeParse(value);
     return parsed.success ? parsed.data as BoardData:null;
@@ -99,29 +101,46 @@ function readBoardPayload(value:unknown,query:StaffBoardQuery):BoardData|null {
   return parsed.data as BoardData;
 }
 
-async function readMirror(
-  db:Firestore,actor:Pick<StaffActor,'userId'|'scopeId'|'sourceProject'>,query:StaffBoardQuery,signal:AbortSignal,
-):Promise<PilotResult> {
-  let source:Awaited<ReturnType<typeof readFences>>;
-  try { source=await readFences(db,actor.userId,signal); }
-  catch (error) {
-    if (signal.aborted) throw error;
-    return {source:'firestore',reason:'guard_unavailable'};
-  }
+async function readMirrorPart(
+  actor:BoardActor,query:BoardPartQuery,fences:Awaited<ReturnType<typeof readFences>>['fences'],signal:AbortSignal,
+):Promise<MirrorResult> {
   const raw=await boardRpc(actor,'pilot_read',{
-    p_user_id:actor.userId,p_part:query.part,p_page:query.page,p_page_size:query.pageSize,p_q:query.q,p_fences:source.fences,
+    p_user_id:actor.userId,p_part:query.part,p_page:query.page,p_page_size:query.pageSize,p_q:query.q,p_fences:fences,
   },signal);
   const result=mirrorResponse.safeParse(raw);
   if (!result.success) return {source:'firestore',reason:'invalid_mirror'};
   if (result.data.source==='firestore') return result.data;
   const payload=readBoardPayload(result.data.data,query);
   if (!payload) return {source:'firestore',reason:'invalid_mirror'};
+  return {source:'supabase',data:payload};
+}
+
+async function readMirror(db:Firestore,actor:BoardActor,query:StaffBoardQuery,signal:AbortSignal):Promise<PilotResult> {
+  let source:Awaited<ReturnType<typeof readFences>>;
+  try { source=await readFences(db,actor.userId,signal); }
+  catch (error) {
+    if (signal.aborted) throw error;
+    return {source:'firestore',reason:'guard_unavailable'};
+  }
+  let result:MirrorResult;
+  if (query.part==='refresh') {
+    const [page,independent]=await Promise.all([
+      readMirrorPart(actor,{...query,part:'services'},source.fences,signal),
+      readMirrorPart(actor,{...query,part:'independent'},source.fences,signal),
+    ]);
+    if (page.source==='firestore') return page;
+    if (independent.source==='firestore') return independent;
+    result={source:'supabase',data:{page:page.data as StaffBoardPage,independent:independent.data as StaffBoardIndependent}};
+  } else {
+    result=await readMirrorPart(actor,{...query,part:query.part},source.fences,signal);
+  }
+  if (result.source==='firestore') return result;
   if (source.hasMore) return {source:'firestore',reason:'guard_backlog',verified:source.receipts};
-  return {source:'supabase',data:payload,verified:source.receipts};
+  return {...result,verified:source.receipts};
 }
 
 export async function readStaffBoardPilot(
-  db:Firestore,actor:Pick<StaffActor,'userId'|'scopeId'|'sourceProject'>,query:StaffBoardQuery,requestSignal:AbortSignal,
+  db:Firestore,actor:BoardActor,query:StaffBoardQuery,requestSignal:AbortSignal,
 ):Promise<PilotResult> {
   const timeout=AbortSignal.timeout(readerDeadlineMs);
   const signal=AbortSignal.any([requestSignal,timeout]);

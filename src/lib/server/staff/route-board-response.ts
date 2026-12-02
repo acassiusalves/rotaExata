@@ -18,7 +18,7 @@ export async function staffBoardResponse(
   request.signal.throwIfAborted();
   const opening=request.headers.get(staffBoardOpeningHeader);
   let openingMeasured=false;
-  if (opening && query.part==='independent' && !query.q && actor.boardPilotMember && actor.boardPilotActive &&
+  if (opening && (query.part==='independent' || query.part==='refresh') && !query.q && actor.boardPilotMember && actor.boardPilotActive &&
       isStaffBoardChrome(request.headers.get('user-agent') ?? '',request.headers.get('sec-ch-ua'))) {
     const sample=parseStaffBoardOpening(opening);
     if (sample) {
@@ -45,7 +45,16 @@ export async function staffBoardResponse(
   }
   if (source==='firestore' && result && shouldCompareStaffBoard()) {
     const {scopeId,sourceProject}=actor;
-    after(()=>compareStaffBoard(db,{scopeId,sourceProject},query,result,firestoreMs));
+    if ('page' in result) {
+      after(async()=>{
+        await Promise.all([
+          compareStaffBoard(db,{scopeId,sourceProject},{...query,part:'services'},result.page,firestoreMs),
+          compareStaffBoard(db,{scopeId,sourceProject},{...query,part:'independent'},result.independent,firestoreMs),
+        ]);
+      });
+    } else {
+      after(()=>compareStaffBoard(db,{scopeId,sourceProject},query,result,firestoreMs));
+    }
   }
   const response=privateJson(wrapInitialPage ? wrapInitialPage(result):openingMeasured ? {...result,openingMeasured}:result);
   const timings=[`auth;dur=${Math.round(authorized-started)}`];
