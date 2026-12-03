@@ -31,7 +31,7 @@ export type StaffAuthority = Pick<ActorAuthority,'issuer'|'scopeId'|'now'|'verif
   sourceProject:string;
   resolve:(identity:{ userId:string; sessionId:string; scopeId:string })=>Promise<unknown>;
   readPolicy:()=>Promise<unknown>;
-  refreshSource?:(input:{userId:string;sessionId:string;scopeId:string})=>Promise<void>;
+  refreshSource?:(input:{userId:string;sessionId:string;scopeId:string})=>Promise<unknown>;
 };
 
 function defaultAuthority():StaffAuthority {
@@ -67,16 +67,13 @@ export async function requireStaffBoardActor(request:Request,operation:StaffOper
   const original=defaultAuthority();
   const auth:StaffAuthority={
     ...original,
-    ...(openingTimings && {refreshSource:identity=>refreshStaffSource(identity,undefined,openingTimings)}),
+    ...(openingTimings && {refreshSource:identity=>refreshStaffSource(identity,undefined,{timings:openingTimings,signal:request.signal})}),
     resolve:async(identity)=>{
       const params={p_user_id:identity.userId,p_session_id:identity.sessionId,p_scope_id:identity.scopeId};
       try {
         const signal=AbortSignal.any([request.signal,AbortSignal.timeout(1000)]);
-        const actor=await earningsRpc<Record<string,unknown>>('rota_board_resolve_actor',params,signal);
-        if (actor?.errorCode) return actor;
-        if (typeof actor?.boardPilotMember==='boolean' && typeof actor.boardPilotActive==='boolean') {
-          return {...actor,boardPilotTrack:actor.boardPilotMember};
-        }
+        const actor=withBoardPilot(await earningsRpc('rota_board_resolve_actor',params,signal));
+        if (actor) return actor;
       } catch {
         request.signal.throwIfAborted();
       }
@@ -89,16 +86,23 @@ export async function requireStaffBoardActor(request:Request,operation:StaffOper
   return resolveStaffActor(identity,operation,auth,openingTimings);
 }
 
+function withBoardPilot(value:unknown) {
+  if (!value || typeof value!=='object') return undefined;
+  const actor=value as Record<string,unknown>;
+  if (actor.errorCode) return actor;
+  if (typeof actor.boardPilotMember==='boolean' && typeof actor.boardPilotActive==='boolean') {
+    return {...actor,boardPilotTrack:actor.boardPilotMember};
+  }
+}
+
 export async function resolveStaffActor(
   identity:Awaited<ReturnType<typeof verifyNativeSession>>,operation:StaffOperation,auth:StaffAuthority=defaultAuthority(),
   openingTimings?:StaffAuthorizationTimings,
 ):Promise<StaffActor> {
   const scope={userId:identity.userId,sessionId:identity.sessionId,scopeId:auth.scopeId};
-  await auth.refreshSource?.(scope);
-  const directory=measureStaffAuthorization(openingTimings,'directory',()=>auth.resolve(scope));
-  // For the initial board, both fresh checks can run together. Directory errors still take precedence.
-  const currentPolicy=openingTimings ? readCurrentRotaPolicy(auth,openingTimings):undefined;
-  const result=await directory;
+  const projectedActor=await auth.refreshSource?.(scope);
+  const boardActor=openingTimings ? withBoardPilot(projectedActor):undefined;
+  const result=boardActor ?? await measureStaffAuthorization(openingTimings,'directory',()=>auth.resolve(scope));
   const code=(result as {errorCode?:unknown}|null)?.errorCode;
   if (code) throw staffDirectoryError(code);
 
@@ -113,7 +117,7 @@ export async function resolveStaffActor(
     throw new EarningsError(403,'staff_access_denied');
   }
 
-  const policy=await (currentPolicy ?? readCurrentRotaPolicy(auth));
+  const policy=await readCurrentRotaPolicy(auth,openingTimings);
   if (!policy) throw new EarningsError(503,'staff_unavailable');
   const authorized={...actor,...policy};
   if (!staffOperationAllowed(authorized,operation)) throw new EarningsError(403,'staff_access_denied');

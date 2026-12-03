@@ -28,11 +28,12 @@ export async function GET(request:Request) {
     if (wantsInitialBoard && summary.pathAllowed && (pilotActive || pilotControlUnavailable) &&
         staffOperationAllowed(actor,'routes:list')) {
       const boardSession={...summary,...(pilotActive ? {routesBoardRefresh:true}:{})};
-      if (pilotActive) console.info('rota_board_auth_timing',JSON.stringify({authMs,...authorization}));
+      console.info('rota_board_auth_timing',JSON.stringify({authMs,directoryInProjection:authorization.directory===undefined,
+        pilotControlUnavailable,...authorization}));
       try {
         const {staffBoardResponse}=await import('@/lib/server/staff/route-board-response');
         const response=await staffBoardResponse(request,actor,firstRoutesPage,started,page=>({...boardSession,initialRoutesBoard:page ?? 'firestore'}));
-        if (pilotActive) for (const [stage,ms] of Object.entries(authorization)) {
+        for (const [stage,ms] of Object.entries(authorization)) {
           response.headers.append('Server-Timing',`auth-${stage};dur=${ms}`);
         }
         return response;
