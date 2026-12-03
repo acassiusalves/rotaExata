@@ -3,6 +3,7 @@ import { earningsScopeId, verifyNativeSession, type ActorAuthority } from '../ea
 import { firestoreRevision } from '../../../../functions/src/earnings-source-adapter.ts';
 import { EarningsError, earningsRpc, earningsSupabaseUrl, verifySupabaseUser } from '../earnings/transport.ts';
 import { refreshStaffSource,staffDirectoryError } from './source-auth.ts';
+import { measureStaffAuthorization,type StaffAuthorizationTimings } from './authorization-timing.ts';
 import { defaultStaffPolicy, staffOperationAllowed, staffPolicySchema, staffRoles, type StaffOperation, type StaffPolicy } from '../../staff/access.ts';
 
 const uuid=z.string().uuid();
@@ -30,7 +31,7 @@ export type StaffAuthority = Pick<ActorAuthority,'issuer'|'scopeId'|'now'|'verif
   sourceProject:string;
   resolve:(identity:{ userId:string; sessionId:string; scopeId:string })=>Promise<unknown>;
   readPolicy:()=>Promise<unknown>;
-  refreshSource?:(input:{userId:string;sessionId:string;scopeId:string})=>Promise<void>;
+  refreshSource?:(input:{userId:string;sessionId:string;scopeId:string})=>Promise<unknown>;
 };
 
 function defaultAuthority():StaffAuthority {
@@ -62,19 +63,17 @@ export async function requireStaffActor(request:Request,operation:StaffOperation
   return resolveStaffActor(identity,operation,auth);
 }
 
-export function requireStaffBoardActor(request:Request,operation:StaffOperation) {
+export async function requireStaffBoardActor(request:Request,operation:StaffOperation,openingTimings?:StaffAuthorizationTimings) {
   const original=defaultAuthority();
-  return requireStaffActor(request,operation,{
+  const auth:StaffAuthority={
     ...original,
+    ...(openingTimings && {refreshSource:identity=>refreshStaffSource(identity,undefined,{timings:openingTimings,signal:request.signal})}),
     resolve:async(identity)=>{
       const params={p_user_id:identity.userId,p_session_id:identity.sessionId,p_scope_id:identity.scopeId};
       try {
         const signal=AbortSignal.any([request.signal,AbortSignal.timeout(1000)]);
-        const actor=await earningsRpc<Record<string,unknown>>('rota_board_resolve_actor',params,signal);
-        if (actor?.errorCode) return actor;
-        if (typeof actor?.boardPilotMember==='boolean' && typeof actor.boardPilotActive==='boolean') {
-          return {...actor,boardPilotTrack:actor.boardPilotMember};
-        }
+        const actor=withBoardPilot(await earningsRpc('rota_board_resolve_actor',params,signal));
+        if (actor) return actor;
       } catch {
         request.signal.throwIfAborted();
       }
@@ -82,15 +81,28 @@ export function requireStaffBoardActor(request:Request,operation:StaffOperation)
       // Keep tracking commands if the pilot configuration could not be read.
       return actor && typeof actor==='object' ? {...actor,boardPilotTrack:true}:actor;
     },
-  });
+  };
+  const identity=await measureStaffAuthorization(openingTimings,'session',()=>verifyNativeSession(request,auth));
+  return resolveStaffActor(identity,operation,auth,openingTimings);
+}
+
+function withBoardPilot(value:unknown) {
+  if (!value || typeof value!=='object') return undefined;
+  const actor=value as Record<string,unknown>;
+  if (actor.errorCode) return actor;
+  if (typeof actor.boardPilotMember==='boolean' && typeof actor.boardPilotActive==='boolean') {
+    return {...actor,boardPilotTrack:actor.boardPilotMember};
+  }
 }
 
 export async function resolveStaffActor(
   identity:Awaited<ReturnType<typeof verifyNativeSession>>,operation:StaffOperation,auth:StaffAuthority=defaultAuthority(),
+  openingTimings?:StaffAuthorizationTimings,
 ):Promise<StaffActor> {
   const scope={userId:identity.userId,sessionId:identity.sessionId,scopeId:auth.scopeId};
-  await auth.refreshSource?.(scope);
-  const result=await auth.resolve(scope);
+  const projectedActor=await auth.refreshSource?.(scope);
+  const boardActor=openingTimings ? withBoardPilot(projectedActor):undefined;
+  const result=boardActor ?? await measureStaffAuthorization(openingTimings,'directory',()=>auth.resolve(scope));
   const code=(result as {errorCode?:unknown}|null)?.errorCode;
   if (code) throw staffDirectoryError(code);
 
@@ -105,17 +117,22 @@ export async function resolveStaffActor(
     throw new EarningsError(403,'staff_access_denied');
   }
 
-  let rotaPolicy:StaffPolicy;
-  let rotaPolicyRevision:string|null=null;
-  try {
-    const read=await auth.readPolicy();
-    const envelope=z.object({policy:staffPolicySchema,revision:z.string().nullable()}).safeParse(read);
-    rotaPolicy=envelope.success ? envelope.data.policy:staffPolicySchema.parse(read);
-    rotaPolicyRevision=envelope.success ? envelope.data.revision:null;
-  } catch {
-    throw new EarningsError(503,'staff_unavailable');
-  }
-  const authorized={...actor,rotaPolicy,rotaPolicyRevision};
+  const policy=await readCurrentRotaPolicy(auth,openingTimings);
+  if (!policy) throw new EarningsError(503,'staff_unavailable');
+  const authorized={...actor,...policy};
   if (!staffOperationAllowed(authorized,operation)) throw new EarningsError(403,'staff_access_denied');
   return authorized;
+}
+
+function readCurrentRotaPolicy(auth:StaffAuthority,timings?:StaffAuthorizationTimings) {
+  return measureStaffAuthorization(timings,'permissions',async()=>{
+    try {
+      const read=await auth.readPolicy();
+      const envelope=z.object({policy:staffPolicySchema,revision:z.string().nullable()}).safeParse(read);
+      return envelope.success ? {rotaPolicy:envelope.data.policy,rotaPolicyRevision:envelope.data.revision}:
+        {rotaPolicy:staffPolicySchema.parse(read),rotaPolicyRevision:null};
+    } catch {
+      return undefined;
+    }
+  });
 }
