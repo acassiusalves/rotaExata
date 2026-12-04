@@ -12,7 +12,7 @@
 const PADROES: RegExp[] = [
   /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,                        // coordenada do local
   /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,                            // centro do mapa
-  /[?&](?:q|ll|center|daddr)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,   // parâmetros de query
+  /[?&](?:q|ll|center|daddr|query|destination)=(-?\d+(?:\.\d+)?)(?:,|%2C)(-?\d+(?:\.\d+)?)/i,   // parâmetros de query
 ];
 
 export function extractCoordsFromMapsUrl(url: string): { lat: number; lng: number } | null {

@@ -1,3 +1,4 @@
+import { clearEmptyMunicipalityFields } from './geocoded-municipality.ts';
 import type { PlaceValue } from '@/lib/types';
 import { getStopIdentityKey } from './route-stop-utils.ts';
 
@@ -110,9 +111,7 @@ function mergeWithLatestExecution(latest: PlaceValue, planned: PlaceValue): Plac
     ...stripTransientFields(planned),
   } as Record<string, unknown>;
 
-  for (const field of ['city', 'state', 'cidade', 'uf']) {
-    if (hasOwn(planned, field) && merged[field] === '') delete merged[field];
-  }
+  clearEmptyMunicipalityFields(merged, planned);
 
   for (const field of EXECUTION_FIELDS) {
     if (hasOwn(latest, field)) merged[field] = (latest as Record<string, unknown>)[field];

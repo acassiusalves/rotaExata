@@ -10,6 +10,7 @@ import { assertDistinctStaffArrangedStops,normalizedStaffStopId,staffManualStopI
 import { staffRouteRevision } from './route-commands.ts';
 import { recordBoardWrite,type BoardWriteActor } from './route-board-write.ts';
 import type { PlaceValue } from '../../types';
+import { copyStopAddress,serviceAddressCopies,stopAddressVersion } from '../../stop-address.ts';
 import { availableRouteStops,getStopIdentityKey,poolStopKeys,removeStopWithSameIdentity,stopHasExecution } from '../../route-stop-utils.ts';
 import { EarningsError } from '../earnings/transport.ts';
 import { servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
@@ -292,9 +293,23 @@ async function canonicalPlan(db:Firestore,tx:Transaction,batch:StaffPlanBatch,by
   const pool=batch.poolMove ? await preparePoolMove(db,tx,batch,routeDocs[0],services.get(routeDocs[0].get('serviceId')),queueWrite,visibility):undefined;
   const existingPlans=batch.existingPlans.map((plan,index)=>{
     const linked=services.get(routeDocs[index].get('serviceId'));
-    const latest=routeDocs[index].get('stops') ?? [];
-    const knownNumbers=new Set(Array.isArray(latest) ? latest.map(stop=>stop?.orderNumber):[]);
+    const latest=places(routeDocs[index],'stops');
+    const knownNumbers=new Set(latest.map(stop=>stop.orderNumber));
+    const addressEdit=plan.addressEdit;
+    const editableByKey=addressEdit
+      ? new Map(latest.filter(stop=>!stop.unlinkedAt).map(stop=>[getStopIdentityKey(stop),stop]))
+      : null;
     const plannedStops=plan.plannedStops.map(stop=>{
+      if (addressEdit && editableByKey) {
+        const key=getStopIdentityKey(stop);
+        const current=editableByKey.get(key);
+        if (!current) throw new EarningsError(409,'staff_route_conflict');
+        const {id,pointCode,orderNumber,placeId,lat,lng,address}=current;
+        const identity=orderNumber ? {orderNumber}:pointCode ? {pointCode}:id ? {id}:placeId ? {placeId}:{lat,lng,address};
+        if (key!==addressEdit.stopKey) return identity;
+        const {id:_id,orderNumber:_order,pointCode:_pointCode,_originalStopKey:_original,originalAddressParts:_parts,...edited}=stop;
+        return {...identity,...edited};
+      }
       if (pool?.added && getStopIdentityKey(stop)===batch.poolMove?.stopKey) return pool.added;
       if (!linked || !stop.orderNumber || knownNumbers.has(stop.orderNumber)) return stop;
       return canonicalServiceStops([stop],linked)[0];
@@ -536,6 +551,51 @@ function auditStopChanges(db:Firestore,tx:Transaction,actor:Operator,batch:Staff
   }
 }
 
+async function syncEditedServiceAddress(
+  db:Firestore,tx:Transaction,plan:StaffPlanBatch['existingPlans'][number],saved:SavedRoutePlanBatch['existingRoutes'][number],
+  queueWrite:QueueWrite,visibility?:PoolVisibility,
+) {
+  if (!plan.addressEdit) return;
+  const {stopKey,expectedAddress,expectedServiceAddress}=plan.addressEdit;
+  const route=await tx.get(db.collection('routes').doc(plan.routeId));
+  const current=places(route,'stops').filter(stop=>!stop.unlinkedAt);
+  const index=current.findIndex(stop=>getStopIdentityKey(stop)===stopKey);
+  const original=current[index];
+  const updated=saved.stops[index];
+  if (!original || !updated || stopAddressVersion(original)!==expectedAddress ||
+      current.length!==saved.stops.length || current.some((stop,i)=>getStopIdentityKey(stop)!==getStopIdentityKey(saved.stops[i])) ||
+      current.some((stop,i)=>stop.lat!==plan.baseStops[i]?.lat || stop.lng!==plan.baseStops[i]?.lng)) {
+    throw new EarningsError(409,'staff_route_conflict');
+  }
+
+  const status=route.get('status');
+  const moved=original.lat!==updated.lat || original.lng!==updated.lng;
+  if (moved && (status==='dispatched' || status==='in_progress') && !plan.metrics?.encodedPolyline) {
+    throw new EarningsError(409,'staff_route_metrics_required');
+  }
+
+  const serviceId=route.get('serviceId');
+  if (typeof serviceId!=='string' || !serviceId) return;
+  if (visibility && !visibility.service(serviceId)) throw new EarningsError(403,'staff_access_denied');
+  const service=await tx.get(db.collection('services').doc(serviceId));
+  if (!service.exists || service.get('status')==='completed') throw new EarningsError(409,'staff_service_closed');
+  const members=places(service,'allStops');
+  const [member,...others]=serviceAddressCopies(members,original);
+  if (others.length || (member ? stopAddressVersion(member) : null)!==expectedServiceAddress) {
+    throw new EarningsError(409,'staff_route_conflict');
+  }
+  if (!member) return;
+  const movedAddress=stopAddressVersion(updated,false)!==stopAddressVersion(original,false);
+  const complemento=typeof updated.complemento==='string' && updated.complemento!==original.complemento
+    ? updated.complemento:undefined;
+  if (!movedAddress && complemento===undefined) return;
+  const allStops=members.map(stop=>stop===member ? {
+    ...(movedAddress ? copyStopAddress(member,updated):member),
+    ...(complemento!==undefined ? {complemento}:{}),
+  }:stop);
+  queueWrite(service.ref,ref=>tx.update(ref,{allStops,updatedAt:FieldValue.serverTimestamp()}));
+}
+
 async function replayPlan(db:Firestore,tx:Transaction,prior:Receipt,poolMove:StaffPlanBatch['poolMove'],visibility?:PoolVisibility) {
   const ids=[...prior.existingRoutes.map(route=>route.routeId),...prior.createdRoutes];
   const docs=ids.length ? await tx.getAll(...ids.map(id=>db.collection('routes').doc(id))):[];
@@ -585,6 +645,9 @@ export async function applyStaffPlanBatch(db:Firestore,actor:Operator,value:unkn
       const {plans,pool}=await canonicalPlan(db,tx,batch,by,queueWrite,visibility);
       const result=await transactionGateway(db,tx,queueWrite).saveRoutePlanBatchAtomically(plans);
       preserveRemovedExecution(result);
+      if (batch.existingPlans[0]?.addressEdit) {
+        await syncEditedServiceAddress(db,tx,batch.existingPlans[0],result.existingRoutes[0],queueWrite,visibility);
+      }
       if (batch.unlink) await applyUnlink(db,tx,batch.unlink,result,queueWrite);
       await applyDispatchLinks(db,tx,batch,result,plans,queueWrite);
       for (const write of writes) write();

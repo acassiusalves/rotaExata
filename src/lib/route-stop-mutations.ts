@@ -41,6 +41,7 @@ export type ExistingRoutePlan = {
   expectedStatus?: string;
   baseStops: PlaceValue[];
   plannedStops: PlannedRouteStop[];
+  addressEdit?: { stopKey: string; expectedAddress: string; expectedServiceAddress: string | null };
   metrics?: RouteMetrics;
   metadata?: Record<string, unknown>;
 };

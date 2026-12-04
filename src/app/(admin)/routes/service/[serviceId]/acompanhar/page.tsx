@@ -76,6 +76,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import type { PlaceValue, RouteInfo, Driver, DriverLocationWithInfo } from '@/lib/types';
 import { geocodedMunicipality, geocodedStopEdit } from '@/lib/geocoded-municipality';
+import { extractCoordsFromMapsUrl, isShortMapsLink } from '@/lib/maps-link';
+import { displayAddressPatch, serviceAddressCopies, stopAddressFields, stopAddressVersion } from '@/lib/stop-address';
 import { useRouter, useParams } from 'next/navigation';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -219,6 +221,12 @@ const createEmptyServiceForm = () => ({
   lng: null as number | null,
 });
 
+
+type StopAddressLookup = {
+  fields: Partial<ReturnType<typeof stopAddressFields>>;
+  address: string;
+  placeId: string;
+};
 
 const formatDistance = (meters: number) => {
   if (meters === 0) return '0.00';
@@ -546,7 +554,7 @@ const EditableRouteName: React.FC<{
 };
 
 export default function ServiceAcompanharPage() {
-  const { readDocument:getDoc, readList:getDocs, watch:onSnapshot, update:updateDoc, remove:deleteDoc, createRoute:createEditorRoute, createServicePair, unlinkStop, requestLocation:requestDriverLocation, batch:createEditorBatch, call:callEditor, sequence:optimizeDeliveryRoutes, computeRoute, defaultOrigin:carregarOrigemPadrao, plan:saveRoutePlanBatchAtomically, saveExisting:saveExistingRoutePlansAtomically, user, draftKey, sendNotice, movePoolStop, editPoolStop, native } = useRouteEditor();
+  const { readDocument:getDoc, readList:getDocs, watch:onSnapshot, update:updateDoc, remove:deleteDoc, createRoute:createEditorRoute, createServicePair, unlinkStop, requestLocation:requestDriverLocation, batch:createEditorBatch, call:callEditor, sequence:optimizeDeliveryRoutes, computeRoute, defaultOrigin:carregarOrigemPadrao, plan:saveRoutePlanBatchAtomically, saveExisting:saveExistingRoutePlansAtomically, user, draftKey, sendNotice, movePoolStop, editPoolStop, resolveServiceMapsLink, native } = useRouteEditor();
   const router = useRouter();
   const params = useParams();
   const serviceId = params.serviceId as string;
@@ -795,6 +803,13 @@ export default function ServiceAcompanharPage() {
   const [stopToEdit, setStopToEdit] = React.useState<{ stop: PlaceValue; routeKey: string; index: number } | null>(null);
   const [editService, setEditService] = React.useState(createEmptyServiceForm());
   const [showEditMap, setShowEditMap] = React.useState(false);
+  const [isSavingEdit, setIsSavingEdit] = React.useState(false);
+  const [isLookingUpEditAddress, setIsLookingUpEditAddress] = React.useState(false);
+  const editRequest = React.useRef(0);
+  const savingEdit = React.useRef(false);
+  const editAddressMode = React.useRef<'unchanged' | 'address' | 'pin'>('unchanged');
+  const serviceAddressAtOpen = React.useRef<Promise<{ version: string | null } | null> | null>(null);
+  const selectedAddress = React.useRef<(StopAddressLookup & { lat: number; lng: number }) | null>(null);
   const [editMapType, setEditMapType] = React.useState<'hybrid' | 'roadmap'>('hybrid');
 
   // Estados para dialog de escolha de atualização de coordenadas
@@ -2224,34 +2239,35 @@ export default function ServiceAcompanharPage() {
     []
   );
 
-  const reverseGeocode = React.useCallback(
-    (lat: number, lng: number): Promise<(Partial<typeof manualService> & { uf?: string }) | null> => {
-      return new Promise((resolve) => {
-        const geocoder = new google.maps.Geocoder();
-        geocoder.geocode({ location: { lat, lng } }, (results, status) => {
-          if (status === 'OK' && results && results[0]) {
-            const place = results[0];
-            const address: Partial<typeof manualService> & { uf?: string } = {};
+  const lookupStopAddress = React.useCallback((lat: number, lng: number): Promise<StopAddressLookup | null> =>
+    new Promise(resolve => {
+      const geocoder = new google.maps.Geocoder();
+      geocoder.geocode({ location: { lat, lng } }, (results, status) => {
+        const place = results?.[0];
+        if (status !== 'OK' || !place) {
+          resolve(null);
+          return;
+        }
 
-            const get = (type: string) => place.address_components.find(c => c.types.includes(type))?.long_name;
-
-            address.rua = get('route');
-            address.numero = get('street_number');
-            address.bairro = get('sublocality_level_1') || get('political');
-            const { city, state } = geocodedMunicipality(place.address_components);
-            address.cidade = city;
-            address.uf = state;
-            address.cep = get('postal_code');
-
-            resolve(address);
-          } else {
-            resolve(null);
-          }
+        const get = (type: string) => place.address_components?.find(component => component.types.includes(type))?.long_name;
+        const { city, state } = geocodedMunicipality(place.address_components);
+        resolve({
+          fields: {
+            rua: get('route'),
+            numero: get('street_number'),
+            bairro: get('sublocality_level_1') || get('sublocality') || get('neighborhood'),
+            cidade: city,
+            uf: state,
+            cep: get('postal_code'),
+          },
+          address: place.formatted_address || '',
+          placeId: place.place_id || '',
         });
       });
-    },
-    []
-  );
+    }), []);
+
+  const reverseGeocode = React.useCallback(async (lat: number, lng: number) =>
+    (await lookupStopAddress(lat, lng))?.fields ?? null, [lookupStopAddress]);
 
   // Search functionality - highlight matching stops
   React.useEffect(() => {
@@ -2313,79 +2329,96 @@ export default function ServiceAcompanharPage() {
     }
   };
 
+  const clearCoordinateChoice = () => {
+    setPendingCoordinates(null);
+    setShowCoordinateUpdateDialog(false);
+  };
+
+  const startEditRequest = (lookup = false) => {
+    setIsLookingUpEditAddress(lookup);
+    return ++editRequest.current;
+  };
+
+  const resetEditAddress = () => {
+    startEditRequest();
+    editAddressMode.current = 'unchanged';
+    selectedAddress.current = null;
+    serviceAddressAtOpen.current = null;
+    clearCoordinateChoice();
+    setShowEditMap(false);
+  };
+
   const handleEditServiceChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { id, value } = e.target;
+    const request = startEditRequest(id === 'locationLink' && isShortMapsLink(value));
     const addressEdited = ['rua', 'numero', 'bairro', 'cidade', 'cep'].includes(id);
+
+    if (addressEdited) {
+      editAddressMode.current = 'address';
+      selectedAddress.current = null;
+      clearCoordinateChoice();
+    } else if (id === 'locationLink') {
+      clearCoordinateChoice();
+      void handleEditLocationLinkPaste(value, request);
+    }
+
     setEditService(prev => ({
       ...prev, [id]: value,
-      ...(addressEdited && value !== prev[id as keyof typeof prev] ? { lat: null, lng: null } : {}),
+      ...(addressEdited ? { lat: null, lng: null } : {}),
     }));
+  };
 
-    if (id === 'locationLink') {
-      handleEditLocationLinkPaste(value);
+  const handleEditLocationLinkPaste = async (url: string, request: number) => {
+    try {
+      const link = url.trim();
+      const coordinates = isShortMapsLink(link)
+        ? await resolveServiceMapsLink(link)
+        : extractCoordsFromMapsUrl(link);
+      if (!coordinates || request !== editRequest.current) return;
+
+      setPendingCoordinates(coordinates);
+      setShowCoordinateUpdateDialog(true);
+    } catch (error) {
+      if (request !== editRequest.current) return;
+      console.error('Erro ao resolver o link do Google Maps:', error);
+      toast({ variant: 'destructive', title: 'Não foi possível abrir o link', description: 'Confira o link do Google Maps e tente novamente.' });
+    } finally {
+      if (request === editRequest.current) setIsLookingUpEditAddress(false);
     }
   };
 
-  const handleEditLocationLinkPaste = async (url: string) => {
-    const match = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-    if (!match) return;
-
-    const lat = parseFloat(match[1]);
-    const lng = parseFloat(match[2]);
-
-    // Armazenar coordenadas e mostrar diálogo de escolha
-    setPendingCoordinates({ lat, lng });
-    setShowCoordinateUpdateDialog(true);
+  const updatePin = (lat: number, lng: number) => {
+    startEditRequest();
+    if (editAddressMode.current === 'unchanged') editAddressMode.current = 'pin';
+    setEditService(prev => ({ ...prev, lat, lng }));
   };
 
   const handleUpdateCoordinatesOnly = () => {
     if (!pendingCoordinates) return;
-
-    setEditService(prev => ({
-      ...prev,
-      lat: pendingCoordinates.lat,
-      lng: pendingCoordinates.lng,
-    }));
+    updatePin(pendingCoordinates.lat, pendingCoordinates.lng);
+    clearCoordinateChoice();
     setShowEditMap(true);
-    setShowCoordinateUpdateDialog(false);
-    setPendingCoordinates(null);
-    toast({
-      title: "Coordenadas atualizadas!",
-      description: "Apenas a posição do alfinete foi atualizada. O endereço permanece o mesmo."
-    });
   };
 
   const handleUpdateFullAddress = async () => {
     if (!pendingCoordinates) return;
-
+    const request = startEditRequest(true);
     const { lat, lng } = pendingCoordinates;
+    clearCoordinateChoice();
 
-    toast({ title: "Analisando link...", description: "Buscando endereço a partir das coordenadas." });
-
-    const addressDetails = await reverseGeocode(lat, lng);
-    if (addressDetails) {
-      setEditService(prev => ({
-        ...prev,
-        ...addressDetails,
-        lat,
-        lng,
-      }));
-      setShowEditMap(true);
-      setShowCoordinateUpdateDialog(false);
-      setPendingCoordinates(null);
-      toast({
-        title: "Endereço atualizado!",
-        description: "Os campos foram preenchidos automaticamente. Você pode ajustar a posição do alfinete no mapa."
-      });
-    } else {
-      toast({
-        variant: 'destructive',
-        title: "Falha na busca",
-        description: "Não foi possível encontrar o endereço para este link."
-      });
-      setShowCoordinateUpdateDialog(false);
-      setPendingCoordinates(null);
+    const result = await lookupStopAddress(lat, lng).catch(() => null);
+    if (request !== editRequest.current) return;
+    setIsLookingUpEditAddress(false);
+    if (!result) {
+      toast({ variant: 'destructive', title: 'Falha na busca', description: 'Não foi possível encontrar o endereço para este link.' });
+      return;
     }
+
+    editAddressMode.current = 'address';
+    selectedAddress.current = { ...result, lat, lng };
+    const { rua = '', numero = '', bairro = '', cidade = '', cep = '' } = result.fields;
+    setEditService(prev => ({ ...prev, rua, numero, bairro, cidade, cep, lat, lng }));
+    setShowEditMap(true);
   };
 
   const handleLocationLinkPaste = async (url: string) => {
@@ -2418,11 +2451,14 @@ export default function ServiceAcompanharPage() {
       return;
     }
 
+    const request = startEditRequest(true);
+    clearCoordinateChoice();
     toast({ title: "Buscando CEP...", description: "Procurando informações do endereço." });
 
     try {
       const response = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
       const data = await response.json();
+      if (request !== editRequest.current) return;
 
       if (data.erro) {
         toast({ variant: 'destructive', title: "CEP não encontrado", description: "Não foi possível encontrar o endereço para este CEP." });
@@ -2435,20 +2471,17 @@ export default function ServiceAcompanharPage() {
       const newCidade = data.localidade || editService.cidade;
       const newCep = data.cep || editService.cep;
 
-      setEditService(prev => ({
-        ...prev,
-        rua: newRua,
-        bairro: newBairro,
-        cidade: newCidade,
-        cep: newCep,
-        ...(newRua !== prev.rua || newBairro !== prev.bairro || newCidade !== prev.cidade || newCep !== prev.cep
-          ? { lat: null, lng: null } : {}),
-      }));
+      editAddressMode.current = 'address';
+      selectedAddress.current = null;
+      setEditService(prev => ({ ...prev, rua: newRua, bairro: newBairro, cidade: newCidade, cep: newCep, lat: null, lng: null }));
 
       toast({ title: "Endereço encontrado!", description: "Os campos foram preenchidos. Clique em 'Salvar Alterações' para atualizar o mapa." });
     } catch (error) {
+      if (request !== editRequest.current) return;
       console.error('Error fetching CEP:', error);
       toast({ variant: 'destructive', title: "Erro na busca", description: "Ocorreu um erro ao buscar o CEP." });
+    } finally {
+      if (request === editRequest.current) setIsLookingUpEditAddress(false);
     }
   };
 
@@ -2486,48 +2519,76 @@ export default function ServiceAcompanharPage() {
   };
 
   const handleSaveEditedService = async () => {
-    if (!stopToEdit) return;
+    if (!stopToEdit || savingEdit.current || isLookingUpEditAddress) return;
 
-    const { rua, numero, bairro, cidade, cep, lat, lng } = editService;
-    if (!rua || !bairro || !cidade) {
+    const previous = stopToEdit.stop;
+    const { lat, lng } = editService;
+    const fields = {
+      rua: editService.rua.trim(), numero: editService.numero.trim(), bairro: editService.bairro.trim(),
+      cidade: editService.cidade.trim(), cep: editService.cep.trim(),
+    };
+    const mode = editAddressMode.current;
+    const usingPin = lat != null && lng != null;
+    if (mode === 'address' && !usingPin && (!fields.rua || !fields.bairro || !fields.cidade)) {
       toast({
         variant: 'destructive',
-        title: 'Campos Obrigatórios',
+        title: 'Campos obrigatórios',
         description: 'Rua, bairro e cidade são obrigatórios para geocodificar o endereço.',
       });
       return;
     }
 
-    let geocoded: Omit<PlaceValue, 'id'> | null;
+    savingEdit.current = true;
+    setIsSavingEdit(true);
+    editRequest.current++;
+    try {
+      let addressPatch: Partial<PlaceValue> = {};
+      if (mode !== 'unchanged') {
+        const previousFields = stopAddressFields(previous);
+        const selected = selectedAddress.current;
+        const typedAddress = [fields.rua, fields.numero, fields.bairro, fields.cidade, fields.cep, 'Brasil'].filter(Boolean).join(', ');
+        const visibleAddress = mode === 'pin' ? previous.address : selected?.address || typedAddress;
+        let location;
+        let geocodedAddress = selected?.address;
+        if (usingPin) {
+          const lookup = selected?.lat === lat && selected.lng === lng ? selected : await lookupStopAddress(lat, lng).catch(() => null);
+          const samePosition = previous.lat === lat && previous.lng === lng;
+          geocodedAddress ||= lookup?.address;
+          location = {
+            lat, lng, address: visibleAddress,
+            placeId: lookup?.placeId || (samePosition && previous.placeId) || `manual-${crypto.randomUUID()}`,
+            city: lookup?.fields.cidade,
+            state: lookup?.fields.uf,
+          };
+        } else {
+          location = await geocodeAddress(typedAddress);
+          geocodedAddress = location?.address;
+        }
 
-    // Se temos lat/lng do mapa ajustado, usar essas coordenadas
-    if (lat != null && lng != null) {
-      const addressString = numero
-        ? `${rua}, ${numero}, ${bairro}, ${cidade}, ${cep}, Brasil`
-        : `${rua}, ${bairro}, ${cidade}, ${cep}, Brasil`;
-      const address = await reverseGeocode(lat, lng).catch(() => null);
-      geocoded = {
-        lat,
-        lng,
-        address: addressString,
-        placeId: stopToEdit.stop.placeId || `manual-${Date.now()}`,
-        city: address?.cidade,
-        state: address?.uf,
-      };
-    } else {
-      // Caso contrário, geocodificar o endereço
-      const addressString = numero
-        ? `${rua}, ${numero}, ${bairro}, ${cidade}, ${cep}, Brasil`
-        : `${rua}, ${bairro}, ${cidade}, ${cep}, Brasil`;
-      geocoded = await geocodeAddress(addressString);
-    }
+        if (!location) {
+          toast({ variant: 'destructive', title: 'Falha na geocodificação',
+            description: 'Não foi possível encontrar o endereço. Verifique os dados e tente novamente.' });
+          return;
+        }
 
-    if (geocoded) {
+        const { id: _id, pointCode: _pointCode, ...geocoded } = geocodedStopEdit(previous, location, usingPin);
+        addressPatch = {
+          ...geocoded,
+          ...(mode === 'address'
+            ? {
+                ...displayAddressPatch(fields, visibleAddress, selected?.fields.uf || (location.city === fields.cidade ? location.state || '' : '')),
+                geocodedAddress: geocodedAddress || '',
+              }
+            : { addressCity: previousFields.cidade, addressState: previousFields.uf }),
+        };
+      }
+
       const updatedStop: PlaceValue = {
-        ...geocodedStopEdit(stopToEdit.stop, geocoded, lat != null && lng != null),
+        ...previous,
+        ...addressPatch,
         customerName: editService.customerName,
         phone: editService.phone,
-        orderNumber: editService.orderNumber,
+        ...(native ? {} : { orderNumber: editService.orderNumber }),
         timeWindowStart: editService.timeWindowStart,
         timeWindowEnd: editService.timeWindowEnd,
         complemento: editService.complemento,
@@ -2551,20 +2612,33 @@ export default function ServiceAcompanharPage() {
           !isClosedPlanningRoute(routeB?.status) ? serviceRouteIds.B : null,
           ...dynamicRoutes.filter(route => !isClosedPlanningRoute(route.data.status)).map(route => route.firestoreId),
         ].find(Boolean);
-        if (native && editablePoolRouteId) {
+        if (native) {
           try {
-            await editPoolStop(editablePoolRouteId, stopToEdit.stop, updatedStop);
+            const target = editablePoolRouteId ?? editorService(serviceId);
+            await editPoolStop(target, stopToEdit.stop, updatedStop);
           } catch (error) {
             console.error('Erro ao salvar o endereço do avulso:', error);
             toast({ variant: 'destructive', title: 'Falha ao salvar o endereço',
               description: 'Confira se o ponto ainda está disponível e tente novamente.' });
             return;
           }
-          updatedStop.orderNumber = stopToEdit.stop.orderNumber;
+        } else {
+          try {
+            const saved = await syncUnassignedStopsInFirestore(dedupeStops(
+              updatedStops.map((stop, index) => index === resolvedIndex ? updatedStop : stop),
+            ));
+            if (!saved) throw new Error('O serviço não tem uma rota para sincronizar.');
+          } catch (error) {
+            console.error('Erro ao atualizar unassignedStops no Firestore:', error);
+            toast({ variant: 'destructive', title: 'Endereço ainda não salvo',
+              description: 'Salve uma rota deste serviço e tente novamente.' });
+            return;
+          }
         }
-        updatedStops[resolvedIndex] = updatedStop;
-        const dedupedUpdatedStops = dedupeStops(updatedStops);
-        setUnassignedStops(dedupedUpdatedStops);
+        setUnassignedStops(stops => {
+          const index = findStopIndexByIdentity(stops, previous);
+          return index === -1 ? stops : stops.map((stop, i) => i === index ? updatedStop : stop);
+        });
 
         // Persistir no sessionStorage para que sobreviva a recarregamentos
         if (routeData?.isService) {
@@ -2585,17 +2659,6 @@ export default function ServiceAcompanharPage() {
           } catch (e) {
             console.error('Erro ao atualizar sessionStorage:', e);
           }
-        }
-
-        try {
-          if (!native || !editablePoolRouteId) await syncUnassignedStopsInFirestore(dedupedUpdatedStops);
-        } catch (error) {
-          console.error('Erro ao atualizar unassignedStops no Firestore:', error);
-          toast({
-            variant: 'destructive',
-            title: 'Aviso',
-            description: 'O ponto foi atualizado localmente, mas pode não sincronizar com o servidor.',
-          });
         }
 
         toast({ title: 'Serviço Atualizado!', description: 'As informações do serviço foram atualizadas.' });
@@ -2627,21 +2690,51 @@ export default function ServiceAcompanharPage() {
             } as PlaceValue
           : updatedStop;
         const plannedStops = updatedStops;
+        const baseStops = firestoreRouteId && !native
+          ? getPersistedStops(firestoreRouteId, targetRoute.stops)
+          : targetRoute.stops;
 
-        // Recalculate route
-        const newRouteInfo = await computeRoute(routeData.origin, plannedStops);
-        const metrics: RouteMetrics | undefined = newRouteInfo ? {
-          encodedPolyline: newRouteInfo.encodedPolyline,
-          distanceMeters: newRouteInfo.distanceMeters,
-          duration: newRouteInfo.duration,
-        } : undefined;
+        const moved = updatedStop.lat !== previous.lat || updatedStop.lng !== previous.lng;
+        const newRouteInfo = moved ? await computeRoute(routeData.origin, plannedStops).catch(error => {
+          console.error('Erro ao recalcular o trajeto:', error);
+          return null;
+        }) : null;
+        if (moved && !newRouteInfo && (targetRoute.status === 'dispatched' || targetRoute.status === 'in_progress')) {
+          toast({ variant: 'destructive', title: 'Não foi possível recalcular a rota',
+            description: 'A nova posição permanece no formulário. Tente salvar novamente.' });
+          return;
+        }
+        const metrics: RouteMetrics | undefined = newRouteInfo
+          ? { encodedPolyline: newRouteInfo.encodedPolyline, distanceMeters: newRouteInfo.distanceMeters, duration: newRouteInfo.duration }
+          : moved ? { encodedPolyline: '', distanceMeters: 0, duration: '0s' } : undefined;
 
         if (firestoreRouteId) {
           try {
+            const stopKey = getStopIdentityKey(previous);
+            const serviceAddress = native ? await serviceAddressAtOpen.current : null;
+            if (native && (!serviceAddress || !stopKey)) throw new RouteStructureConflictError();
+
+            const changedFields = {
+              ...addressPatch,
+              ...Object.fromEntries((['customerName', 'phone', 'timeWindowStart', 'timeWindowEnd', 'complemento', 'notes'] as const)
+                .filter(field => editService[field] !== (previous[field] || ''))
+                .map(field => [field, editService[field]])),
+            };
+            const nativePlan = plannedStops.map((stop, index) => {
+              const { id, pointCode, orderNumber, placeId, lat, lng, address } = index === resolvedIndex ? previous : stop;
+              const identity = orderNumber ? { orderNumber } : pointCode ? { pointCode } : id ? { id } : { placeId, lat, lng, address };
+              return index === resolvedIndex ? {
+                ...identity, ...changedFields, _originalStopKey: stopKey || undefined,
+              } : identity;
+            }) as PlaceValue[];
+
             const [result] = await saveExistingRoutePlansAtomically([{
               routeId: firestoreRouteId,
-              baseStops: getPersistedStops(firestoreRouteId, targetRoute.stops),
-              plannedStops,
+              baseStops,
+              plannedStops: native ? nativePlan : plannedStops,
+              ...(native && serviceAddress && stopKey ? { addressEdit: {
+                stopKey, expectedAddress: stopAddressVersion(previous), expectedServiceAddress: serviceAddress.version,
+              } } : {}),
               ...(metrics ? { metrics } : {}),
             }]);
             applySavedRouteResult(stopToEdit.routeKey, result, metrics);
@@ -2694,7 +2787,7 @@ export default function ServiceAcompanharPage() {
         } else {
           setRoute(stopToEdit.routeKey, prev => prev ? {
             ...prev,
-            ...(newRouteInfo ?? {}),
+            ...(metrics ?? {}),
             stops: plannedStops,
             color: targetRoute.color,
             visible: targetRoute.visible
@@ -2703,20 +2796,19 @@ export default function ServiceAcompanharPage() {
 
         toast({
           title: 'Serviço Atualizado!',
-          description: `A rota foi recalculada com as novas informações.${firestoreRouteId ? ' As alterações foram sincronizadas.' : ''}`,
+          description: moved && !newRouteInfo
+            ? 'A parada foi atualizada. O trajeto está pendente de recálculo.'
+            : firestoreRouteId ? 'As alterações da parada foram sincronizadas.' : 'As informações da parada foram atualizadas no rascunho.',
         });
       }
 
+      resetEditAddress();
       setIsEditStopDialogOpen(false);
       setStopToEdit(null);
-      setShowEditMap(false);
       setEditService(createEmptyServiceForm());
-    } else {
-      toast({
-        variant: 'destructive',
-        title: 'Falha na Geocodificação',
-        description: 'Não foi possível encontrar o endereço. Verifique os dados e tente novamente.',
-      });
+    } finally {
+      savingEdit.current = false;
+      setIsSavingEdit(false);
     }
   };
 
@@ -4221,6 +4313,7 @@ export default function ServiceAcompanharPage() {
   };
 
   const handleEditStop = async (stopId: string) => {
+    if (savingEdit.current) return;
     // Find which route contains this stop
     let targetStop: PlaceValue | null = null;
     let routeKey: string = 'unassigned';
@@ -4278,46 +4371,48 @@ export default function ServiceAcompanharPage() {
       return;
     }
 
-    // Populate edit form with current stop data
+    resetEditAddress();
+    const request = editRequest.current;
+    const address = stopAddressFields(targetStop);
+    if (native && routeKey !== 'unassigned' && getFirestoreRouteId(routeKey)) {
+      const stop = targetStop;
+      serviceAddressAtOpen.current = getDoc(editorService(serviceId)).then(snapshot => {
+        if (!snapshot.exists()) return null;
+        const members = serviceAddressCopies(snapshot.data().allStops ?? [], stop);
+        if (members.length > 1) return null;
+        return { version: members[0] ? stopAddressVersion(members[0]) : null };
+      }).catch(() => null);
+    }
     setStopToEdit({ stop: targetStop, routeKey, index });
-
-    // Endereço estruturado vem do cadastro do cliente (Luna). Pontos legados —
-    // gravados antes desta mudança, ou importados de planilha — não têm esses
-    // campos; só nesse caso cai na geocodificação reversa, a partir das coordenadas.
-    const hasStructuredAddress = Boolean(targetStop.rua);
-
     setEditService({
       ...createEmptyServiceForm(),
+      rua: address.rua,
+      numero: address.numero,
+      bairro: address.bairro,
+      cidade: address.cidade,
+      cep: address.cep,
       customerName: targetStop.customerName || '',
       phone: targetStop.phone || '',
       orderNumber: targetStop.orderNumber || '',
       timeWindowStart: targetStop.timeWindowStart || '',
       timeWindowEnd: targetStop.timeWindowEnd || '',
-      cep: targetStop.cep || '',
-      rua: targetStop.rua || '',
-      numero: targetStop.numero || '',
       complemento: targetStop.complemento || '',
-      bairro: targetStop.bairro || '',
-      cidade: targetStop.cidade || '',
       notes: targetStop.notes || '',
       lat: targetStop.lat ?? null,
       lng: targetStop.lng ?? null,
     });
-
-    // Open edit dialog
     setIsEditStopDialogOpen(true);
 
-    // Reverse geocode só quando o ponto não tem endereço estruturado
-    if (!hasStructuredAddress && targetStop.lat && targetStop.lng) {
-      const addressDetails = await reverseGeocode(targetStop.lat, targetStop.lng);
-      if (addressDetails) {
+    if (!address.rua && targetStop.addressCity === undefined && targetStop.lat != null && targetStop.lng != null) {
+      const details = await reverseGeocode(targetStop.lat, targetStop.lng).catch(() => null);
+      if (details && request === editRequest.current) {
         setEditService(prev => ({
           ...prev,
-          rua: addressDetails.rua || prev.rua,
-          numero: addressDetails.numero || prev.numero,
-          bairro: addressDetails.bairro || prev.bairro,
-          cidade: addressDetails.cidade || prev.cidade,
-          cep: addressDetails.cep || prev.cep,
+          rua: details.rua || prev.rua,
+          numero: prev.numero || details.numero || '',
+          bairro: prev.bairro || details.bairro || '',
+          cidade: prev.cidade || details.cidade || '',
+          cep: prev.cep || details.cep || '',
         }));
       }
     }
@@ -5961,7 +6056,9 @@ export default function ServiceAcompanharPage() {
 
       {/* Edit Stop Dialog */}
       <Dialog open={isEditStopDialogOpen} onOpenChange={(open) => {
+        if (savingEdit.current) return;
         if (!open) {
+          resetEditAddress();
           setStopToEdit(null);
           setEditService(createEmptyServiceForm());
         }
@@ -5974,7 +6071,7 @@ export default function ServiceAcompanharPage() {
               Atualize os detalhes do serviço. O endereço será validado.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 py-4 max-h-[70vh] overflow-y-auto pr-6">
+          <fieldset disabled={isSavingEdit} className="grid gap-4 py-4 max-h-[70vh] overflow-y-auto pr-6">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                   <Label htmlFor="customerName">Nome do Cliente</Label>
@@ -5983,8 +6080,7 @@ export default function ServiceAcompanharPage() {
               <div className="space-y-2">
                   <Label htmlFor="orderNumber">Nº Pedido</Label>
                   <Input id="orderNumber" value={editService.orderNumber} onChange={handleEditServiceChange} placeholder="Ex: 12345"
-                    readOnly={native && stopToEdit?.routeKey === 'unassigned' &&
-                      Boolean(routeData?.currentRouteId || serviceRouteIds.A || serviceRouteIds.B || dynamicRoutes.some(route => route.firestoreId))} />
+                    readOnly={native} />
               </div>
             </div>
 
@@ -6009,7 +6105,7 @@ export default function ServiceAcompanharPage() {
             </div>
 
             {/* Mapa para ajuste fino da localização */}
-            {showEditMap && editService.lat && editService.lng && (
+            {showEditMap && editService.lat != null && editService.lng != null && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label>Ajustar Localização no Mapa</Label>
@@ -6054,14 +6150,10 @@ export default function ServiceAcompanharPage() {
                     >
                       <Marker
                         position={{ lat: editService.lat, lng: editService.lng }}
-                        draggable={true}
+                        draggable={!isSavingEdit}
                         onDragEnd={(e) => {
-                          if (e.latLng) {
-                            setEditService(prev => ({
-                              ...prev,
-                              lat: e.latLng!.lat(),
-                              lng: e.latLng!.lng(),
-                            }));
+                          if (e.latLng && !savingEdit.current) {
+                            updatePin(e.latLng.lat(), e.latLng.lng());
                             toast({
                               title: "Posição atualizada",
                               description: "O marcador foi movido para a nova posição.",
@@ -6127,12 +6219,14 @@ export default function ServiceAcompanharPage() {
                 <Label htmlFor="notes">Observações</Label>
                 <Textarea id="notes" value={editService.notes} onChange={handleEditServiceChange} placeholder="Detalhes sobre a entrega, ponto de referência..." />
             </div>
-          </div>
+          </fieldset>
           <DialogFooter>
             <DialogClose asChild>
-              <Button variant="outline">Cancelar</Button>
+              <Button variant="outline" disabled={isSavingEdit}>Cancelar</Button>
             </DialogClose>
-            <Button onClick={handleSaveEditedService}>Salvar Alterações</Button>
+            <Button onClick={handleSaveEditedService} disabled={isSavingEdit || isLookingUpEditAddress}>
+              {isSavingEdit ? 'Salvando…' : isLookingUpEditAddress ? 'Buscando endereço…' : 'Salvar Alterações'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -6193,7 +6287,12 @@ export default function ServiceAcompanharPage() {
       </Dialog>
 
       {/* Dialog para escolher tipo de atualização de coordenadas */}
-      <Dialog open={showCoordinateUpdateDialog} onOpenChange={setShowCoordinateUpdateDialog}>
+      <Dialog open={showCoordinateUpdateDialog} onOpenChange={open => {
+        if (!open) {
+          startEditRequest();
+          clearCoordinateChoice();
+        }
+      }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Atualizar Localização</DialogTitle>
@@ -6242,12 +6341,7 @@ export default function ServiceAcompanharPage() {
             </Button>
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => {
-              setShowCoordinateUpdateDialog(false);
-              setPendingCoordinates(null);
-            }}>
-              Cancelar
-            </Button>
+            <DialogClose asChild><Button variant="ghost">Cancelar</Button></DialogClose>
           </DialogFooter>
         </DialogContent>
       </Dialog>

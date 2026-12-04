@@ -16,7 +16,7 @@ function dates(data:Fields,fields:readonly string[]) {
 const strings=(value:unknown)=>Array.isArray(value) ? value.filter((item):item is string=>typeof item==='string'):[];
 const items=(value:unknown,mapper:(item:unknown)=>object)=>Array.isArray(value) ? value.map(mapper):[];
 
-const placeFields=['id','pointCode','placeId','address','addressString','addressSeverity','lat','lng','city','cidade','uf','state',
+const placeFields=['id','pointCode','placeId','address','addressString','addressCity','addressState','addressSeverity','lat','lng','city','cidade','uf','state',
   'neighborhood','bairro','street','rua','number','numero','zipCode','cep','complemento','geocodedAddress','customerName','phone',
   'deliveryStatus','wentToLocation','failureReason','notes','orderNumber','lunnaClientCode',
   'hasExchangeItems','operationType','expectedValue','wasModified','modificationType','editedByDriver','timeWindowStart','timeWindowEnd',

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { routeDocumentId,staffPlannedPlaceSchema,staffWriteFields } from './route-contract.ts';
+import { routeDocumentId,staffPlannedPlaceSchema,staffWriteFields,stopAddressVersionSchema } from './route-contract.ts';
 
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
   const date=new Date(value+'T00:00:00Z');
@@ -37,7 +37,9 @@ export const staffEditorCommandSchema=z.discriminatedUnion('kind',[
     routes:z.array(staffArrangementSchema).max(40),unassignedStops:z.array(place).max(400).optional()}).strict(),
   z.object({...staffWriteFields,kind:z.literal('add-manual-stop'),routeId:routeDocumentId,stop:staffManualStopSchema}).strict(),
   z.object({...staffWriteFields,kind:z.literal('edit-pool-stop'),routeId:routeDocumentId,
-    stopKey:z.string().min(1).max(400),stop:place}).strict(),
+    stopKey:z.string().min(1).max(400),stop:place,expectedAddress:stopAddressVersionSchema.optional()}).strict(),
+  z.object({...staffWriteFields,kind:z.literal('edit-service-pool-stop'),serviceId:routeDocumentId,
+    stopKey:z.string().min(1).max(400),stop:place,expectedAddress:stopAddressVersionSchema}).strict(),
   z.object({...staffWriteFields,kind:z.literal('route-pool'),routeId:routeDocumentId,stops:z.array(place).max(400)}).strict(),
   z.object({...staffWriteFields,kind:z.literal('delete-draft'),routeId:routeDocumentId}).strict(),
 ]);

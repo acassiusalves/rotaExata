@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { routeDocumentId,routeRevisionSchema,staffPlannedPlaceSchema } from './route-contract.ts';
+import { routeDocumentId,routeRevisionSchema,staffPlannedPlaceSchema,stopAddressVersionSchema } from './route-contract.ts';
 
 const optionalDate=z.string().datetime({offset:true}).optional();
 const color=z.string().regex(/^#[a-f0-9]{3,8}$/i).optional();
@@ -23,6 +23,10 @@ const existing=z.object({
   baseStops:z.array(placeIdentity).max(400),plannedStops:z.array(plannedStop).max(400),metrics:pathMetrics.optional(),
   unassignedStops:z.array(plannedStop).max(400).optional(),
   metadata:planningPatch.optional(),
+  addressEdit:z.object({
+    stopKey:z.string().min(1).max(400),expectedAddress:stopAddressVersionSchema,
+    expectedServiceAddress:stopAddressVersionSchema.nullable(),
+  }).strict().optional(),
 }).strict();
 const newRoute=z.object({
   routeId:routeDocumentId,
@@ -53,6 +57,11 @@ export const staffPlanBatchSchema=z.object({
   if (batch.existingPlans.some(plan=>plan.metadata?.status==='dispatched' &&
       (!plan.metadata.driverId || !['draft','pending'].includes(plan.expectedStatus ?? '')))) issue('invalid_dispatch_plan');
   if (created.some(route=>route.data.status==='dispatched' && !route.data.driverId)) issue('unassigned_dispatch');
+  if (batch.existingPlans.some(plan=>plan.addressEdit) &&
+      (batch.existingPlans.length!==1 || created.length || batch.transferIntents?.length || batch.poolMove ||
+        batch.unlink || batch.draftDispatch || batch.serviceLink || batch.existingPlans[0].metadata || batch.existingPlans[0].unassignedStops)) {
+    issue('invalid_stop_address_edit');
+  }
   const transfers=batch.transferIntents ?? [];
   if (new Set(transfers.map(move=>JSON.stringify([move.sourceRouteId,move.stopKey]))).size!==transfers.length ||
       new Set(transfers.map(move=>JSON.stringify([move.targetRouteId,move.stopKey]))).size!==transfers.length) {

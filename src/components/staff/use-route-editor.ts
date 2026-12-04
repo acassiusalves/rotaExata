@@ -17,6 +17,7 @@ import { staffArrangementSchema,staffManualStopSchema,type StaffEditorRead } fro
 import type { PlaceValue,RouteInfo } from '@/lib/types';
 import { resolveRoutePlanMetrics,type RouteMetrics,type ExistingRoutePlan,type SavedRoutePlanBatch } from '@/lib/route-stop-mutations';
 import { getStopIdentityKey } from '@/lib/route-stop-utils';
+import { stopAddressVersion } from '@/lib/stop-address';
 import { RouteStructureConflictError } from '@/lib/route-stop-reconciliation';
 import type { OptimizeDeliveryRoutesInput,OptimizeDeliveryRoutesOutput } from '@/ai/flows/optimize-delivery-routes';
 
@@ -273,15 +274,27 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
     return result;
   }
 
-  async function editPoolStop(routeId:string,original:PlaceValue,edited:PlaceValue) {
+  async function editPoolStop(targetReference:string|ServiceRef,original:PlaceValue,edited:PlaceValue) {
     const stopKey=getStopIdentityKey(original);
     if (!stopKey) throw new RouteStructureConflictError();
-    const current=(await readDocument(routeRef(routeId),true)).data();
+    const reference=typeof targetReference==='string' ? routeRef(targetReference) : targetReference;
+    const current=(await readDocument(reference,true)).data();
+    const requiredFields=new Set(['address','placeId','lat','lng']);
+    const municipalityFields=new Set(['city','state','cidade','uf']);
+    const changes=Object.fromEntries(Object.entries(edited).filter(([key,value])=>
+      requiredFields.has(key) || municipalityFields.has(key) && value==='' || value!==original[key as keyof PlaceValue]));
     const {_originalStopKey:_,...stop}=editorStop({
-      ...edited,id:String(original.id),pointCode:original.pointCode,orderNumber:original.orderNumber,
+      ...changes,id:String(original.id),pointCode:original.pointCode,orderNumber:original.orderNumber,
     });
-    await patch({kind:'edit-pool-stop',routeId,revision:current.revision,stopKey,stop});
+    const target=reference.kind==='route' ? {kind:'edit-pool-stop',routeId:reference.id}
+      : {kind:'edit-service-pool-stop',serviceId:reference.id};
+    await patch({...target,revision:current.revision,stopKey,stop,expectedAddress:stopAddressVersion(original)});
     planEpoch++;
+  }
+
+  function resolveServiceMapsLink(url:string) {
+    return request<{lat:number;lng:number}>('/api/staff/maps/link?view=planning',
+      post({surface,url},'POST'));
   }
 
   async function addManualStop(draftId:string,stop:PlaceValue) {
@@ -473,7 +486,7 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
       if (!nativeStaffEnabled) return (await loadLegacy()).addNotification(data);
       return {id:noticeIdFrom(notices,data.routeId)};
     },
-    movePoolStop,editPoolStop,
+    movePoolStop,editPoolStop,resolveServiceMapsLink,
     code:async()=>nativeStaffEnabled ? '':(await loadLegacy()).code(),
     plan:saveBatch,
     saveExisting:async(plans:ExistingRoutePlan[])=>(await saveBatch({existingPlans:plans})).existingRoutes,
