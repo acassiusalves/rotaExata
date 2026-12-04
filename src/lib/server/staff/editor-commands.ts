@@ -4,6 +4,8 @@ import { factsHash } from '../../../../functions/src/earnings-source-adapter.ts'
 import { staffEditorCommandSchema,type StaffEditorCommand } from '../../staff/editor-contract.ts';
 import { routeDocumentId } from '../../staff/route-contract.ts';
 import { availableRouteStops,getStopIdentityKey,poolStopKeys } from '../../route-stop-utils.ts';
+import { clearEmptyMunicipalityFields } from '../../geocoded-municipality.ts';
+import { stopAddressVersion } from '../../stop-address.ts';
 import type { PlaceValue } from '../../types';
 import { EarningsError } from '../earnings/transport.ts';
 import { staffRouteRevision } from './route-commands.ts';
@@ -37,8 +39,9 @@ const activeStatuses=['draft','pending','dispatched','in_progress'];
 
 export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,value:unknown,visibility?:PoolVisibility) {
   const command:StaffEditorCommand=staffEditorCommandSchema.parse(value);
-  const collection='routes';
-  const entityId=command.routeId;
+  const editingService=command.kind==='edit-service-pool-stop';
+  const collection=editingService ? 'services' : 'routes';
+  const entityId=editingService ? command.serviceId : command.routeId;
   const target=db.collection(collection).doc(entityId);
   const receipt=db.collection('rotaStaffCommands').doc(command.commandId);
   const fingerprint=factsHash({actor:actor.userId,command});
@@ -87,17 +90,20 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
         });
         break;
       }
+      case 'edit-service-pool-stop':
       case 'edit-pool-stop': {
-        const serviceId=typeof data.serviceId==='string' ? data.serviceId:undefined;
-        const service=serviceId ? await tx.get(db.collection('services').doc(serviceId)):undefined;
+        const serviceId=editingService ? snapshot.id : typeof data.serviceId==='string' ? data.serviceId:undefined;
+        const service=editingService ? snapshot : serviceId ? await tx.get(db.collection('services').doc(serviceId)):undefined;
         if (service && (!service.exists || service.get('status')==='completed')) {
           throw new EarningsError(409,'staff_service_closed');
         }
         const siblings=serviceId ? (await tx.get(db.collection('routes').where('serviceId','==',serviceId))).docs:[snapshot];
-        const {targetPool,members,candidates,mirrors,excluded}=servicePoolState(snapshot,siblings,service,visibility);
+        const {targetPool,members,candidates,mirrors,excluded}=servicePoolState(editingService ? undefined:snapshot,siblings,service,visibility);
         const existing=availableRouteStops(candidates,mirrors.map(row=>row.stops),excluded)
           .find(stop=>getStopIdentityKey(stop)===command.stopKey);
-        if (!existing) throw new EarningsError(409,'staff_route_conflict');
+        if (!existing || command.expectedAddress !== undefined && command.expectedAddress !== stopAddressVersion(existing) || (editingService && !members.some(stop=>!stop.unlinkedAt && getStopIdentityKey(stop)===command.stopKey))) {
+          throw new EarningsError(409,'staff_route_conflict');
+        }
         if (serviceId && existing.orderNumber) {
           const orders=await tx.get(db.collection('orders').where('number','==',existing.orderNumber));
           if (orders.docs.filter(order=>order.get('rotaExataServiceId')===serviceId).length!==1) {
@@ -105,17 +111,27 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
           }
         }
         const {id:_id,pointCode:_pointCode,orderNumber:_orderNumber,...fields}=command.stop;
-        const edited={...existing,...fields};
+        const applyAddressEdit=(stop:PlaceValue)=>{
+          const result={...stop,...fields};
+          clearEmptyMunicipalityFields(result,result);
+          return result;
+        };
+        const edited=applyAddressEdit(existing);
         if (getStopIdentityKey(edited)!==command.stopKey || !edited.lat || !edited.lng) {
           throw new EarningsError(409,'staff_route_conflict');
         }
         const keys=new Set(poolStopKeys(edited));
         const updateCopies=(copies:PlaceValue[])=>{
-          const index=copies.findIndex(stop=>poolStopKeys(stop).some(key=>keys.has(key)));
-          return index<0 ? [...copies,edited]:copies.map((stop,i)=>index===i ? edited:stop);
+          const matches=copies.flatMap((stop,index)=>!stop.unlinkedAt &&
+            poolStopKeys(stop).some(key=>keys.has(key)) ? [index]:[]);
+          if (matches.length>1) throw new EarningsError(409,'staff_route_conflict');
+          const [index]=matches;
+          return index===undefined ? [...copies,edited]:copies.map((stop,i)=>index===i ? applyAddressEdit(stop):stop);
         };
-        tx.update(target,{unassignedStops:updateCopies(targetPool),updatedAt:stamp()});
-        changed.push(target);
+        if (!editingService) {
+          tx.update(target,{unassignedStops:updateCopies(targetPool),updatedAt:stamp()});
+          changed.push(target);
+        }
         if (service) {
           const allStops=updateCopies(members);
           tx.update(service.ref,{allStops,'stats.totalDeliveries':allStops.filter(stop=>!stop.unlinkedAt).length,updatedAt:stamp()});
@@ -152,7 +168,7 @@ export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,val
     tx.create(db.collection('activity_log').doc('staff-'+command.commandId),{
       timestamp:stamp(),userId:actor.sourceUid ?? actor.userId,canonicalUserId:actor.userId,userName:actor.name,
       eventType:command.kind==='delete-draft' ? 'route_deleted':'route_updated',
-      entityType:'route',entityId,
+      entityType:editingService ? 'service' : 'route',entityId,
       action:command.kind,
     });
     recordBoardWrite(db,tx,actor,command.commandId,changed);

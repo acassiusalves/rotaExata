@@ -42,7 +42,14 @@ export async function PATCH(request:Request) {
     if (!parsed.success) throw new EarningsError(422,'staff_invalid_editor_command');
     const {surface,body}=parsed.data;
     const {actor,db}=await requireStaffEditor(request,surface,true);
-    await assertEditorResources(db,actor,surface,{routeIds:[body.routeId]});
+    if (body.kind==='edit-service-pool-stop') {
+      if ((surface.view!=='service-organize' && surface.view!=='service-follow') || surface.anchor!==body.serviceId) {
+        throw new EarningsError(403,'staff_access_denied');
+      }
+      await assertEditorResources(db,actor,surface,{serviceId:body.serviceId});
+    } else {
+      await assertEditorResources(db,actor,surface,{routeIds:[body.routeId]});
+    }
     return privateJson(await applyStaffEditorCommand(db,actor,body,{
       service:id=>editorCanReadService(actor,surface,id),
       route:document=>editorCanReadRoute(actor,surface,editorRouteTarget(document)),

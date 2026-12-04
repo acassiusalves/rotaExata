@@ -25,7 +25,7 @@ export function staffPlanPayload(commandId:string,input:RoutePlanBatchInput & {d
   return staffPlanBatchSchema.parse({
     commandId,
     existingPlans:input.existingPlans.map(plan=>({
-      routeId:plan.routeId,expectedStatus:plan.expectedStatus,metrics:plan.metrics,
+      routeId:plan.routeId,expectedStatus:plan.expectedStatus,metrics:plan.metrics,addressEdit:plan.addressEdit,
       baseStops:plan.baseStops.map(({id,placeId,pointCode,orderNumber,address,lat,lng})=>({
         id:typeof id==='number' ? String(id):id,placeId,pointCode,orderNumber,address,lat,lng,
       })),

@@ -36,6 +36,8 @@ export type PlaceValue = {
   timeWindowEnd?: string;
   hasTimePreference?: boolean; // Se o ponto tem preferência de horário de entrega
   addressString?: string;
+  addressCity?: string; // Cidade do endereço exibido, independente do município verificado para as coordenadas
+  addressState?: string;
   complemento?: string;
   // Campos de endereço estruturado (para melhor visualização no InfoWindow)
   street?: string;        // Rua + número combinados (ex: "Rua A, 123")
@@ -46,6 +48,7 @@ export type PlaceValue = {
   // Campos separados de endereço (padrão brasileiro)
   rua?: string;          // Nome da rua/avenida
   numero?: string;       // Número do endereço
+  number?: string;        // Alias do número em importações antigas
   bairro?: string;       // Bairro
   cidade?: string;       // Cidade
   cep?: string;          // CEP

@@ -7,19 +7,15 @@ import type { PlaceValue, RouteInfo, DriverLocation, DriverLocationWithInfo, Dev
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { DriverLocationPulse } from "./DriverLocationPulse";
+import { stopAddressFields } from "@/lib/stop-address";
 
 export type RouteMapHandle = {
   openStopInfo: (stopId: string) => void;
   centerOnLocation: (lat: number, lng: number, zoom?: number) => void;
 };
 
-// Escapa HTML nos dois campos usados logo abaixo (validationIssues, geocodedAddress):
-// vêm de fontes que não são constantes (planilha enviada pelo usuário, texto que o
-// Google devolveu) e entram direto na string do InfoWindow. O resto deste arquivo já
-// interpola outros campos sem escapar — problema pré-existente, tratado em separado;
-// não é escopo desta correção.
 const escapeHtml = (value: string): string =>
-  value
+  String(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -34,6 +30,7 @@ const createInfoWindowContent = (
   onEdit?: () => void
 ): string => {
   const address = stop.address || stop.addressString || '--';
+  const { rua, numero, bairro, cidade, uf, cep } = stopAddressFields(stop);
   const title = index !== undefined ? `Parada ${index + 1}` : 'Serviço Avulso';
   const stopId = String(stop.id ?? stop.placeId ?? index);
 
@@ -95,39 +92,39 @@ const createInfoWindowContent = (
         <span style="color: #666;">Janela:</span>
         <span>${stop.timeWindowStart && stop.timeWindowEnd ? `${stop.timeWindowStart} - ${stop.timeWindowEnd}` : '--'}</span>
 
-        ${stop.rua || stop.street ? `
+        ${rua ? `
           <span style="color: #666; align-self: start;">Rua:</span>
-          <p style="margin: 0; word-break: break-word;">${stop.rua || stop.street}</p>
+          <p style="margin: 0; word-break: break-word;">${escapeHtml(rua)}</p>
         ` : ''}
 
-        ${stop.numero ? `
+        ${numero ? `
           <span style="color: #666; align-self: start;">Número:</span>
-          <p style="margin: 0; word-break: break-word;">${stop.numero}</p>
+          <p style="margin: 0; word-break: break-word;">${escapeHtml(numero)}</p>
         ` : ''}
 
         ${stop.complemento ? `
           <span style="color: #666; align-self: start;">Complemento:</span>
-          <p style="margin: 0; word-break: break-word;">${stop.complemento}</p>
+          <p style="margin: 0; word-break: break-word;">${escapeHtml(stop.complemento)}</p>
         ` : ''}
 
-        ${stop.bairro || stop.neighborhood ? `
+        ${bairro ? `
           <span style="color: #666; align-self: start;">Bairro:</span>
-          <p style="margin: 0; word-break: break-word;">${stop.bairro || stop.neighborhood}</p>
+          <p style="margin: 0; word-break: break-word;">${escapeHtml(bairro)}</p>
         ` : ''}
 
-        ${stop.cidade || stop.city ? `
+        ${cidade ? `
           <span style="color: #666; align-self: start;">Cidade:</span>
-          <p style="margin: 0; word-break: break-word;">${stop.cidade || stop.city}${stop.state ? ` - ${stop.state}` : ''}</p>
+          <p style="margin: 0; word-break: break-word;">${escapeHtml([cidade, uf].filter(Boolean).join(' - '))}</p>
         ` : ''}
 
-        ${stop.cep || stop.zipCode ? `
+        ${cep ? `
           <span style="color: #666; align-self: start;">CEP:</span>
-          <p style="margin: 0; word-break: break-word;">${stop.cep || stop.zipCode}</p>
+          <p style="margin: 0; word-break: break-word;">${escapeHtml(cep)}</p>
         ` : ''}
 
-        ${!stop.rua && !stop.street && address ? `
+        ${!rua && address ? `
           <span style="color: #666; align-self: start;">Endereço:</span>
-          <p style="margin: 0; word-break: break-word;">${address}</p>
+          <p style="margin: 0; word-break: break-word;">${escapeHtml(address)}</p>
         ` : ''}
 
         <span style="color: #666; align-self: start;">Obs:</span>

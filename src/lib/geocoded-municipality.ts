@@ -43,3 +43,10 @@ export function geocodedStopEdit(
     uf: '',
   };
 }
+
+// An empty alias would mask its verified counterpart in consumers that use nullish coalescing.
+export function clearEmptyMunicipalityFields(stop: Record<string, unknown>, patch: object) {
+  for (const field of ['city', 'state', 'cidade', 'uf']) {
+    if (Object.hasOwn(patch, field) && stop[field] === '') delete stop[field];
+  }
+}
