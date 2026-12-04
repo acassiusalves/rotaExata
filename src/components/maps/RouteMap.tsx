@@ -317,13 +317,13 @@ export const RouteMap = React.forwardRef<RouteMapHandle, Props>(function RouteMa
 ) {
   const divRef = React.useRef<HTMLDivElement | null>(null);
   const mapRef = React.useRef<google.maps.Map | null>(null);
-  const markersRef = React.useRef<google.maps.Marker[]>([]);
+  const markersRef = React.useRef<google.maps.marker.AdvancedMarkerElement[]>([]);
   const polylinesRef = React.useRef<google.maps.Polyline[]>([]);
   const activeInfoWindowRef = React.useRef<google.maps.InfoWindow | null>(null);
   const driverMarkerRef = React.useRef<google.maps.marker.AdvancedMarkerElement | null>(null);
   const driverMarkersRef = React.useRef<Map<string, google.maps.marker.AdvancedMarkerElement>>(new Map());
   const driverInfoWindowsRef = React.useRef<Map<string, google.maps.InfoWindow>>(new Map());
-  const entriesRef = React.useRef<Map<string, { marker: any; info: google.maps.InfoWindow }>>(
+  const entriesRef = React.useRef<Map<string, { marker: google.maps.marker.AdvancedMarkerElement; info: google.maps.InfoWindow }>>(
     new Map()
   );
   const hasInitializedBoundsRef = React.useRef<boolean>(false);
@@ -337,7 +337,7 @@ export const RouteMap = React.forwardRef<RouteMapHandle, Props>(function RouteMa
       const entry = entriesRef.current.get(String(stopId));
       if (entry && mapRef.current) {
         activeInfoWindowRef.current?.close();
-        entry.info.open(mapRef.current, entry.marker);
+        entry.info.open({ map: mapRef.current, anchor: entry.marker });
         activeInfoWindowRef.current = entry.info;
       }
     },
@@ -501,7 +501,7 @@ export const RouteMap = React.forwardRef<RouteMapHandle, Props>(function RouteMa
     }
 
     // Clear previous elements
-    markersRef.current.forEach(m => m.setMap(null));
+    markersRef.current.forEach(marker => { marker.map = null; });
     markersRef.current = [];
     polylinesRef.current.forEach(p => p.setMap(null));
     polylinesRef.current = [];
@@ -535,7 +535,7 @@ export const RouteMap = React.forwardRef<RouteMapHandle, Props>(function RouteMa
         }).element,
         title: "Origem"
       });
-      markersRef.current.push(originMarker as any); // cast because of type mismatch
+      markersRef.current.push(originMarker);
       bounds.extend(originPosition);
 
       console.log('✅ [RouteMap] Marcador de origem criado na posição:', originPosition);
@@ -647,12 +647,12 @@ export const RouteMap = React.forwardRef<RouteMapHandle, Props>(function RouteMa
 
       marker.addListener("click", () => {
         activeInfoWindowRef.current?.close();
-        info.open(map, marker as any);
+        info.open({ map, anchor: marker });
         activeInfoWindowRef.current = info;
       });
 
-      entriesRef.current.set(sid, { marker: marker as any, info });
-      markersRef.current.push(marker as any);
+      entriesRef.current.set(sid, { marker, info });
+      markersRef.current.push(marker);
       bounds.extend(stop);
       console.log('📍 [RouteMap] Stop adicionado ao bounds:', {
         address: stop.address?.substring(0, 50),
@@ -868,7 +868,7 @@ export const RouteMap = React.forwardRef<RouteMapHandle, Props>(function RouteMa
             // Adicionar listener de click no marcador
             marker.addListener("click", () => {
                 activeInfoWindowRef.current?.close();
-                infoWindow!.open(map, marker as any);
+                infoWindow!.open({ map, anchor: marker });
                 activeInfoWindowRef.current = infoWindow!;
             });
         } else {

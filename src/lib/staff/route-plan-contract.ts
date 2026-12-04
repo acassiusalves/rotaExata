@@ -3,7 +3,7 @@ import { routeDocumentId,routeRevisionSchema,staffPlannedPlaceSchema,stopAddress
 
 const optionalDate=z.string().datetime({offset:true}).optional();
 const color=z.string().regex(/^#[a-f0-9]{3,8}$/i).optional();
-const pathMetrics=z.object({
+export const staffRouteMetricsSchema=z.object({
   encodedPolyline:z.string().max(120_000),distanceMeters:z.number().min(0).max(10_000_000),duration:z.string().regex(/^\d+(?:\.\d+)?s$/),
 }).strict();
 const planningPatch=z.object({
@@ -20,7 +20,8 @@ const plannedStop=staffPlannedPlaceSchema.partial().extend({
 }).strict();
 const existing=z.object({
   routeId:routeDocumentId,expectedStatus:z.enum(['draft','pending','dispatched','in_progress']).optional(),
-  baseStops:z.array(placeIdentity).max(400),plannedStops:z.array(plannedStop).max(400),metrics:pathMetrics.optional(),
+  manualAddition:z.literal(true).optional(),
+  baseStops:z.array(placeIdentity).max(400),plannedStops:z.array(plannedStop).max(400),metrics:staffRouteMetricsSchema.optional(),
   unassignedStops:z.array(plannedStop).max(400).optional(),
   metadata:planningPatch.optional(),
   addressEdit:z.object({
@@ -32,8 +33,8 @@ const newRoute=z.object({
   routeId:routeDocumentId,
   data:planningPatch.extend({status:z.enum(['draft','dispatched']),name:z.string().trim().min(1).max(150),
     plannedDate:z.string().datetime({offset:true}),origin:staffPlannedPlaceSchema.strict(),
-    encodedPolyline:pathMetrics.shape.encodedPolyline,distanceMeters:pathMetrics.shape.distanceMeters,
-    duration:pathMetrics.shape.duration,routeKey:z.string().regex(/^[A-Z]{1,3}$/).optional(),
+    encodedPolyline:staffRouteMetricsSchema.shape.encodedPolyline,distanceMeters:staffRouteMetricsSchema.shape.distanceMeters,
+    duration:staffRouteMetricsSchema.shape.duration,routeKey:z.string().regex(/^[A-Z]{1,3}$/).optional(),
   }).strict(),
   plannedStops:z.array(plannedStop).min(1).max(400),
 }).strict();
@@ -57,6 +58,12 @@ export const staffPlanBatchSchema=z.object({
   if (batch.existingPlans.some(plan=>plan.metadata?.status==='dispatched' &&
       (!plan.metadata.driverId || !['draft','pending'].includes(plan.expectedStatus ?? '')))) issue('invalid_dispatch_plan');
   if (created.some(route=>route.data.status==='dispatched' && !route.data.driverId)) issue('unassigned_dispatch');
+  if (batch.existingPlans.some(plan=>plan.manualAddition) &&
+      (batch.existingPlans.length!==1 || created.length || batch.transferIntents?.length || batch.poolMove ||
+        batch.unlink || batch.draftDispatch || batch.serviceLink || batch.existingPlans[0].addressEdit ||
+        batch.existingPlans[0].metadata || batch.existingPlans[0].unassignedStops || !batch.existingPlans[0].expectedStatus)) {
+    issue('invalid_manual_addition');
+  }
   if (batch.existingPlans.some(plan=>plan.addressEdit) &&
       (batch.existingPlans.length!==1 || created.length || batch.transferIntents?.length || batch.poolMove ||
         batch.unlink || batch.draftDispatch || batch.serviceLink || batch.existingPlans[0].metadata || batch.existingPlans[0].unassignedStops)) {

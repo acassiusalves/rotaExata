@@ -149,6 +149,8 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
   const [isChangeDriverDialogOpen,setIsChangeDriverDialogOpen]=React.useState(false);
   const refreshFromFirestore=React.useRef(new Set<BoardPart>());
   const firstBoard=React.useRef(initialRoutesBoard);
+  // Session revalidation omits opening capabilities, so keep the negotiated opening order for this mount.
+  const waitForServices=React.useRef(initialRoutesBoard !== undefined || routesBoardRefresh === true).current;
   const initialIndependentRequested=React.useRef(false);
   const openingMeasurement=React.useRef<string>();
   const servicesHeading=React.useRef<HTMLHeadingElement>(null);
@@ -251,7 +253,8 @@ function RoutesBoard({searchQuery}:{searchQuery:string}) {
       result:staffRouteDates<IndependentRoutes>(await requestBoardPart('independent',boardPartUrl(query,'independent'),signal)),
     };
   },[combineRefresh,cancelServices,replaceServices,requestBoardPart,query]);
-  const independentQuery=useStaffQuery(readIndependent,query ? false:10_000,Boolean(serviceQuery.data || serviceQuery.error));
+  const independentQuery=useStaffQuery(readIndependent,query ? false:10_000,
+    !waitForServices || Boolean(serviceQuery.data || serviceQuery.error));
   const independent=independentQuery.data?.query===query ? independentQuery.data.result:undefined;
   const refreshIndependent=independentQuery.refresh;
   const pendingNotifications=React.useMemo(()=>new Set(independent?.pendingNotifications),[independent]);

@@ -103,6 +103,11 @@ import { useToast } from '@/hooks/use-toast';
 import { commitRoutePoolMove } from '@/components/staff/route-pool-move';
 import { useFollowRouteSnapshots } from '@/components/staff/use-follow-route-snapshots';
 import { followRouteKey } from '@/lib/follow-route-snapshot';
+import { storedRouteMetrics } from '@/lib/service-draft-metrics';
+import {
+  draftWithManualAddition, manualAdditionRejected, metricsForManualAddition,
+  verifyManualAdditionDraft, type ManualStopAttempt,
+} from '@/lib/manual-route-stop-plan';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { AutocompleteInput } from '@/components/maps/AutocompleteInput';
@@ -785,6 +790,15 @@ export default function RouteAcompanharPage() {
   const [isAddServiceDialogOpen, setIsAddServiceDialogOpen] = React.useState(false);
   const [selectedRouteForNewService, setSelectedRouteForNewService] = React.useState<'A' | 'B' | 'unassigned'>('unassigned');
   const [manualService, setManualService] = React.useState(createEmptyServiceForm());
+  const savingNewService = React.useRef(false);
+  const manualStopAttempt = React.useRef<ManualStopAttempt>();
+  const manualAdditionMounted = React.useRef(false);
+  React.useEffect(() => {
+    manualAdditionMounted.current = true;
+    return () => { manualAdditionMounted.current = false; };
+  }, []);
+  const manualAdditionScope = JSON.stringify([draftKey, routeId]);
+  const [isSavingNewService, setIsSavingNewService] = React.useState(false);
 
   // State for Stop Info Dialog
   const [isStopInfoDialogOpen, setIsStopInfoDialogOpen] = React.useState(false);
@@ -2241,6 +2255,7 @@ export default function RouteAcompanharPage() {
 
   const handleManualServiceChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { id, value } = e.target;
+    if (value !== manualService[id as keyof typeof manualService]) manualStopAttempt.current = undefined;
     setManualService(prev => ({...prev, [id]: value}));
 
     if (id === 'locationLink') {
@@ -2632,19 +2647,9 @@ export default function RouteAcompanharPage() {
   };
 
   const handleAddService = async () => {
-    console.log('🚀 [handleAddService] INICIANDO adição de serviço');
-    console.log('📋 [handleAddService] Dados do formulário:', JSON.stringify(manualService, null, 2));
-    console.log('🎯 [handleAddService] Rota selecionada:', selectedRouteForNewService);
-    console.log('📊 [handleAddService] routeData:', {
-      isExistingRoute: routeData?.isExistingRoute,
-      currentRouteId: routeData?.currentRouteId,
-      draftRouteId: routeData?.draftRouteId,
-      hasOrigin: !!routeData?.origin,
-    });
-
+    if (savingNewService.current) return;
     const { rua, numero, bairro, cidade, cep } = manualService;
     if (!rua || !bairro || !cidade) {
-      console.warn('⚠️ [handleAddService] Campos obrigatórios faltando:', { rua, bairro, cidade });
       toast({
         variant: 'destructive',
         title: 'Campos Obrigatórios',
@@ -2653,31 +2658,59 @@ export default function RouteAcompanharPage() {
       return;
     }
 
+    const routeKey = selectedRouteForNewService;
+    const targetRoute = routeKey === 'unassigned' ? null : getRoute(routeKey);
+    const firestoreRouteId = targetRoute ? getFirestoreRouteId(routeKey) : null;
+    const attemptKey = JSON.stringify([manualAdditionScope, routeKey, firestoreRouteId, manualService]);
+    const retry = manualStopAttempt.current?.key === attemptKey ? manualStopAttempt.current : undefined;
+    if (!retry) manualStopAttempt.current = undefined;
+    const origin = routeData?.origin;
+    const expectedStatus = targetRoute?.status;
+    const baseStops = retry?.plan.baseStops ?? (targetRoute ? [...targetRoute.stops] : []);
+    const draft = targetRoute ? pendingEdits[routeKey] : null;
+    if (routeKey !== 'unassigned' && (!targetRoute || !origin || (!retry && isClosedPlanningRoute(expectedStatus)))) {
+      toast({ variant: 'destructive', title: 'Rota indisponível',
+        description: 'Selecione uma rota aberta para adicionar a parada.' });
+      return;
+    }
+
+    const currentPage = () => manualAdditionMounted.current && latestManualTarget.current.scope === manualAdditionScope;
     const addressString = numero
       ? `${rua}, ${numero}, ${bairro}, ${cidade}, ${cep}, Brasil`
       : `${rua}, ${bairro}, ${cidade}, ${cep}, Brasil`;
+    savingNewService.current = true;
+    setIsSavingNewService(true);
+    try {
+      let newStop: PlaceValue;
+      if (retry) {
+        newStop = retry.stop;
+      } else {
+        if (firestoreRouteId && ((native && !expectedStatus) || snapshotConflicts.current.has(firestoreRouteId))) {
+          throw new RouteStructureConflictError();
+        }
+        verifyManualAdditionDraft(baseStops, draft);
+        const geocoded = await geocodeAddress(addressString);
+        if (!currentPage()) return;
+        if (!geocoded) {
+          toast({ variant: 'destructive', title: 'Falha na Geocodificação',
+            description: 'Não foi possível encontrar o endereço. Verifique os dados e tente novamente.' });
+          return;
+        }
+        newStop = {
+          ...geocoded,
+          id: `manual-${Date.now()}`,
+          address: geocoded.address,
+          customerName: manualService.customerName,
+          phone: manualService.phone,
+          orderNumber: manualService.orderNumber,
+          timeWindowStart: manualService.timeWindowStart,
+          timeWindowEnd: manualService.timeWindowEnd,
+          complemento: manualService.complemento,
+          notes: manualService.notes,
+        };
+      }
 
-    console.log('📍 [handleAddService] Geocodificando endereço:', addressString);
-    const geocoded = await geocodeAddress(addressString);
-    console.log('📍 [handleAddService] Resultado geocodificação:', geocoded);
-
-    if (geocoded) {
-      const newStop: PlaceValue = {
-        ...geocoded,
-        id: `manual-${Date.now()}`,
-        address: geocoded.address,
-        customerName: manualService.customerName,
-        phone: manualService.phone,
-        orderNumber: manualService.orderNumber,
-        timeWindowStart: manualService.timeWindowStart,
-        timeWindowEnd: manualService.timeWindowEnd,
-        complemento: manualService.complemento,
-        notes: manualService.notes,
-      };
-      console.log('✅ [handleAddService] Novo stop criado:', JSON.stringify(newStop, null, 2));
-
-      // Add to selected route or unassigned
-      if (selectedRouteForNewService === 'unassigned') {
+      if (routeKey === 'unassigned') {
         console.log('📦 [handleAddService] Adicionando aos não alocados');
 
         // Check if stop already exists (idempotency check)
@@ -2720,109 +2753,124 @@ export default function RouteAcompanharPage() {
             description: 'O novo serviço está na lista de não alocados.',
           });
         }
-      } else {
-        // Add to route A or B and recalculate
-        const targetRoute = selectedRouteForNewService === 'A' ? routeA : routeB;
-
-        console.log('🛤️ [handleAddService] Rota alvo:', {
-          routeKey: selectedRouteForNewService,
-          targetRouteExists: !!targetRoute,
-          targetRouteStops: targetRoute?.stops?.length || 0,
-          routeDataExists: !!routeData,
-        });
-
-        if (!targetRoute || !routeData) {
-          console.error('❌ [handleAddService] Rota não encontrada!', { targetRoute: !!targetRoute, routeData: !!routeData });
-          toast({
-            variant: 'destructive',
-            title: 'Erro',
-            description: 'Rota não encontrada.',
+      } else if (targetRoute && origin) {
+        const plannedStops = retry?.plan.plannedStops ?? [...baseStops, newStop];
+        let metrics: RouteMetrics | null = retry?.plan.metrics ?? null;
+        if (!retry) {
+          const routeInfo = await computeRoute(origin, plannedStops).catch(error => {
+            console.error('Erro ao recalcular a rota para adicionar a parada:', error);
+            return null;
           });
+          if (!currentPage()) return;
+          metrics = metricsForManualAddition(expectedStatus, routeInfo);
+        }
+        if (!metrics) {
+          toast({ variant: 'destructive', title: 'Não foi possível recalcular a rota',
+            description: 'A parada permanece no formulário. Tente salvar novamente.' });
           return;
         }
 
-        const newStops = [...targetRoute.stops, newStop];
-        console.log('📝 [handleAddService] Nova lista de stops:', newStops.length, 'paradas');
-
-        // Recalculate route
-        console.log('🔄 [handleAddService] Recalculando rota com', newStops.length, 'paradas');
-        const newRouteInfo = await computeRoute(routeData.origin, newStops);
-        console.log('🔄 [handleAddService] Resultado do computeRoute:', {
-          success: !!newRouteInfo,
-          distance: newRouteInfo?.distanceMeters,
-          duration: newRouteInfo?.duration,
-          hasPolyline: !!newRouteInfo?.encodedPolyline,
-        });
-
-        const firestoreRouteId = getFirestoreRouteId(selectedRouteForNewService);
-        const metrics: RouteMetrics | undefined = newRouteInfo ? {
-          encodedPolyline: newRouteInfo.encodedPolyline,
-          distanceMeters: newRouteInfo.distanceMeters,
-          duration: newRouteInfo.duration,
-        } : undefined;
+        const latest = latestManualTarget.current;
+        const latestRoute = latest.getRoute(routeKey);
+        if (!latestRoute || latest.getFirestoreRouteId(routeKey) !== firestoreRouteId ||
+            (!retry && (latest.origin?.lat !== origin.lat || latest.origin?.lng !== origin.lng ||
+              latestRoute.status !== expectedStatus || livePendingEdits.current[routeKey] !== draft ||
+              (!firestoreRouteId && latestRoute.stops !== targetRoute.stops)))) {
+          throw new RouteStructureConflictError();
+        }
+        const mergePendingAddition = (stops: PlaceValue[]) => {
+          const pending = livePendingEdits.current[routeKey];
+          if (!pending) return;
+          try {
+            const rebased = draftWithManualAddition(baseStops, stops, pending, newStop);
+            if (firestoreRouteId) snapshotConflicts.current.delete(firestoreRouteId);
+            setPendingEdits(previous => previous[routeKey] === pending ? { ...previous, [routeKey]: rebased } : previous);
+          } catch (error) {
+            if (!(error instanceof RouteStructureConflictError)) throw error;
+            if (firestoreRouteId) snapshotConflicts.current.set(firestoreRouteId, { key: routeKey, base: baseStops });
+            toast({ variant: 'destructive', title: 'Edições da rota pendentes',
+              description: 'Confira o rascunho antes de aplicar suas alterações.' });
+          }
+        };
 
         if (firestoreRouteId) {
+          const attempt: ManualStopAttempt = retry ?? {
+            key: attemptKey, stop: newStop,
+            plan: { routeId: firestoreRouteId, expectedStatus, baseStops, plannedStops, metrics, manualAddition: true },
+          };
+          manualStopAttempt.current = attempt;
+          const observedBeforeSave = persistedStopsRef.current[firestoreRouteId];
+          const [result] = await saveExistingRoutePlansAtomically([attempt.plan]);
+          if (manualStopAttempt.current === attempt) manualStopAttempt.current = undefined;
+          const currentTarget = () => currentPage() &&
+            latestManualTarget.current.getFirestoreRouteId(routeKey) === firestoreRouteId
+            ? latestManualTarget.current.getRoute(routeKey) : null;
+          const observed = currentTarget();
+          if (observed) {
+            // A replay or a newer poll can contain more stops or more recent metrics than this plan.
+            const observedAfterSave = persistedStopsRef.current[firestoreRouteId];
+            const currentStops = observedAfterSave ?? observed.stops;
+            if (!retry && observed === latestRoute && observedAfterSave === observedBeforeSave) {
+              applySavedRouteResult(routeKey, result, metrics);
+              mergePendingAddition(result.stops);
+            } else if (hasStopWithSameIdentity(currentStops, newStop)) {
+              mergePendingAddition(currentStops);
+            } else {
+              try {
+                const fresh = await getDoc(editorRoute(firestoreRouteId), true);
+                const advanced = currentTarget();
+                const persisted = persistedStopsRef.current[firestoreRouteId];
+                const data = fresh.data();
+                if (fresh.exists() && advanced === observed && persisted === observedAfterSave && Array.isArray(data.stops)) {
+                  const stops = dedupeStops(data.stops.filter(stop => !stop.unlinkedAt));
+                  applySavedRouteResult(routeKey, { ...result, stops, status: data.status },
+                    storedRouteMetrics(data, observed, stops));
+                  mergePendingAddition(stops);
+                } else if (advanced) {
+                  mergePendingAddition(persisted ?? advanced.stops);
+                }
+              } catch (error) {
+                console.error('Erro ao atualizar a rota após confirmar a nova parada:', error);
+              }
+            }
+          }
           try {
-            const [result] = await saveExistingRoutePlansAtomically([{
-              routeId: firestoreRouteId,
-              baseStops: getPersistedStops(firestoreRouteId, targetRoute.stops),
-              plannedStops: newStops,
-              ...(metrics ? { metrics } : {}),
-            }]);
-            applySavedRouteResult(selectedRouteForNewService, result, metrics);
-            try {
-              await notifySavedRouteChanges(result);
-            } catch (notifyError) {
-              console.error('⚠️ [handleAddService] Erro ao notificar motorista:', notifyError);
-            }
+            await notifySavedRouteChanges(result);
           } catch (error) {
-            if (error instanceof RouteStructureConflictError) {
-              toast({
-                variant: 'destructive',
-                title: 'A rota mudou durante a edição',
-                description: 'Recarregue a rota e repita a adição para preservar as alterações mais recentes.',
-              });
-              return;
-            }
-            console.error('❌ [handleAddService] Erro ao atualizar rota no Firestore:', error);
-            toast({
-              variant: 'destructive',
-              title: 'Erro ao salvar',
-              description: 'O ponto não foi adicionado. Tente novamente.',
-            });
-            return;
+            console.error('Erro ao notificar motorista sobre a nova parada:', error);
           }
         } else {
-          setRoute(selectedRouteForNewService, prev => prev ? {
-            ...prev,
-            ...(newRouteInfo ?? {}),
-            stops: newStops,
-            encodedPolyline: newRouteInfo?.encodedPolyline || '',
-            color: targetRoute.color,
-            visible: targetRoute.visible,
-          } : null);
-          console.log('ℹ️ [handleAddService] Rota ainda não persistida; atualização somente local');
+          setRoute(routeKey, previous => previous ? { ...previous, ...metrics, stops: plannedStops } : null);
+          mergePendingAddition(plannedStops);
         }
 
-        if (!newRouteInfo) console.error('❌ [handleAddService] computeRoute retornou null/undefined');
-
+        if (!currentPage()) return;
         toast({
-          title: 'Serviço Adicionado!',
-          description: `O serviço foi adicionado à ${routeNames[selectedRouteForNewService]}.${firestoreRouteId ? ' O motorista receberá a atualização.' : ''}`,
+          title: firestoreRouteId ? 'Serviço Adicionado!' : 'Ponto pendente no planejamento',
+          description: !metrics.encodedPolyline
+            ? 'A parada foi adicionada ao rascunho. O trajeto está pendente de recálculo.'
+            : firestoreRouteId ? `O serviço foi adicionado à ${routeNames[routeKey]}.`
+            : 'Salve a rota para confirmar a alteração.',
         });
       }
 
       setManualService(createEmptyServiceForm());
       setSelectedRouteForNewService('unassigned');
       setIsAddServiceDialogOpen(false);
-      console.log('✅ [handleAddService] FINALIZADO com sucesso');
-    } else {
-      console.error('❌ [handleAddService] Geocodificação falhou para:', addressString);
-      toast({
-        variant: 'destructive',
-        title: 'Falha na Geocodificação',
-        description: 'Não foi possível encontrar o endereço. Verifique os dados e tente novamente.',
-      });
+    } catch (error) {
+      if (!currentPage()) return;
+      if (manualAdditionRejected(error)) manualStopAttempt.current = undefined;
+      if (error instanceof RouteStructureConflictError) {
+        toast({ variant: 'destructive', title: 'A rota mudou durante a edição',
+          description: error.message + ' Confira o planejamento e tente adicionar a parada novamente.' });
+        return;
+      }
+      console.error('Erro ao adicionar a parada:', error);
+      toast({ variant: 'destructive', title: 'Erro ao salvar',
+        description: 'Não foi possível confirmar a inclusão. Confira a rota e tente novamente.' });
+    } finally {
+      savingNewService.current = false;
+      if (manualAdditionMounted.current) setIsSavingNewService(false);
     }
   };
 
@@ -4032,6 +4080,10 @@ export default function RouteAcompanharPage() {
     if (additionalRoute) return additionalRoute.id;
     return null;
   };
+
+  const manualTarget = { getRoute, getFirestoreRouteId, origin: routeData?.origin, scope: manualAdditionScope };
+  const latestManualTarget = React.useRef(manualTarget);
+  latestManualTarget.current = manualTarget;
 
   const getPersistedUnassignedRouteIds = () => {
     const routeIds = new Set<string>();
@@ -5478,7 +5530,11 @@ export default function RouteAcompanharPage() {
         </div>
       </ResizableDivider>
     </div>
-    <Dialog open={isAddServiceDialogOpen} onOpenChange={setIsAddServiceDialogOpen}>
+    <Dialog open={isAddServiceDialogOpen} onOpenChange={open => {
+      if (savingNewService.current) return;
+      if (!open) manualStopAttempt.current = undefined;
+      setIsAddServiceDialogOpen(open);
+    }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Adicionar Novo Serviço</DialogTitle>
@@ -5486,10 +5542,13 @@ export default function RouteAcompanharPage() {
               Preencha os detalhes do serviço. O endereço será validado.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 py-4 max-h-[70vh] overflow-y-auto pr-6">
+          <fieldset disabled={isSavingNewService} className="grid min-w-0 gap-4 py-4 max-h-[70vh] overflow-y-auto pr-6">
             <div className="space-y-2">
                 <Label htmlFor="route-selection">Adicionar à Rota</Label>
-                <Select value={selectedRouteForNewService} onValueChange={(value: 'A' | 'B' | 'unassigned') => setSelectedRouteForNewService(value)}>
+                <Select value={selectedRouteForNewService} disabled={isSavingNewService} onValueChange={(value: 'A' | 'B' | 'unassigned') => {
+                  if (value !== selectedRouteForNewService) manualStopAttempt.current = undefined;
+                  setSelectedRouteForNewService(value);
+                }}>
                   <SelectTrigger>
                     <SelectValue placeholder="Selecione uma rota..." />
                   </SelectTrigger>
@@ -5553,12 +5612,12 @@ export default function RouteAcompanharPage() {
                 <Label htmlFor="notes">Observações</Label>
                 <Textarea id="notes" value={manualService.notes} onChange={handleManualServiceChange} placeholder="Detalhes sobre a entrega, ponto de referência..." />
             </div>
-          </div>
+          </fieldset>
           <DialogFooter>
             <DialogClose asChild>
-              <Button variant="outline">Cancelar</Button>
+              <Button variant="outline" disabled={isSavingNewService}>Cancelar</Button>
             </DialogClose>
-            <Button onClick={handleAddService}>Salvar Serviço</Button>
+            <Button onClick={handleAddService} disabled={isSavingNewService}>{isSavingNewService ? 'Salvando…' : 'Salvar Serviço'}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
