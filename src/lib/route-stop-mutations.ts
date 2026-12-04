@@ -41,6 +41,7 @@ export type ExistingRoutePlan = {
   expectedStatus?: string;
   baseStops: PlaceValue[];
   plannedStops: PlannedRouteStop[];
+  manualAddition?: true;
   addressEdit?: { stopKey: string; expectedAddress: string; expectedServiceAddress: string | null };
   metrics?: RouteMetrics;
   metadata?: Record<string, unknown>;
@@ -268,14 +269,28 @@ export function createRouteStopMutationGateway(dependencies: RouteStopMutationDe
           throw new RouteStructureConflictError('O status da rota mudou. Recarregue antes de despachar.');
         }
         const latestStops = (data.stops || []) as PlaceValue[];
+        let plannedStops = plan.plannedStops;
+        if (plan.manualAddition) {
+          if (plannedStops.length !== latestStops.length + 1 || plan.baseStops.length !== latestStops.length ||
+              latestStops.some((stop, i) => getStopIdentityKey(stop) !== getStopIdentityKey(plan.baseStops[i]) ||
+                stop.lat !== plan.baseStops[i]?.lat || stop.lng !== plan.baseStops[i]?.lng ||
+                getStopIdentityKey(stop) !== getPlannedStopSourceKey(plannedStops[i]))) {
+            throw new RouteStructureConflictError();
+          }
+          if ((data.status === 'dispatched' || data.status === 'in_progress') && !plan.metrics?.encodedPolyline.trim()) {
+            throw new RouteStructureConflictError('Não foi possível recalcular a rota.');
+          }
+          // This operation only appends a point; the remaining stops belong to the current snapshot.
+          plannedStops = [...latestStops, plannedStops[plannedStops.length - 1]];
+        }
         const rebased = rebasePlannedStops({
           baseStops: plan.baseStops,
-          plannedStops: plan.plannedStops,
+          plannedStops,
           latestStops,
         });
         const baseKeys = new Set(plan.baseStops.map((stop) => getStopIdentityKey(stop) as string));
         const retainedLatestKeys = new Set(
-          plan.plannedStops
+          plannedStops
             .map((stop) => getPlannedStopSourceKey(stop))
             .filter((key): key is string => Boolean(key && baseKeys.has(key))),
         );
