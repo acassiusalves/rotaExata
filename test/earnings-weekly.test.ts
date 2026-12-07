@@ -203,6 +203,17 @@ test('faixas: 7 km, 7,001 km, 15 km, 15,001 km, cidades fixas e cidade fora da t
   assert.deepEqual(stopFee({ city: 'Goiânia', distanceMeters: null }), { cents: null, reason: 'missing_distance' });
 });
 
+test('distância inválida (NaN, infinita, negativa) vira taxa a confirmar; zero é válido; cidade fixa ignora a distância', () => {
+  for (const distanceMeters of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+    assert.deepEqual(stopFee({ city: 'Goiânia', distanceMeters }), { cents: null, reason: 'missing_distance' });
+    assert.deepEqual(stopFee({ city: 'Aparecida de Goiânia', distanceMeters }), { cents: null, reason: 'missing_distance' });
+  }
+  assert.deepEqual(stopFee({ city: 'Goiânia', distanceMeters: 0 }), { cents: 700, reason: 'distance_band' });
+  assert.deepEqual(stopFee({ city: 'Senador Canedo', distanceMeters: Number.NaN }), { cents: 2200, reason: 'fixed_city' });
+  assert.deepEqual(stopFee({ city: 'Abadia de Goiás', distanceMeters: -5 }), { cents: 3000, reason: 'fixed_city' });
+  assert.deepEqual(stopFee({ city: 'Hidrolândia', distanceMeters: Number.NaN }), { cents: null, reason: 'city_not_in_policy' });
+});
+
 const one = (overrides: Partial<WeeklyStopInput>): WeeklyStopInput => ({
   stopKey: 'r1|0', routeId: 'r1', routeCode: 'LNS-1', routeDate: '2026-11-23', sequence: 0, orderNumber: 'P1',
   city: 'Goiânia', neighborhood: null, status: 'completed', failureReason: null, wentToLocation: null,
@@ -239,6 +250,40 @@ test('falha sem informação de ida ao local conta como falha e deixa o extrato 
   assert.equal(statement.totals.failures, 1);
   assert.equal(statement.totals.unknownVisits, 1);
   assert.equal(statement.provisional, true);
+});
+
+test('status desconhecido fica fora da conta, aparece na lista do dia, gera pendência e deixa o extrato provisório', () => {
+  const weird = one({ stopKey: 'r1|1', sequence: 1, orderNumber: 'P2', status: 'weird' as unknown as WeeklyStopInput['status'] });
+  const statement = week([one({}), weird]);
+  const stop = statement.days[0].stops.find(item => item.stopKey === 'r1|1');
+  assert.ok(stop);
+  assert.equal(stop.classification, 'open');
+  assert.equal(stop.payable, false);
+  assert.equal(stop.feeCents, 0);
+  assert.equal(statement.totals.failures, 0);
+  assert.equal(statement.totals.realized, 1);
+  assert.equal(statement.totals.open, 1);
+  assert.equal(statement.totals.feesCents, 700);
+  assert.deepEqual(statement.issues, [{ code: 'unknown_status', stopKey: 'r1|1' }]);
+  assert.equal(statement.provisional, true);
+  assert.equal(statement.days[0].failures, 0);
+  assert.equal(statement.days[0].open, 1);
+  const clean = week([one({})]);
+  assert.deepEqual(clean.issues, []);
+  assert.equal(clean.provisional, false);
+});
+
+test('status desconhecido não disputa o pagamento do pedido com a entrega', () => {
+  const weird = one({ stopKey: 'r0|0', routeId: 'r0', routeDate: '2026-11-23', status: 'weird' as unknown as WeeklyStopInput['status'] });
+  const statement = week([weird, one({ stopKey: 'r1|0', routeDate: '2026-11-24' })]);
+  const delivered = statement.days.find(day => day.date === '2026-11-24')?.stops[0];
+  assert.ok(delivered);
+  assert.equal(delivered.classification, 'delivered');
+  assert.equal(delivered.payable, true);
+  assert.equal(delivered.feeCents, 700);
+  assert.equal(statement.totals.paidElsewhere, 0);
+  assert.equal(statement.totals.feesCents, 700);
+  assert.deepEqual(statement.issues, [{ code: 'unknown_status', stopKey: 'r0|0' }]);
 });
 
 test('pedido entregue duas vezes paga uma vez; pedido pago em semana anterior não paga de novo', () => {
@@ -283,6 +328,32 @@ test('semana inválida, parada fora da semana e parada repetida', () => {
   const statement = week([one({}), one({}), one({ stopKey: 'x|0', routeDate: '2026-11-30' })]);
   assert.deepEqual(statement.issues, [{ code: 'duplicate_stop', stopKey: 'r1|0' }, { code: 'stop_outside_week', stopKey: 'x|0' }]);
   assert.equal(statement.totals.realized, 1);
+});
+
+test('adiantamento inválido (centavos ou data fora da semana) é recusado; primeiro e último dia e zero centavos valem', () => {
+  const advance = (overrides: Partial<WeeklyAdvance>): WeeklyAdvance => ({ id: 'a1', paidOn: '2026-11-25', cents: 1000, note: null, ...overrides });
+  for (const cents of [-1, 10.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => week([], { advances: [advance({ cents })] }), /weekly_invalid_advance/);
+  }
+  for (const paidOn of ['2026-11-22', '2026-11-30', '27/11/2026', '2026-02-31', '']) {
+    assert.throws(() => week([], { advances: [advance({ paidOn })] }), /weekly_invalid_advance/);
+  }
+  assert.throws(() => week([], { advances: [advance({}), advance({ id: 'a2', cents: -5 })] }), /weekly_invalid_advance/);
+  const accepted = week([], { advances: [advance({ id: 'a1', paidOn: '2026-11-23' }), advance({ id: 'a2', paidOn: '2026-11-29', cents: 250 }), advance({ id: 'a3', cents: 0 })] });
+  assert.equal(accepted.totals.advancesCents, 1250);
+  assert.equal(accepted.totals.balanceCents, -1250);
+});
+
+test('extrato devolve cópia dos adiantamentos: mudar a entrada depois não altera o extrato', () => {
+  const input: WeeklyAdvance[] = [{ id: 'a1', paidOn: '2026-11-25', cents: 1000, note: 'vale' }];
+  const statement = week([], { advances: input });
+  assert.deepEqual(statement.advances, input);
+  assert.notEqual(statement.advances, input);
+  assert.notEqual(statement.advances[0], input[0]);
+  input[0].cents = 99999;
+  input.push({ id: 'a2', paidOn: '2026-11-26', cents: 1, note: null });
+  assert.equal(statement.advances.length, 1);
+  assert.equal(statement.advances[0].cents, 1000);
 });
 
 test('datas: segunda da semana, dia da rota em São Paulo e chave de endereço', () => {

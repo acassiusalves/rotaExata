@@ -102,7 +102,7 @@ export type WeeklyTotals = {
   targetMet: boolean;
 };
 
-export type WeeklyIssue = { code: 'stop_outside_week' | 'duplicate_stop'; stopKey: string };
+export type WeeklyIssue = { code: 'stop_outside_week' | 'duplicate_stop' | 'unknown_status'; stopKey: string };
 
 export type WeeklyStatement = {
   policyVersion: number;
@@ -118,6 +118,7 @@ export type WeeklyStatement = {
 
 const WEEKDAYS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'] as const;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const STOP_STATUSES: readonly string[] = ['completed', 'failed', 'open'];
 
 export function foldText(value: string): string {
   return value.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -181,7 +182,7 @@ export function stopFee(
     if ((entry.cities as readonly string[]).includes(city)) return { cents: entry.cents, reason: 'fixed_city' };
   }
   if (!(policy.distanceCities as readonly string[]).includes(city)) return { cents: null, reason: 'city_not_in_policy' };
-  if (stop.distanceMeters == null) return { cents: null, reason: 'missing_distance' };
+  if (stop.distanceMeters == null || !Number.isFinite(stop.distanceMeters) || stop.distanceMeters < 0) return { cents: null, reason: 'missing_distance' };
   for (const band of policy.distanceBands) {
     if (band.maxMeters === null || stop.distanceMeters <= band.maxMeters) return { cents: band.cents, reason: 'distance_band' };
   }
@@ -192,7 +193,7 @@ type Draft = WeeklyStopResult;
 
 function initialClassification(stop: WeeklyStopInput, orderKey: string | null): WeeklyClassification {
   if (stop.notOrder || !orderKey) return 'not_order';
-  if (stop.status === 'open') return 'open';
+  if (stop.status === 'open' || !STOP_STATUSES.includes(stop.status)) return 'open';
   if (stop.cancelled) return 'cancelled';
   if (stop.status === 'completed') return 'delivered';
   if (stop.wentToLocation === true) return foldText(stop.failureReason ?? '') === 'recusou' ? 'visited_refused' : 'visited_absent';
@@ -210,6 +211,12 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
     throw new Error('weekly_invalid_week_start');
   }
   const weekEnd = addDays(input.weekStart, 6);
+  for (const advance of input.advances) {
+    if (!Number.isSafeInteger(advance.cents) || advance.cents < 0
+      || !isRouteDate(advance.paidOn) || advance.paidOn < input.weekStart || advance.paidOn > weekEnd) {
+      throw new Error('weekly_invalid_advance');
+    }
+  }
   const issues: WeeklyIssue[] = [];
   const seen = new Set<string>();
   const accepted: WeeklyStopInput[] = [];
@@ -227,6 +234,7 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
   const drafts: Draft[] = accepted.map(stop => {
     const orderKey = orderKeyOf(stop.orderNumber);
     const classification = initialClassification(stop, orderKey);
+    if (classification === 'open' && !STOP_STATUSES.includes(stop.status)) issues.push({ code: 'unknown_status', stopKey: stop.stopKey });
     return {
       ...stop, orderKey, classification, payable: false, feeCents: 0, feeReason: null, paidElsewhereOn: null,
       unknownVisit: classification === 'failure' && stop.wentToLocation === null,
@@ -309,9 +317,9 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
       realizedBasisPoints: base > 0 ? Math.floor(realized * 10000 / base) : null,
       targetMet,
     },
-    advances: input.advances,
+    advances: input.advances.map(advance => ({ ...advance })),
     paidOrders: [...new Set(drafts.filter(item => item.payable && item.orderKey).map(item => item.orderKey as string))].sort(),
-    provisional: pendingFees > 0 || unknownVisits > 0,
+    provisional: pendingFees > 0 || unknownVisits > 0 || issues.some(issue => issue.code === 'unknown_status'),
     issues,
   };
 }
