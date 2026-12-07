@@ -39,7 +39,7 @@ function StopMarkForm({ stop, driver, send }: { stop: WeeklyStopResult; driver: 
     await send({
       action: 'set_mark', weekStart: driver.statement.weekStart, sourceUid: driver.sourceUid, stopKey: stop.stopKey,
       cancelled: data.get('cancelled') === 'on', notOrder: data.get('notOrder') === 'on',
-      wentToLocation: went === 'sim' ? true : went === 'nao' ? false : null, reason: String(data.get('reason')),
+      wentToLocation: went === 'sim' ? true : went === 'nao' ? false : null, manualFeeCents: mark?.manualFeeCents ?? null, reason: String(data.get('reason')),
     });
   }
   return <details className="mt-1 text-xs">

@@ -1,6 +1,6 @@
 // Contrato compartilhado (tela e servidor) do fechamento semanal.
 import { z } from 'zod';
-import { isRouteDate, mondayOf, type WeeklyStatement } from './weekly.ts';
+import { isRouteDate, MAX_MANUAL_FEE_CENTS, mondayOf, type WeeklyStatement } from './weekly.ts';
 
 export const weekStartSchema = z.string().refine(value => isRouteDate(value) && mondayOf(value) === value, 'weekly_invalid_week_start');
 const routeDate = z.string().refine(isRouteDate);
@@ -15,7 +15,9 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('set_distance'), weekStart: weekStartSchema, addressKey: addressKeyField, distanceMeters: z.number().int().min(0).max(1000000), reason }).strict(),
   z.object({
     action: z.literal('set_mark'), weekStart: weekStartSchema, sourceUid, stopKey,
-    cancelled: z.boolean(), notOrder: z.boolean(), wentToLocation: z.boolean().nullable(), reason,
+    cancelled: z.boolean(), notOrder: z.boolean(), wentToLocation: z.boolean().nullable(),
+    // O comando grava a marcação inteira: a taxa manual (R$ 0,00 a R$ 1.000,00) é nula quando o cliente não a envia.
+    manualFeeCents: z.number().int().min(0).max(MAX_MANUAL_FEE_CENTS).nullable().default(null), reason,
   }).strict(),
   z.object({
     action: z.literal('add_advance'), weekStart: weekStartSchema, sourceUid, paidOn: routeDate,
@@ -28,7 +30,8 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
 export type WeeklyCommand = z.infer<typeof weeklyCommandSchema>;
 
 export type WeeklyMark = {
-  stopKey: string; driverId: string; cancelled: boolean; notOrder: boolean; wentToLocation: boolean | null; reason: string; updatedAt: string;
+  stopKey: string; driverId: string; cancelled: boolean; notOrder: boolean; wentToLocation: boolean | null;
+  manualFeeCents: number | null; reason: string; updatedAt: string;
 };
 export type AddressDistance = {
   addressKey: string; distanceMeters: number | null; status: 'measured' | 'failed' | 'manual';

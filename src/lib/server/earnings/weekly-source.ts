@@ -6,7 +6,7 @@ import type { AddressDistance, WeeklyMark } from '../../earnings/weekly-contract
 export const WEEKLY_ROUTE_STATUSES = ['dispatched', 'in_progress', 'completed', 'completed_auto'] as const;
 
 export type WeeklyRouteDoc = { id: string; data: Record<string, unknown> };
-export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 'distanceMeters' | 'distanceNeedsReview'> & {
+export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 'distanceMeters' | 'distanceNeedsReview' | 'manualFeeCents'> & {
   addressKey: string | null;
   street: string | null;
   number: string | null;
@@ -93,6 +93,7 @@ export function applyWeeklyOverrides(
       wentToLocation: stop.status === 'failed' ? (mark && mark.wentToLocation !== null ? mark.wentToLocation : stop.wentToLocation) : null,
       cancelled: mark?.cancelled ?? false,
       notOrder: mark?.notOrder ?? false,
+      manualFeeCents: mark?.manualFeeCents ?? null,
       distanceMeters: distance?.distanceMeters ?? null,
       distanceNeedsReview: !!distance && (distance.cepDivergent || distance.travelMode === 'DRIVE'),
     };

@@ -214,7 +214,8 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
       if (!source.stops.some(stop => stop.stopKey === command.stopKey)) throw new EarningsError(422, 'earnings_invalid_weekly_request');
       await deps.rpc('rota_earnings_weekly_set_mark', {
         p_driver_id: driverId, p_week_start: command.weekStart, p_stop_key: command.stopKey, p_cancelled: command.cancelled,
-        p_not_order: command.notOrder, p_went_to_location: command.wentToLocation, p_reason: command.reason,
+        p_not_order: command.notOrder, p_went_to_location: command.wentToLocation, p_manual_fee_cents: command.manualFeeCents,
+        p_reason: command.reason,
       });
       break;
     }

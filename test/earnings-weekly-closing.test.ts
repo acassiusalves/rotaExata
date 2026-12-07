@@ -323,3 +323,74 @@ test('endereço que o Maps não encontra é gravado como falha permanente', asyn
   assert.deepEqual(saved.map(call => call.body.p_address_key), ['rua 10|75250000', 'rua t-30|74215060']);
   assert.ok(saved.every(call => call.body.p_status === 'failed' && call.body.p_failure === 'geocode_not_found'));
 });
+
+// ---- Taxa manual por parada ----
+const markCommand = (extra: Record<string, unknown> = {}) => weeklyCommandSchema.parse({
+  action: 'set_mark', weekStart: '2026-11-23', sourceUid: 'uid-rafael', stopKey: 'route-a|id:s2',
+  cancelled: false, notOrder: false, wentToLocation: null, reason: 'Maps nao acha a rua', ...extra,
+});
+
+test('marcação envia a taxa manual à RPC; o contrato aceita comando sem ela (nula) e recusa valor fora de 0 a 100000 ou quebrado', async () => {
+  const calls: Call[] = [];
+  await applyWeeklyCommand(deps(context(), calls), 'gestor', markCommand({ manualFeeCents: 1700 }));
+  const sent = calls.find(call => call.name === 'rota_earnings_weekly_set_mark');
+  assert.deepEqual(sent?.body, {
+    p_driver_id: DRIVER_ID, p_week_start: '2026-11-23', p_stop_key: 'route-a|id:s2', p_cancelled: false, p_not_order: false,
+    p_went_to_location: null, p_manual_fee_cents: 1700, p_reason: 'Maps nao acha a rua',
+  });
+  const cleared: Call[] = [];
+  await applyWeeklyCommand(deps(context(), cleared), 'gestor', markCommand({ manualFeeCents: null }));
+  assert.equal(cleared.find(call => call.name === 'rota_earnings_weekly_set_mark')?.body.p_manual_fee_cents, null);
+
+  const legacy = markCommand();
+  assert.equal(legacy.action === 'set_mark' && legacy.manualFeeCents, null);
+  const old: Call[] = [];
+  await applyWeeklyCommand(deps(context(), old), 'gestor', legacy);
+  const oldBody = old.find(call => call.name === 'rota_earnings_weekly_set_mark')?.body;
+  assert.ok(oldBody && 'p_manual_fee_cents' in oldBody);
+  assert.equal(oldBody.p_manual_fee_cents, null);
+
+  for (const manualFeeCents of [0, 100000]) assert.equal(weeklyCommandSchema.safeParse({ ...markCommand(), manualFeeCents }).success, true, String(manualFeeCents));
+  for (const manualFeeCents of [-1, 100001, 1.5, '17,00']) assert.equal(weeklyCommandSchema.safeParse({ ...markCommand(), manualFeeCents }).success, false, String(manualFeeCents));
+});
+
+const manualRoute = (stop: RawStop) => driverRoute('route-man', 'uid-ana', 'Ana Lima', '2026-11-24', [stop]);
+const manualMark = (stopKey: string, extra: Partial<WeeklyContext['marks'][number]> = {}): WeeklyContext['marks'][number] => ({
+  stopKey, driverId: DRIVER_ANA, cancelled: false, notOrder: false, wentToLocation: null, manualFeeCents: 1700,
+  reason: 'Maps nao acha a rua', updatedAt: '2026-11-28T10:00:00Z', ...extra,
+});
+const goianiaStop: RawStop = { id: 'g1', orderNumber: 'P900', cidade: 'Goiânia', bairro: 'Setor Bueno', rua: 'Rua T-30', cep: '74215-060', deliveryStatus: 'completed' };
+const keylessStop: RawStop = { id: 'g2', orderNumber: 'P901', cidade: 'Goiânia', bairro: 'Setor Bueno', deliveryStatus: 'completed' };
+
+test('taxa manual na marcação paga a parada de Goiânia sem distância medida e tira o extrato de provisório', async () => {
+  const before = await readWeeklyWeek(pairDeps([manualRoute(goianiaStop)], pairContext()), '2026-11-23');
+  assert.equal(pickStop(before, 'uid-ana', 'P900').stop.feeCents, null);
+  assert.equal(pickStop(before, 'uid-ana', 'P900').driver.statement.provisional, true);
+
+  const marks = [manualMark('route-man|id:g1')];
+  const view = await readWeeklyWeek(pairDeps([manualRoute(goianiaStop)], pairContext({ marks })), '2026-11-23');
+  const { driver, stop } = pickStop(view, 'uid-ana', 'P900');
+  assert.equal(stop.feeCents, 1700);
+  assert.equal(stop.feeReason, 'manual');
+  assert.equal(driver.statement.totals.feesCents, 1700);
+  assert.equal(driver.statement.totals.pendingFees, 0);
+  assert.equal(driver.statement.provisional, false);
+  assert.equal(driver.marks[0].manualFeeCents, 1700);
+  assert.equal(view.missingDistances, 1);
+});
+
+test('endereço sem CEP com taxa manual fecha a semana; sem ela o fechamento é recusado como provisório', async () => {
+  const close = weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-ana', expectedRevision: 0, close: true });
+  await assert.rejects(applyWeeklyCommand(pairDeps([manualRoute(keylessStop)], pairContext()), 'admin', close), /earnings_invalid_weekly_provisional/);
+
+  const calls: Call[] = [];
+  const marks = [manualMark('route-man|id:g2')];
+  await applyWeeklyCommand(pairDeps([manualRoute(keylessStop)], pairContext({ marks }), calls), 'admin', close);
+  const saved = calls.find(call => call.name === 'rota_earnings_weekly_save');
+  assert.equal(saved?.body.p_close, true);
+  assert.equal(saved?.body.p_driver_id, DRIVER_ANA);
+  const statement = saved?.body.p_statement as { provisional: boolean; totals: { feesCents: number; pendingFees: number } };
+  assert.equal(statement.provisional, false);
+  assert.equal(statement.totals.feesCents, 1700);
+  assert.equal(statement.totals.pendingFees, 0);
+});
