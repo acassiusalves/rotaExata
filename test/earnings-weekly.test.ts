@@ -367,3 +367,94 @@ test('datas: segunda da semana, dia da rota em São Paulo e chave de endereço',
   assert.equal(addressKey('Rua A', '7482'), null);
   assert.equal(addressKey(null, '74823020'), null);
 });
+
+// ---- Taxa manual por parada ----
+test('taxa manual: Goiânia sem distância e cidade fora da tabela deixam de ficar a confirmar', () => {
+  const goiania = week([one({ distanceMeters: null, manualFeeCents: 1700 })]);
+  const stop = goiania.days[0].stops[0];
+  assert.equal(stop.payable, true);
+  assert.equal(stop.feeCents, 1700);
+  assert.equal(stop.feeReason, 'manual');
+  assert.equal(goiania.provisional, false);
+  assert.equal(goiania.totals.pendingFees, 0);
+  assert.equal(goiania.totals.feesCents, 1700);
+  assert.equal(goiania.days[0].feesCents, 1700);
+  assert.equal(goiania.totals.grossCents, 1700 + 3000 + 3000);
+  const hidro = week([one({ city: 'Hidrolândia', distanceMeters: null, manualFeeCents: 2500 })]);
+  assert.equal(hidro.days[0].stops[0].classification, 'delivered');
+  assert.equal(hidro.days[0].stops[0].feeCents, 2500);
+  assert.equal(hidro.days[0].stops[0].feeReason, 'manual');
+  assert.equal(hidro.provisional, false);
+  assert.equal(hidro.totals.feesCents, 2500);
+  assert.equal(hidro.totals.realized, 1);
+});
+
+test('taxa manual vence a faixa de distância e a cidade de taxa fixa', () => {
+  const banded = week([one({ distanceMeters: 3000, manualFeeCents: 900 })]);
+  assert.equal(banded.days[0].stops[0].feeCents, 900);
+  assert.equal(banded.days[0].stops[0].feeReason, 'manual');
+  const fixed = week([one({ city: 'Trindade', distanceMeters: null, manualFeeCents: 1000 })]);
+  assert.equal(fixed.days[0].stops[0].feeCents, 1000);
+  assert.equal(fixed.days[0].stops[0].feeReason, 'manual');
+  assert.equal(fixed.totals.feesCents, 1000);
+});
+
+test('taxa manual zero vale: a parada continua paga, com taxa 0, e o dia conta para ajuda e bônus', () => {
+  const statement = week([one({ distanceMeters: null, manualFeeCents: 0 })]);
+  const stop = statement.days[0].stops[0];
+  assert.equal(stop.payable, true);
+  assert.equal(stop.feeCents, 0);
+  assert.equal(stop.feeReason, 'manual');
+  assert.equal(statement.provisional, false);
+  assert.equal(statement.totals.pendingFees, 0);
+  assert.equal(statement.totals.feesCents, 0);
+  assert.equal(statement.totals.realized, 1);
+  assert.equal(statement.totals.daysWorked, 1);
+  assert.equal(statement.totals.allowanceCents, 3000);
+  assert.equal(statement.days[0].allowanceCents, 3000);
+  assert.equal(statement.totals.bonusDays, 1);
+  assert.equal(statement.totals.bonusCents, 3000);
+});
+
+test('taxa manual em parada que não é paga não tem efeito algum', () => {
+  const stopsWith = (manualFeeCents: number | undefined) => [
+    one({}),
+    one({ stopKey: 'r1|1', sequence: 1, orderNumber: 'P2', status: 'failed', wentToLocation: false, manualFeeCents }),
+    one({ stopKey: 'r1|2', sequence: 2, orderNumber: 'P3', status: 'failed', wentToLocation: false, cancelled: true, manualFeeCents }),
+    one({ stopKey: 'r1|3', sequence: 3, orderNumber: 'P4', notOrder: true, manualFeeCents }),
+    one({ stopKey: 'r1|4', sequence: 4, orderNumber: 'P5', status: 'open', manualFeeCents }),
+    one({ stopKey: 'r1|5', sequence: 5, orderNumber: 'P6', cancelled: true, manualFeeCents }),
+  ];
+  const statement = week(stopsWith(5000));
+  const without = week(stopsWith(undefined));
+  assert.deepEqual(statement.days[0].stops.map(stop => stop.classification),
+    ['delivered', 'failure', 'cancelled', 'not_order', 'open', 'cancelled']);
+  for (const stop of statement.days[0].stops.filter(item => item.stopKey !== 'r1|0')) {
+    assert.equal(stop.payable, false, stop.stopKey);
+    assert.equal(stop.feeCents, 0, stop.stopKey);
+    assert.equal(stop.feeReason, null, stop.stopKey);
+  }
+  assert.deepEqual(statement.totals, without.totals);
+  assert.equal(statement.provisional, without.provisional);
+  assert.equal(statement.totals.feesCents, 700);
+  assert.equal(statement.totals.realized, 1);
+  assert.equal(statement.totals.failures, 1);
+  assert.equal(statement.totals.pendingFees, 0);
+  // pedido pago em outra parada também ignora a taxa manual
+  const twice = week([one({}), one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24', manualFeeCents: 4000 })]);
+  assert.equal(twice.days[1].stops[0].classification, 'paid_elsewhere');
+  assert.equal(twice.days[1].stops[0].feeCents, 0);
+  assert.equal(twice.totals.feesCents, 700);
+});
+
+test('taxa manual inválida (negativa, quebrada, acima de R$ 1.000,00 ou NaN) é recusada; limites 0 e 100000 valem', () => {
+  for (const manualFeeCents of [-1, 1.5, 100001, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => week([one({ manualFeeCents })]), /weekly_invalid_manual_fee/, String(manualFeeCents));
+  }
+  // vale também em parada que não seria paga e em parada repetida: a entrada inteira é validada de antemão
+  assert.throws(() => week([one({}), one({ stopKey: 'r1|1', status: 'open', manualFeeCents: -1 })]), /weekly_invalid_manual_fee/);
+  assert.throws(() => week([one({ stopKey: 'x|0', routeDate: '2026-11-30', manualFeeCents: 1.5 })]), /weekly_invalid_manual_fee/);
+  assert.equal(week([one({ manualFeeCents: 100000 })]).totals.feesCents, 100000);
+  assert.equal(week([one({ manualFeeCents: null })]).totals.feesCents, 700);
+  assert.equal(week([one({ manualFeeCents: undefined })]).totals.feesCents, 700);
+});

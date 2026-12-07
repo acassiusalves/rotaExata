@@ -39,7 +39,11 @@ export type WeeklyStopInput = {
   notOrder: boolean;
   distanceMeters: number | null;
   distanceNeedsReview: boolean;
+  // Taxa digitada pelo financeiro para a parada (centavos, 0 a MAX_MANUAL_FEE_CENTS); vale só para parada paga.
+  manualFeeCents?: number | null;
 };
+
+export const MAX_MANUAL_FEE_CENTS = 100000;
 
 export type WeeklyAdvance = { id: string; paidOn: string; cents: number; note: string | null };
 
@@ -54,7 +58,7 @@ export type WeeklyClassification =
   | 'delivered' | 'visited_absent' | 'visited_refused' | 'failure'
   | 'paid_elsewhere' | 'open' | 'cancelled' | 'not_order';
 
-export type WeeklyFeeReason = 'fixed_city' | 'distance_band' | 'missing_distance' | 'city_not_in_policy';
+export type WeeklyFeeReason = 'fixed_city' | 'distance_band' | 'missing_distance' | 'city_not_in_policy' | 'manual';
 
 export type WeeklyStopResult = WeeklyStopInput & {
   orderKey: string | null;
@@ -217,6 +221,12 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
       throw new Error('weekly_invalid_advance');
     }
   }
+  for (const stop of input.stops) {
+    const manual = stop.manualFeeCents;
+    if (manual != null && (!Number.isSafeInteger(manual) || manual < 0 || manual > MAX_MANUAL_FEE_CENTS)) {
+      throw new Error('weekly_invalid_manual_fee');
+    }
+  }
   const issues: WeeklyIssue[] = [];
   const seen = new Set<string>();
   const accepted: WeeklyStopInput[] = [];
@@ -263,7 +273,7 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
 
   for (const draft of drafts) {
     if (!draft.payable) continue;
-    const fee = stopFee(draft, policy);
+    const fee = draft.manualFeeCents != null ? { cents: draft.manualFeeCents, reason: 'manual' as const } : stopFee(draft, policy);
     draft.feeCents = fee.cents;
     draft.feeReason = fee.reason;
   }
