@@ -22,6 +22,15 @@ function text(value: unknown, max = 300): string | null {
   return typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null;
 }
 
+// Mesma precedência de stopAddressFields (src/lib/stop-address.ts): o campo do endereço exibido, quando
+// gravado (mesmo vazio), vence; senão o primeiro alias preenchido. Cidade vazia deixa a taxa a confirmar.
+function shownCity(stop: Record<string, unknown>): string | null {
+  return stop.addressCity != null ? text(stop.addressCity, 120) : text(stop.cidade, 120) ?? text(stop.city, 120);
+}
+function shownState(stop: Record<string, unknown>): string | null {
+  return stop.addressState != null ? text(stop.addressState, 30) : text(stop.uf, 30) ?? text(stop.state, 30);
+}
+
 export function routeDayOf(plannedDate: unknown): string | null {
   if (typeof plannedDate === 'string' && isRouteDate(plannedDate)) return plannedDate;
   const iso = timestampIso(plannedDate);
@@ -53,16 +62,16 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
         routeDate,
         sequence: index,
         orderNumber: text(stop.orderNumber, 60),
-        city: text(stop.cidade, 120) ?? text(stop.city, 120),
+        city: shownCity(stop),
         neighborhood: text(stop.bairro, 120) ?? text(stop.neighborhood, 120),
         status: delivery,
         failureReason: delivery === 'failed' ? text(stop.failureReason, 60) : null,
         wentToLocation: delivery === 'failed' && typeof stop.wentToLocation === 'boolean' ? stop.wentToLocation : null,
         addressKey: addressKey(street, cep),
         street,
-        number: text(stop.numero, 30),
+        number: text(stop.numero, 30) ?? text(stop.number, 30),
         cep,
-        state: text(stop.uf, 30) ?? text(stop.state, 30),
+        state: shownState(stop),
       });
     });
     drivers.set(driverUid, driver);

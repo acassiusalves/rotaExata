@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { weeklyCommandSchema, type WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, readDriverWeekly, readWeeklyWeek, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
@@ -56,6 +57,29 @@ test('fonte: dia da rota em São Paulo, só rotas em operação da semana, sem p
   assert.equal(driver.stops[1].addressKey, 'rua go-2|74663520');
   assert.equal(driver.stops[2].wentToLocation, true);
   assert.equal(driver.stops[3].orderNumber, null);
+});
+
+test('cidade e UF seguem stopAddressFields: addressCity/addressState antes de cidade/uf e city/state', () => {
+  // Parada editada pelo painel: addressCity guarda a cidade do endereço exibido; cidade e city podem
+  // trazer outro município (src/lib/stop-address.ts:10 e src/lib/geocoded-municipality.ts:40-42 no origin/main).
+  const edited: WeeklyRouteDoc = { id: 'route-edited', data: {
+    status: 'completed', driverId: 'uid-lucas', code: 'LNS-0500-A', plannedDate: '2026-11-24', driverInfo: { name: 'Lucas Ferreira' },
+    stops: [
+      { id: 'e1', orderNumber: 'P7001', addressCity: 'Trindade', addressState: 'GO', cidade: 'Goiânia', city: 'Goiânia', uf: 'SP',
+        rua: 'Rua 1', numero: '10', cep: '75380-000', deliveryStatus: 'completed' },
+      { id: 'e2', orderNumber: 'P7002', cidade: '', city: 'Abadia de Goiás', state: 'GO', rua: 'Rua 2', number: '20', cep: '75345-000', deliveryStatus: 'completed' },
+      { id: 'e3', orderNumber: 'P7003', addressCity: '', cidade: 'Goianira', city: 'Goianira', rua: 'Rua 3', cep: '75370-000', deliveryStatus: 'completed' },
+    ],
+  } };
+  const [driver] = weeklySourceFromRoutes([edited], '2026-11-23');
+  assert.deepEqual(driver.stops.map(stop => stop.city), ['Trindade', 'Abadia de Goiás', null]);
+  assert.deepEqual(driver.stops.map(stop => stop.state), ['GO', 'GO', null]);
+  assert.deepEqual(driver.stops.map(stop => stop.number), ['10', '20', null]);
+  const statement = computeWeeklyStatement({ weekStart: '2026-11-23', stops: applyWeeklyOverrides(driver.stops, [], []), advances: [], paidBefore: [] });
+  assert.deepEqual(statement.days[0].stops.map(stop => [stop.orderNumber, stop.feeCents, stop.feeReason]), [
+    ['P7001', 2200, 'fixed_city'], ['P7002', 3000, 'fixed_city'], ['P7003', null, 'city_not_in_policy'],
+  ]);
+  assert.equal(statement.provisional, true);
 });
 
 test('marcações e distâncias sobrepõem a fonte', () => {
