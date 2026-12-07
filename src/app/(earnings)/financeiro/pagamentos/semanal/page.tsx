@@ -11,6 +11,8 @@ import { addDays, mondayOf, type WeeklyStopResult } from '@/lib/earnings/weekly'
 import type { WeeklyCommand, WeeklyDriverView, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
 
 const endpoint = '/api/financeiro/fechamento-semanal';
+// Devolve true quando o servidor aceitou o comando (a tela já recebeu a semana nova) e false quando deu erro.
+type Send = (command: WeeklyCommand) => Promise<boolean>;
 const weeklyMessages: Record<string, string> = {
   earnings_weekly_paused: 'O fechamento semanal está desligado para esta operação.',
   earnings_weekly_closed_conflict: 'Esta semana já foi fechada. Reabra antes de alterar.',
@@ -28,7 +30,7 @@ function today() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
 
-function StopMarkForm({ stop, driver, send }: { stop: WeeklyStopResult; driver: WeeklyDriverView; send: (command: WeeklyCommand) => Promise<void> }) {
+function StopMarkForm({ stop, driver, send }: { stop: WeeklyStopResult; driver: WeeklyDriverView; send: Send }) {
   const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -55,8 +57,10 @@ function StopMarkForm({ stop, driver, send }: { stop: WeeklyStopResult; driver: 
   </details>;
 }
 
-function AdvancesPanel({ driver, send, frozen }: { driver: WeeklyDriverView; send: (command: WeeklyCommand) => Promise<void>; frozen: boolean }) {
+function AdvancesPanel({ driver, send, frozen, busy }: { driver: WeeklyDriverView; send: Send; frozen: boolean; busy: boolean }) {
   const [problem, setProblem] = useState('');
+  // Um id por formulário, renovado só depois de um lançamento aceito: reenviar após falha de rede é idempotente no servidor.
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   async function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -64,9 +68,10 @@ function AdvancesPanel({ driver, send, frozen }: { driver: WeeklyDriverView; sen
     const cents = parseBrlInput(String(data.get('value')));
     if (!cents) { setProblem('Informe o valor no formato 150,00.'); return; }
     setProblem('');
-    await send({ action: 'add_advance', weekStart: driver.statement.weekStart, sourceUid: driver.sourceUid,
-      paidOn: String(data.get('paidOn')), cents, note: String(data.get('note') ?? '').trim() || null, requestId: crypto.randomUUID() });
-    form.reset();
+    if (busy) return;
+    const accepted = await send({ action: 'add_advance', weekStart: driver.statement.weekStart, sourceUid: driver.sourceUid,
+      paidOn: String(data.get('paidOn')), cents, note: String(data.get('note') ?? '').trim() || null, requestId });
+    if (accepted) { form.reset(); setRequestId(crypto.randomUUID()); }
   }
   return <section aria-labelledby="weekly-advances" className="space-y-2 rounded-xl border bg-card p-4 text-sm">
     <h2 id="weekly-advances" className="font-semibold">Adiantamentos da semana</h2>
@@ -79,16 +84,16 @@ function AdvancesPanel({ driver, send, frozen }: { driver: WeeklyDriverView; sen
     </li>)}</ul>
     {!frozen && <form onSubmit={add} className="flex flex-wrap items-end gap-2">
       <div className="space-y-1"><Label htmlFor="advance-date">Data</Label>
-        <Input id="advance-date" name="paidOn" type="date" required min={driver.statement.weekStart} max={driver.statement.weekEnd} defaultValue={driver.statement.weekStart} /></div>
-      <div className="space-y-1"><Label htmlFor="advance-value">Valor (R$)</Label><Input id="advance-value" name="value" inputMode="decimal" required placeholder="150,00" /></div>
-      <div className="space-y-1"><Label htmlFor="advance-note">Observação</Label><Input id="advance-note" name="note" maxLength={300} /></div>
-      <Button size="sm" type="submit">Lançar adiantamento</Button>
+        <Input id="advance-date" name="paidOn" type="date" required min={driver.statement.weekStart} max={driver.statement.weekEnd} defaultValue={driver.statement.weekStart} disabled={busy} /></div>
+      <div className="space-y-1"><Label htmlFor="advance-value">Valor (R$)</Label><Input id="advance-value" name="value" inputMode="decimal" required placeholder="150,00" disabled={busy} /></div>
+      <div className="space-y-1"><Label htmlFor="advance-note">Observação</Label><Input id="advance-note" name="note" maxLength={300} disabled={busy} /></div>
+      <Button size="sm" type="submit" disabled={busy}>Lançar adiantamento</Button>
     </form>}
     {problem && <p role="alert" className="text-destructive">{problem}</p>}
   </section>;
 }
 
-function AddressesPanel({ driver, send, frozen }: { driver: WeeklyDriverView; send: (command: WeeklyCommand) => Promise<void>; frozen: boolean }) {
+function AddressesPanel({ driver, send, frozen }: { driver: WeeklyDriverView; send: Send; frozen: boolean }) {
   const pending = driver.addresses.filter(row => row.status === 'missing' || row.status === 'failed' || row.cepDivergent || row.travelMode === 'DRIVE');
   if (!pending.length || frozen) return null;
   return <section aria-labelledby="weekly-addresses" className="space-y-2 rounded-xl border bg-card p-4 text-sm">
@@ -133,10 +138,10 @@ export default function WeeklyClosingPage() {
     return () => controller.abort();
   }, [load]);
 
-  const send = useCallback(async (command: WeeklyCommand) => {
+  const send = useCallback<Send>(async command => {
     setBusy(true); setError('');
-    try { setView(await request<WeeklyWeekView>(endpoint, { method: 'POST', body: JSON.stringify(command) })); }
-    catch (reason) { setError(message(reason)); }
+    try { setView(await request<WeeklyWeekView>(endpoint, { method: 'POST', body: JSON.stringify(command) })); return true; }
+    catch (reason) { setError(message(reason)); return false; }
     finally { setBusy(false); }
   }, [request]);
 
@@ -177,7 +182,7 @@ export default function WeeklyClosingPage() {
           stopActions={driver.frozen || !driver.driverId ? undefined : stop => <StopMarkForm stop={stop} driver={driver} send={send} />}
           footer={<>
             <AddressesPanel driver={driver} send={send} frozen={driver.frozen} />
-            {driver.driverId && <AdvancesPanel driver={driver} send={send} frozen={driver.frozen} />}
+            {driver.driverId && <AdvancesPanel key={driver.sourceUid + '|' + driver.statement.weekStart} driver={driver} send={send} frozen={driver.frozen} busy={busy} />}
           </>} />
       </>}
     </>}
