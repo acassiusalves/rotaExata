@@ -283,3 +283,43 @@ test('entregador que não perdeu nenhum pedido mantém o cálculo de antes; salv
   assert.deepEqual(statementOf(DRIVER_BRUNO).paidOrders, ['P100']);
   assert.equal(statementOf(DRIVER_BRUNO).totals.feesCents, 2200);
 });
+
+// ---- Erro temporário do Maps não vira falha permanente ----
+const savedDistances = (calls: Call[]) => calls.filter(call => call.name === 'rota_earnings_weekly_save_distance');
+const measureCommand = () => weeklyCommandSchema.parse({ action: 'measure_distances', weekStart: '2026-11-23' });
+const measuredOk = { status: 'measured', distanceMeters: 2800, travelMode: 'TWO_WHEELER', geocodedCep: '74215060', cepDivergent: false, failure: null } as const;
+const mapsDown = { status: 'failed', distanceMeters: null, travelMode: 'TWO_WHEELER', geocodedCep: null, cepDivergent: false, failure: 'maps_unavailable' } as const;
+const notFound = { status: 'failed', distanceMeters: null, travelMode: 'TWO_WHEELER', geocodedCep: null, cepDivergent: false, failure: 'geocode_not_found' } as const;
+
+test('medir com o Maps fora do ar no primeiro endereço não grava nada e avisa que a medição está pausada', async () => {
+  const calls: Call[] = [];
+  let attempts = 0;
+  const down = { ...deps(context(), calls), measure: async () => { attempts++; return mapsDown; } };
+  await assert.rejects(applyWeeklyCommand(down, 'gestor', measureCommand()), (error: unknown) =>
+    (error as { code?: string; status?: number }).code === 'earnings_weekly_maps_paused' && (error as { status?: number }).status === 503);
+  assert.equal(savedDistances(calls).length, 0);
+  assert.equal(attempts, 1);
+});
+
+test('medir com o Maps caindo no meio grava os já medidos, para o laço e devolve a semana com o resto pendente', async () => {
+  const calls: Call[] = [];
+  let attempts = 0;
+  const flaky = { ...deps(context(), calls), measure: async () => (++attempts === 1 ? measuredOk : mapsDown) };
+  const view = await applyWeeklyCommand(flaky, 'gestor', measureCommand());
+  const saved = savedDistances(calls);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].body.p_address_key, 'rua 10|75250000');
+  assert.equal(saved[0].body.p_status, 'measured');
+  assert.equal(attempts, 2);
+  assert.equal(view.weekStart, '2026-11-23');
+  assert.equal(calls.at(-1)?.name, 'rota_earnings_weekly_context');
+});
+
+test('endereço que o Maps não encontra é gravado como falha permanente', async () => {
+  const calls: Call[] = [];
+  const unknown = { ...deps(context(), calls), measure: async () => notFound };
+  await applyWeeklyCommand(unknown, 'gestor', measureCommand());
+  const saved = savedDistances(calls);
+  assert.deepEqual(saved.map(call => call.body.p_address_key), ['rua 10|75250000', 'rua t-30|74215060']);
+  assert.ok(saved.every(call => call.body.p_status === 'failed' && call.body.p_failure === 'geocode_not_found'));
+});

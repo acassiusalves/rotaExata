@@ -181,16 +181,22 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
           pending.set(row.addressKey, { ...row, stop });
         }
       }
+      let saved = 0;
+      let mapsDown = false;
       for (const row of [...pending.values()].slice(0, command.limit)) {
         const measured = await deps.measure({
           street: row.street, number: row.stop.number, neighborhood: row.stop.neighborhood, city: row.city, state: row.stop.state, cep: row.cep,
         });
+        // Erro do Maps (chave, cota, rede) não diz nada sobre o endereço: não grava e para; o botão "Medir" continua valendo.
+        if (measured.failure === 'maps_unavailable') { mapsDown = true; break; }
         await deps.rpc('rota_earnings_weekly_save_distance', {
           p_address_key: row.addressKey, p_street: row.street, p_cep: row.cep.replace(/\D/g, ''), p_city: row.city,
           p_distance_meters: measured.distanceMeters, p_travel_mode: measured.travelMode, p_geocoded_cep: measured.geocodedCep,
           p_cep_divergent: measured.cepDivergent, p_status: measured.status, p_failure: measured.failure, p_reason: null,
         });
+        saved++;
       }
+      if (mapsDown && saved === 0) throw new EarningsError(503, 'earnings_weekly_maps_paused');
       break;
     }
     case 'set_distance': {

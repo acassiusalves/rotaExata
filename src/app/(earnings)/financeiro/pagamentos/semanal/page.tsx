@@ -18,7 +18,7 @@ const weeklyMessages: Record<string, string> = {
   earnings_weekly_route_overlap_conflict: 'Há lançamentos por rota nesta semana. Resolva em Pagamentos antes de fechar.',
   earnings_invalid_weekly_provisional: 'A semana ainda tem taxas a confirmar ou falhas sem confirmação de ida ao local.',
   earnings_weekly_driver_unmapped_conflict: 'Este entregador ainda não tem conta vinculada no financeiro.',
-  earnings_weekly_maps_paused: 'A chave do Google Maps do servidor não está configurada.',
+  earnings_weekly_maps_paused: 'O Google Maps não respondeu (chave não configurada, sem permissão ou limite de uso). Nada foi gravado; tente medir de novo em alguns minutos.',
 };
 function message(error: unknown) {
   const code = (error as { code?: string } | null)?.code;

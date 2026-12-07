@@ -7,13 +7,13 @@ const address: DistanceAddress = {
 };
 
 type Call = { url: string; init?: RequestInit };
-function fakeFetch(responses: { ok?: boolean; body: unknown }[]) {
+function fakeFetch(responses: { ok?: boolean; status?: number; body: unknown }[]) {
   const calls: Call[] = [];
   const impl = async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     const next = responses.shift();
     if (!next) throw new Error('unexpected fetch ' + url);
-    return new Response(JSON.stringify(next.body), { status: next.ok === false ? 400 : 200 });
+    return new Response(JSON.stringify(next.body), { status: next.status ?? (next.ok === false ? 400 : 200) });
   };
   return { impl, calls };
 }
@@ -58,4 +58,65 @@ test('endereço não encontrado e falha de rede viram falha', async () => {
   assert.equal((await measureAddressDistance(address, 'k', notFound.impl)).failure, 'geocode_not_found');
   const broken = async () => { throw new Error('offline'); };
   assert.equal((await measureAddressDistance(address, 'k', broken)).failure, 'maps_unavailable');
+});
+
+test('Geocoding recusado ou sem cota é indisponibilidade do Maps, não endereço inexistente', async () => {
+  const denied = fakeFetch([{ body: { status: 'REQUEST_DENIED', error_message: 'API key invalid', results: [] } }]);
+  assert.equal((await measureAddressDistance(address, 'k', denied.impl)).failure, 'maps_unavailable');
+  assert.equal(denied.calls.length, 1);
+  const quota = fakeFetch([{ body: { status: 'OVER_QUERY_LIMIT', results: [] } }]);
+  assert.equal((await measureAddressDistance(address, 'k', quota.impl)).failure, 'maps_unavailable');
+  for (const status of ['OVER_DAILY_LIMIT', 'UNKNOWN_ERROR']) {
+    const other = fakeFetch([{ body: { status, results: [] } }]);
+    assert.equal((await measureAddressDistance(address, 'k', other.impl)).failure, 'maps_unavailable', status);
+  }
+  const http = fakeFetch([{ status: 500, body: {} }]);
+  assert.equal((await measureAddressDistance(address, 'k', http.impl)).failure, 'maps_unavailable');
+});
+
+test('Geocoding sem resultado continua falha permanente do endereço', async () => {
+  for (const status of ['ZERO_RESULTS', 'INVALID_REQUEST']) {
+    const fake = fakeFetch([{ body: { status, results: [] } }]);
+    const result = await measureAddressDistance(address, 'k', fake.impl);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.failure, 'geocode_not_found', status);
+    assert.equal(fake.calls.length, 1);
+  }
+});
+
+test('Routes 401, 403, 429 e 5xx são indisponibilidade imediata, sem tentar o carro', async () => {
+  for (const status of [401, 403, 429, 500, 503]) {
+    const fake = fakeFetch([geocodeOk('74823-120'), { status, body: { error: { status: 'DENIED' } } }]);
+    const result = await measureAddressDistance(address, 'k', fake.impl);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.failure, 'maps_unavailable', String(status));
+    assert.equal(fake.calls.length, 2, 'só geocode e moto, status ' + status);
+  }
+});
+
+test('Routes 403 no carro, depois de a moto dar 400, também é indisponibilidade', async () => {
+  const fake = fakeFetch([geocodeOk('74823-120'), { status: 400, body: {} }, { status: 403, body: {} }]);
+  assert.equal((await measureAddressDistance(address, 'k', fake.impl)).failure, 'maps_unavailable');
+  assert.equal(fake.calls.length, 3);
+});
+
+test('sem rota é falha permanente: 200 vazio nos dois modos ou 400 no carro', async () => {
+  const empty = fakeFetch([geocodeOk('74823-120'), { body: {} }, { body: { routes: [] } }]);
+  const none = await measureAddressDistance(address, 'k', empty.impl);
+  assert.equal(none.failure, 'route_not_found');
+  assert.equal(none.geocodedCep, '74823120');
+  assert.equal(empty.calls.length, 3);
+  const refused = fakeFetch([geocodeOk('74823-120'), { status: 400, body: {} }, { status: 400, body: {} }]);
+  assert.equal((await measureAddressDistance(address, 'k', refused.impl)).failure, 'route_not_found');
+  const fallback = fakeFetch([geocodeOk('74823-120'), { body: {} }, { body: { routes: [{ distanceMeters: 8100 }] } }]);
+  const drive = await measureAddressDistance(address, 'k', fallback.impl);
+  assert.equal(drive.travelMode, 'DRIVE');
+  assert.equal(drive.distanceMeters, 8100);
+});
+
+test('Routes 400 por chave inválida é indisponibilidade, não "sem rota"', async () => {
+  const body = { error: { code: 400, status: 'INVALID_ARGUMENT', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }] } };
+  const fake = fakeFetch([geocodeOk('74823-120'), { status: 400, body }]);
+  assert.equal((await measureAddressDistance(address, 'k', fake.impl)).failure, 'maps_unavailable');
+  assert.equal(fake.calls.length, 2);
 });

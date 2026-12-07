@@ -44,20 +44,32 @@ export function shortestRouteMeters(body: unknown): number | null {
   return meters.length ? Math.min(...meters) : null;
 }
 
+// Erro de configuração, cota ou rede do Maps: temporário, não diz nada sobre o endereço e nunca deve virar falha gravada.
+class MapsUnavailable extends Error {}
+
 async function geocode(address: DistanceAddress, apiKey: string, fetchImpl: FetchLike) {
   const url = GEOCODE_URL + '?' + new URLSearchParams({ address: formatDestination(address), region: 'br', language: 'pt-BR', key: apiKey });
   const response = await fetchImpl(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
-  if (!response.ok) return null;
+  if (!response.ok) throw new MapsUnavailable();
   const body = await response.json() as {
     status?: string;
     results?: { geometry?: { location?: { lat?: number; lng?: number } }; address_components?: { long_name?: string; types?: string[] }[] }[];
   };
-  const first = body.status === 'OK' ? body.results?.[0] : undefined;
+  // Só estes dois dizem que o endereço não existe; REQUEST_DENIED, OVER_QUERY_LIMIT, UNKNOWN_ERROR etc. são do Maps.
+  if (body.status === 'ZERO_RESULTS' || body.status === 'INVALID_REQUEST') return null;
+  if (body.status !== 'OK') throw new MapsUnavailable();
+  const first = body.results?.[0];
   const lat = first?.geometry?.location?.lat;
   const lng = first?.geometry?.location?.lng;
   if (typeof lat !== 'number' || typeof lng !== 'number') return null;
   const postal = first?.address_components?.find(part => part.types?.includes('postal_code'))?.long_name;
   return { lat, lng, cep: cepDigits(postal) };
+}
+
+async function keyRejected(response: Response): Promise<boolean> {
+  const body = await response.json().catch(() => null) as { error?: { details?: { reason?: unknown }[] } } | null;
+  const details = body?.error?.details;
+  return Array.isArray(details) && details.some(detail => detail?.reason === 'API_KEY_INVALID');
 }
 
 async function routeMeters(destination: { lat: number; lng: number }, travelMode: 'TWO_WHEELER' | 'DRIVE', apiKey: string, fetchImpl: FetchLike) {
@@ -75,7 +87,12 @@ async function routeMeters(destination: { lat: number; lng: number }, travelMode
     cache: 'no-store',
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) return null;
+  if (!response.ok) {
+    // 400 = o modo não serve para este destino (moto cai para carro; no carro é "sem rota"), exceto chave inválida.
+    // 401, 403, 429, 5xx e qualquer outro: chave, cota ou serviço, e nenhuma tentativa seguinte adianta.
+    if (response.status === 400 && !(await keyRejected(response))) return null;
+    throw new MapsUnavailable();
+  }
   return shortestRouteMeters(await response.json());
 }
 
