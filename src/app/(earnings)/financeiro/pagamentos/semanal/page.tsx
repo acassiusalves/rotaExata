@@ -6,9 +6,10 @@ import { Label } from '@/components/ui/label';
 import { earningsMessage, useEarnings } from '@/components/earnings/earnings-shell';
 import { WeeklyStatementView, weeklyDayLabel } from '@/components/earnings/weekly-statement-view';
 import { displayCents } from '@/lib/driver-statement';
-import { parseBrlInput } from '@/lib/earnings/currency-input';
-import { addDays, mondayOf, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { defaultBrlInput, parseBrlInput } from '@/lib/earnings/currency-input';
+import { addDays, MAX_MANUAL_FEE_CENTS, mondayOf, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import type { WeeklyCommand, WeeklyDriverView, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
+import { parseReaisToCents } from '@/lib/earnings/weekly-money';
 
 const endpoint = '/api/financeiro/fechamento-semanal';
 // Devolve true quando o servidor aceitou o comando (a tela já recebeu a semana nova) e false quando deu erro.
@@ -30,17 +31,29 @@ function today() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
 
-function StopMarkForm({ stop, driver, send }: { stop: WeeklyStopResult; driver: WeeklyDriverView; send: Send }) {
+// A RPC grava a marcação inteira da parada: todo envio parte dos valores atuais da marcação e troca só o que mudou.
+type MarkCommand = Extract<WeeklyCommand, { action: 'set_mark' }>;
+function markCommand(driver: WeeklyDriverView, stop: WeeklyStopResult, change: Partial<MarkCommand> & { reason: string }): MarkCommand {
+  const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
+  return {
+    action: 'set_mark', weekStart: driver.statement.weekStart, sourceUid: driver.sourceUid, stopKey: stop.stopKey,
+    cancelled: mark?.cancelled ?? false, notOrder: mark?.notOrder ?? false, wentToLocation: mark?.wentToLocation ?? null,
+    manualFeeCents: mark?.manualFeeCents ?? null, ...change,
+  };
+}
+
+function StopMarkForm({ stop, driver, send, busy }: { stop: WeeklyStopResult; driver: WeeklyDriverView; send: Send; busy: boolean }) {
   const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const data = new FormData(event.currentTarget);
     const went = String(data.get('went'));
-    await send({
-      action: 'set_mark', weekStart: driver.statement.weekStart, sourceUid: driver.sourceUid, stopKey: stop.stopKey,
+    await send(markCommand(driver, stop, {
       cancelled: data.get('cancelled') === 'on', notOrder: data.get('notOrder') === 'on',
-      wentToLocation: went === 'sim' ? true : went === 'nao' ? false : null, manualFeeCents: mark?.manualFeeCents ?? null, reason: String(data.get('reason')),
-    });
+      ...(stop.status === 'failed' ? { wentToLocation: went === 'sim' ? true : went === 'nao' ? false : null } : {}),
+      reason: String(data.get('reason')),
+    }));
   }
   return <details className="mt-1 text-xs">
     <summary className="cursor-pointer text-muted-foreground underline">Ajustar parada{mark ? ' (ajustada)' : ''}</summary>
@@ -52,7 +65,45 @@ function StopMarkForm({ stop, driver, send }: { stop: WeeklyStopResult; driver: 
           <option value="fonte">Como registrado na rota</option><option value="sim">Sim</option><option value="nao">Não</option>
         </select></label>}
       <Input name="reason" required maxLength={600} placeholder="Motivo do ajuste" defaultValue={mark?.reason ?? ''} />
-      <Button size="sm" type="submit">Salvar ajuste</Button>
+      <Button size="sm" type="submit" disabled={busy}>Salvar ajuste</Button>
+    </form>
+  </details>;
+}
+
+const manualFeeReasons: readonly string[] = ['missing_distance', 'city_not_in_policy', 'manual'];
+
+// Taxa digitada pelo financeiro para a parada paga cuja taxa não sai da tabela (ou que já tem taxa manual).
+function ManualFeeForm({ stop, driver, send, busy }: { stop: WeeklyStopResult; driver: WeeklyDriverView; send: Send; busy: boolean }) {
+  const [problem, setProblem] = useState('');
+  const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
+  const current = mark?.manualFeeCents ?? null;
+  if (!stop.payable || !stop.feeReason || !manualFeeReasons.includes(stop.feeReason)) return null;
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const cents = parseReaisToCents(String(data.get('fee')));
+    const reason = String(data.get('reason') ?? '').trim();
+    if (cents === null || cents > MAX_MANUAL_FEE_CENTS) { setProblem('Informe a taxa em reais, de 0,00 a 1.000,00 (exemplo: 17,50).'); return; }
+    if (!reason) { setProblem('Informe o motivo da taxa manual.'); return; }
+    setProblem('');
+    if (busy) return;
+    await send(markCommand(driver, stop, { manualFeeCents: cents, reason }));
+  }
+  async function remove() {
+    setProblem('');
+    if (busy) return;
+    await send(markCommand(driver, stop, { manualFeeCents: null, reason: mark?.reason || 'taxa manual removida' }));
+  }
+  return <details className="mt-1 text-xs">
+    <summary className="cursor-pointer text-muted-foreground underline">Taxa manual{current !== null ? ' (' + displayCents(current) + ')' : ''}</summary>
+    <form key={mark?.updatedAt ?? 'sem-marcacao'} onSubmit={save} noValidate className="mt-2 flex flex-col gap-2 rounded-md border p-2">
+      <Input name="fee" inputMode="decimal" aria-label="Taxa manual (R$)" placeholder="Taxa em R$ (ex.: 17,50)" defaultValue={defaultBrlInput(current ?? undefined)} disabled={busy} />
+      <Input name="reason" maxLength={600} aria-label="Motivo da taxa manual" placeholder="Motivo da taxa manual" defaultValue={current !== null ? mark?.reason : ''} disabled={busy} />
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" type="submit" disabled={busy}>Salvar taxa</Button>
+        {current !== null && <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void remove()}>Remover taxa manual</Button>}
+      </div>
+      {problem && <p role="alert" className="text-destructive">{problem}</p>}
     </form>
   </details>;
 }
@@ -179,7 +230,10 @@ export default function WeeklyClosingPage() {
           }}>Reabrir semana</Button>}
         </div>
         <WeeklyStatementView statement={driver.statement} title={driver.name} frozen={driver.frozen}
-          stopActions={driver.frozen || !driver.driverId ? undefined : stop => <StopMarkForm stop={stop} driver={driver} send={send} />}
+          stopActions={driver.frozen || !driver.driverId ? undefined : stop => <>
+            <StopMarkForm stop={stop} driver={driver} send={send} busy={busy} />
+            <ManualFeeForm stop={stop} driver={driver} send={send} busy={busy} />
+          </>}
           footer={<>
             <AddressesPanel driver={driver} send={send} frozen={driver.frozen} />
             {driver.driverId && <AdvancesPanel key={driver.sourceUid + '|' + driver.statement.weekStart} driver={driver} send={send} frozen={driver.frozen} busy={busy} />}

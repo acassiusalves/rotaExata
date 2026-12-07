@@ -17,6 +17,7 @@ const warn = 'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-200';
 const feeReasonText: Record<string, string> = {
   missing_distance: 'Distância a medir',
   city_not_in_policy: 'Cidade fora da tabela',
+  manual: 'Taxa manual',
 };
 
 export function weeklyDayLabel(date: string) {
@@ -47,7 +48,8 @@ function StopNotes({ stop }: { stop: WeeklyStopResult }) {
     </Pill>
     {stop.classification === 'failure' && <Pill className={stop.unknownVisit ? warn : 'bg-muted text-muted-foreground'}>
       {stop.unknownVisit ? 'Ir ao local: a confirmar' : 'Não foi até o local'}</Pill>}
-    {stop.payable && stop.feeCents === null && stop.feeReason && <Pill className={warn}>{feeReasonText[stop.feeReason] ?? 'Taxa a confirmar'}</Pill>}
+    {stop.payable && stop.feeReason && (stop.feeCents === null || stop.feeReason === 'manual') &&
+      <Pill className={stop.feeCents === null ? warn : 'bg-muted text-muted-foreground'}>{feeReasonText[stop.feeReason] ?? 'Taxa a confirmar'}</Pill>}
     {stop.distanceNeedsReview && <Pill className={warn}>Distância a conferir</Pill>}
   </>;
 }
