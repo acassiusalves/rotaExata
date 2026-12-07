@@ -34,6 +34,7 @@ const staffPages = {
   '/financeiro':staffRoles,
   '/financeiro/regras':administrators,
   '/financeiro/pagamentos':staffRoles,
+  '/financeiro/pagamentos/semanal':staffRoles,
   '/driver/admin/accounts':staffRoles,
 } as const satisfies Record<string,readonly StaffRole[]>;
 
