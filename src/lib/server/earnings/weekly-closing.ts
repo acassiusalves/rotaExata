@@ -43,7 +43,7 @@ export async function loadWeek(deps: WeeklyDeps, weekStart: string): Promise<Loa
   return { weekStart, source, context };
 }
 
-export function liveStatement(loaded: LoadedWeek, driver: WeeklySourceDriver): WeeklyStatement {
+function statementFor(loaded: LoadedWeek, driver: WeeklySourceDriver, lostOrders: Iterable<string>): WeeklyStatement {
   const driverId = loaded.context.drivers.find(item => item.sourceUid === driver.sourceUid)?.driverId ?? null;
   const advances = loaded.context.advances
     .filter(advance => advance.driverId === driverId && advance.voidedAt === null)
@@ -52,12 +52,85 @@ export function liveStatement(loaded: LoadedWeek, driver: WeeklySourceDriver): W
     weekStart: loaded.weekStart,
     stops: applyWeeklyOverrides(driver.stops, loaded.context.marks, loaded.context.distances),
     advances: driverId ? advances : [],
-    paidBefore: loaded.context.paidBefore,
+    paidBefore: [...loaded.context.paidBefore, ...lostOrders],
   });
+}
+
+type OrderClaim = { delivered: boolean; routeDate: string; sequence: number; sourceUid: string };
+
+// Quem fica com o pedido entre os entregadores ao vivo: entregue vence ida ao local, depois a rota mais antiga,
+// a menor posição na rota e, por último, o uid (para o resultado não depender da ordem da fonte).
+function claimBeats(a: OrderClaim, b: OrderClaim): boolean {
+  if (a.delivered !== b.delivered) return a.delivered;
+  if (a.routeDate !== b.routeDate) return a.routeDate < b.routeDate;
+  if (a.sequence !== b.sequence) return a.sequence < b.sequence;
+  return a.sourceUid < b.sourceUid;
+}
+
+function payableStops(statement: WeeklyStatement) {
+  return statement.days.flatMap(day => day.stops).filter(stop => stop.payable && stop.orderKey);
+}
+
+// Extratos ao vivo da semana (por sourceUid), sem entregador com semana fechada. Cada pedido paga uma vez só
+// entre todos os entregadores: o extrato fechado de outro entregador e o vencedor entre os ao vivo ficam com ele.
+export function liveStatements(loaded: LoadedWeek): Map<string, WeeklyStatement> {
+  const { context } = loaded;
+  const frozenUids = new Set<string>();
+  const frozenClaims = new Map<string, string | null>();
+  for (const closing of context.closings) {
+    if (closing.status !== 'closed' || !closing.statement) continue;
+    const uid = context.drivers.find(item => item.driverId === closing.driverId)?.sourceUid;
+    if (uid) frozenUids.add(uid);
+    const paidOn = new Map<string, string>();
+    for (const day of Array.isArray(closing.statement.days) ? closing.statement.days : []) {
+      for (const stop of day.stops ?? []) if (stop.payable && stop.orderKey) paidOn.set(stop.orderKey, stop.routeDate);
+    }
+    for (const orderKey of Array.isArray(closing.statement.paidOrders) ? closing.statement.paidOrders : []) {
+      frozenClaims.set(orderKey, paidOn.get(orderKey) ?? null);
+    }
+  }
+
+  const firstPass = new Map<string, WeeklyStatement>();
+  for (const driver of loaded.source) {
+    if (!frozenUids.has(driver.sourceUid)) firstPass.set(driver.sourceUid, statementFor(loaded, driver, []));
+  }
+  const winners = new Map<string, OrderClaim>();
+  for (const [sourceUid, statement] of firstPass) {
+    for (const stop of payableStops(statement)) {
+      const claim = { delivered: stop.classification === 'delivered', routeDate: stop.routeDate, sequence: stop.sequence, sourceUid };
+      const current = winners.get(stop.orderKey!);
+      if (!current || claimBeats(claim, current)) winners.set(stop.orderKey!, claim);
+    }
+  }
+
+  const result = new Map<string, WeeklyStatement>();
+  for (const [sourceUid, statement] of firstPass) {
+    const lost = new Map<string, string | null>();
+    for (const stop of payableStops(statement)) {
+      const orderKey = stop.orderKey!;
+      if (frozenClaims.has(orderKey)) lost.set(orderKey, frozenClaims.get(orderKey) ?? null);
+      else if (winners.get(orderKey)!.sourceUid !== sourceUid) lost.set(orderKey, winners.get(orderKey)!.routeDate);
+    }
+    if (!lost.size) { result.set(sourceUid, statement); continue; }
+    const again = statementFor(loaded, loaded.source.find(item => item.sourceUid === sourceUid)!, lost.keys());
+    for (const stop of again.days.flatMap(day => day.stops)) {
+      if (stop.classification === 'paid_elsewhere' && stop.paidElsewhereOn === null && stop.orderKey && lost.get(stop.orderKey)) {
+        stop.paidElsewhereOn = lost.get(stop.orderKey)!;
+      }
+    }
+    result.set(sourceUid, again);
+  }
+  return result;
+}
+
+// Um entregador sem semana fechada sai do mapa; só um entregador fechado cai no cálculo avulso (a RPC recusa gravar nele).
+export function liveStatement(loaded: LoadedWeek, driver: WeeklySourceDriver): WeeklyStatement {
+  return liveStatements(loaded).get(driver.sourceUid) ?? statementFor(loaded, driver, []);
 }
 
 export function weekView(loaded: LoadedWeek): WeeklyWeekView {
   const { context } = loaded;
+  const live = liveStatements(loaded);
   const drivers: WeeklyDriverView[] = loaded.source.map(driver => {
     const mapped = context.drivers.find(item => item.sourceUid === driver.sourceUid);
     const driverId = mapped?.driverId ?? null;
@@ -68,7 +141,7 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
       sourceUid: driver.sourceUid,
       driverId,
       name: mapped?.name ?? driver.name,
-      statement: frozen && frozenStatement ? frozenStatement : liveStatement(loaded, driver),
+      statement: frozen && frozenStatement ? frozenStatement : live.get(driver.sourceUid) ?? liveStatement(loaded, driver),
       frozen,
       closing: closing ? closingState as WeeklyDriverView['closing'] : null,
       marks: context.marks.filter(mark => driver.stops.some(stop => stop.stopKey === mark.stopKey)),

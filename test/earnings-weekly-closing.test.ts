@@ -163,3 +163,123 @@ test('extrato do entregador valida a semana e chama a RPC própria', async () =>
   assert.deepEqual(calls.map(call => call.body), [{ p_week_start: null }, { p_week_start: '2026-11-23' }]);
   await assert.rejects(readDriverWeekly(rpc, '2026-11-25'), /earnings_invalid_weekly_request/);
 });
+
+// ---- Um pedido paga uma vez só entre os entregadores da mesma semana ----
+const DRIVER_ANA = '10000000-0000-4000-8000-00000000000a';
+const DRIVER_BRUNO = '10000000-0000-4000-8000-00000000000b';
+type RawStop = Record<string, unknown>;
+type Call = { name: string; body: Record<string, unknown> };
+
+function driverRoute(id: string, uid: string, name: string, day: string, stops: RawStop[]): WeeklyRouteDoc {
+  return { id, data: { status: 'completed', driverId: uid, code: id.toUpperCase(), plannedDate: day, driverInfo: { name }, stops } };
+}
+const sharedStop = (extra: RawStop): RawStop => ({ id: 'p100', orderNumber: 'P100', cidade: 'Senador Canedo', bairro: 'Centro', rua: 'Rua 1', cep: '75250-000', ...extra });
+const visitedStop = sharedStop({ deliveryStatus: 'failed', failureReason: 'ausente', wentToLocation: true });
+const deliveredStop = sharedStop({ deliveryStatus: 'completed' });
+const anaRoute = (day: string, stop: RawStop) => driverRoute('route-ana', 'uid-ana', 'Ana Lima', day, [stop]);
+const brunoRoute = (day: string, stop: RawStop) => driverRoute('route-bruno', 'uid-bruno', 'Bruno Costa', day, [stop]);
+
+function pairContext(overrides: Partial<WeeklyContext> = {}): WeeklyContext {
+  return {
+    enabled: true, firstWeek: '2026-11-23',
+    drivers: [
+      { sourceUid: 'uid-ana', driverId: DRIVER_ANA, name: 'Ana Lima' },
+      { sourceUid: 'uid-bruno', driverId: DRIVER_BRUNO, name: 'Bruno Costa' },
+    ],
+    marks: [], distances: [], advances: [], closings: [], paidBefore: [], ...overrides,
+  };
+}
+function pairDeps(routeDocs: WeeklyRouteDoc[], ctx: WeeklyContext, calls: Call[] = []): WeeklyDeps {
+  return { ...deps(ctx, calls), readRoutes: async () => routeDocs };
+}
+function pickStop(view: Awaited<ReturnType<typeof readWeeklyWeek>>, sourceUid: string, orderNumber = 'P100') {
+  const driver = view.drivers.find(item => item.sourceUid === sourceUid)!;
+  return { driver, stop: driver.statement.days.flatMap(day => day.stops).find(item => item.orderNumber === orderNumber)! };
+}
+
+test('visitada por um entregador na segunda e entregue por outro na quarta: só quem entregou recebe', async () => {
+  const view = await readWeeklyWeek(pairDeps([anaRoute('2026-11-23', visitedStop), brunoRoute('2026-11-25', deliveredStop)], pairContext()), '2026-11-23');
+  const ana = pickStop(view, 'uid-ana');
+  const bruno = pickStop(view, 'uid-bruno');
+  assert.equal(bruno.stop.classification, 'delivered');
+  assert.equal(bruno.stop.feeCents, 2200);
+  assert.deepEqual(bruno.driver.statement.paidOrders, ['P100']);
+  assert.equal(ana.stop.classification, 'paid_elsewhere');
+  assert.equal(ana.stop.feeCents, 0);
+  assert.equal(ana.stop.paidElsewhereOn, '2026-11-25');
+  assert.deepEqual(ana.driver.statement.paidOrders, []);
+  assert.equal(ana.driver.statement.totals.feesCents, 0);
+  assert.equal(ana.driver.statement.totals.allowanceCents, 0);
+  assert.equal(ana.driver.statement.totals.realized, 0);
+  assert.equal(ana.driver.statement.totals.paidElsewhere, 1);
+  assert.equal(bruno.driver.statement.totals.feesCents, 2200);
+});
+
+test('entregue por um entregador na segunda e só visitado por outro na quarta: independe da ordem da fonte', async () => {
+  const delivered = brunoRoute('2026-11-23', deliveredStop);
+  const visited = anaRoute('2026-11-25', visitedStop);
+  for (const docs of [[delivered, visited], [visited, delivered]]) {
+    const view = await readWeeklyWeek(pairDeps(docs, pairContext()), '2026-11-23');
+    const ana = pickStop(view, 'uid-ana');
+    const bruno = pickStop(view, 'uid-bruno');
+    assert.equal(bruno.stop.feeCents, 2200);
+    assert.deepEqual(bruno.driver.statement.paidOrders, ['P100']);
+    assert.equal(ana.stop.classification, 'paid_elsewhere');
+    assert.equal(ana.stop.feeCents, 0);
+    assert.equal(ana.stop.paidElsewhereOn, '2026-11-23');
+    assert.equal(ana.driver.statement.totals.feesCents, 0);
+    assert.equal(ana.driver.statement.totals.allowanceCents, 0);
+    assert.deepEqual(ana.driver.statement.paidOrders, []);
+  }
+});
+
+test('os dois entregaram o mesmo pedido: vence a rota mais antiga, depois a menor posição, depois o uid', async () => {
+  const earlier = await readWeeklyWeek(pairDeps([anaRoute('2026-11-25', deliveredStop), brunoRoute('2026-11-24', deliveredStop)], pairContext()), '2026-11-23');
+  assert.equal(pickStop(earlier, 'uid-bruno').stop.feeCents, 2200);
+  assert.equal(pickStop(earlier, 'uid-ana').stop.classification, 'paid_elsewhere');
+  const sequence = await readWeeklyWeek(pairDeps([
+    anaRoute('2026-11-24', deliveredStop),
+    driverRoute('route-bruno', 'uid-bruno', 'Bruno Costa', '2026-11-24', [{ id: 'x', orderNumber: 'P200', cidade: 'Trindade', deliveryStatus: 'completed' }, deliveredStop]),
+  ], pairContext()), '2026-11-23');
+  assert.equal(pickStop(sequence, 'uid-ana').stop.feeCents, 2200);
+  assert.equal(pickStop(sequence, 'uid-bruno').stop.classification, 'paid_elsewhere');
+  const tie = await readWeeklyWeek(pairDeps([brunoRoute('2026-11-24', deliveredStop), anaRoute('2026-11-24', deliveredStop)], pairContext()), '2026-11-23');
+  assert.equal(pickStop(tie, 'uid-ana').stop.feeCents, 2200);
+  assert.equal(pickStop(tie, 'uid-bruno').stop.classification, 'paid_elsewhere');
+});
+
+test('pedido pago no extrato fechado de um entregador não é pago de novo; o extrato congelado fica intacto', async () => {
+  const frozen = computeWeeklyStatement({
+    weekStart: '2026-11-23', advances: [], paidBefore: [],
+    stops: applyWeeklyOverrides(weeklySourceFromRoutes([anaRoute('2026-11-23', deliveredStop)], '2026-11-23')[0].stops, [], []),
+  });
+  assert.deepEqual(frozen.paidOrders, ['P100']);
+  const closings: WeeklyContext['closings'] = [{ id: '40000000-0000-4000-8000-0000000000aa', driverId: DRIVER_ANA, status: 'closed', revision: 3, statement: frozen, closedAt: '2026-11-29T12:00:00Z', updatedAt: '2026-11-29T12:00:00Z' }];
+  const view = await readWeeklyWeek(pairDeps([anaRoute('2026-11-23', deliveredStop), brunoRoute('2026-11-25', deliveredStop)], pairContext({ closings })), '2026-11-23');
+  const ana = view.drivers.find(item => item.sourceUid === 'uid-ana')!;
+  assert.equal(ana.frozen, true);
+  assert.deepEqual(ana.statement, frozen);
+  const bruno = pickStop(view, 'uid-bruno');
+  assert.equal(bruno.stop.classification, 'paid_elsewhere');
+  assert.equal(bruno.stop.feeCents, 0);
+  assert.equal(bruno.stop.paidElsewhereOn, '2026-11-23');
+  assert.deepEqual(bruno.driver.statement.paidOrders, []);
+  assert.equal(bruno.driver.statement.totals.feesCents, 0);
+});
+
+test('entregador que não perdeu nenhum pedido mantém o cálculo de antes; salvar usa o mesmo vencedor', async () => {
+  const solo = await readWeeklyWeek(pairDeps([anaRoute('2026-11-23', deliveredStop), brunoRoute('2026-11-25', sharedStop({ id: 'p300', orderNumber: 'P300', deliveryStatus: 'completed' }))], pairContext()), '2026-11-23');
+  assert.equal(pickStop(solo, 'uid-ana').stop.feeCents, 2200);
+  assert.equal(pickStop(solo, 'uid-bruno', 'P300').stop.feeCents, 2200);
+  const docs = [anaRoute('2026-11-23', visitedStop), brunoRoute('2026-11-25', deliveredStop)];
+  const calls: Call[] = [];
+  const save = (sourceUid: string) => weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid, expectedRevision: 0, close: false });
+  await applyWeeklyCommand(pairDeps(docs, pairContext(), calls), 'gestor', save('uid-ana'));
+  await applyWeeklyCommand(pairDeps(docs, pairContext(), calls), 'gestor', save('uid-bruno'));
+  const saved = calls.filter(call => call.name === 'rota_earnings_weekly_save');
+  const statementOf = (driverId: string) => saved.find(call => call.body.p_driver_id === driverId)!.body.p_statement as { paidOrders: string[]; totals: { feesCents: number } };
+  assert.deepEqual(statementOf(DRIVER_ANA).paidOrders, []);
+  assert.equal(statementOf(DRIVER_ANA).totals.feesCents, 0);
+  assert.deepEqual(statementOf(DRIVER_BRUNO).paidOrders, ['P100']);
+  assert.equal(statementOf(DRIVER_BRUNO).totals.feesCents, 2200);
+});
