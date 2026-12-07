@@ -7,6 +7,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 let native: SupabaseClient | undefined;
 export const nativeEarningsEnabled = process.env.NEXT_PUBLIC_ROTA_EARNINGS_ENABLED === 'true';
+export const weeklyClosingUiEnabled = process.env.NEXT_PUBLIC_ROTA_EARNINGS_WEEKLY_ENABLED === 'true';
 
 export function earningsBrowserClient() {
   if (typeof window === 'undefined' || (!nativeEarningsEnabled && !nativeDriverEnabled && !nativeStaffEnabled)) return undefined;

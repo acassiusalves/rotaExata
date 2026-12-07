@@ -99,6 +99,9 @@ export function Sidebar({ isOpen, onToggleSidebar }: SidebarProps) {
   const financialItems = [
     { href: '/financeiro/regras', icon: Settings, label: 'Regras de Ganhos' },
     { href: '/financeiro/pagamentos', icon: DollarSign, label: 'Pagamentos' },
+    ...(process.env.NEXT_PUBLIC_ROTA_EARNINGS_WEEKLY_ENABLED === 'true'
+      ? [{ href: '/financeiro/pagamentos/semanal', icon: DollarSign, label: 'Fechamento semanal' }]
+      : []),
   ];
 
   const driverNavItems = [

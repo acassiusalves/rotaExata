@@ -12,7 +12,7 @@ const LegacyAuthShell = dynamic(() => import('./legacy-auth-shell').then(module 
 
 export function AuthProviderWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const finance = pathname === '/financeiro' || pathname.startsWith('/financeiro/') || pathname === '/driver/earnings';
+  const finance = pathname === '/financeiro' || pathname.startsWith('/financeiro/') || pathname === '/driver/earnings' || pathname.startsWith('/driver/earnings/');
   const driver=nativeDriverEnabled && (pathname==='/' || pathname==='/login' || pathname==='/my-routes' || pathname.startsWith('/my-routes/') || pathname.startsWith('/driver/'));
   const account=pathname==='/driver/conta' && process.env.NEXT_PUBLIC_ROTA_EARNINGS_ENABLED==='true';
   return <ErrorBoundary><ConfirmProvider>

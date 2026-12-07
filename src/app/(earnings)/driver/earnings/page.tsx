@@ -1,11 +1,13 @@
 'use client';
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   PeriodFilters, PeriodMessage, useEarningsPeriod,
 } from '@/components/earnings/period-view';
 import { useEarnings } from '@/components/earnings/earnings-shell';
+import { weeklyClosingUiEnabled } from '@/lib/earnings/client';
 import { DriverStatementView } from '@/components/earnings/driver-statement-view';
 import type { StatementPage } from '@/lib/driver-statement';
 
@@ -31,6 +33,7 @@ export default function DriverEarningsPage() {
       <div><h1 className="text-2xl font-semibold tracking-tight">Meus ganhos</h1>
         <p className="mt-1 text-sm text-muted-foreground">Acompanhe os valores das rotas e as baixas de pagamento.</p></div>
     </div>
+    {weeklyClosingUiEnabled && <Button asChild size="sm" variant="outline"><Link href="/driver/earnings/semana">Ver fechamento semanal</Link></Button>}
     <PeriodFilters {...period} />
     <PeriodMessage online={period.online} error={period.error} loading={!period.result} retry={refresh} />
     {period.result && <>
