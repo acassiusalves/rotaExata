@@ -16,3 +16,24 @@ test('linked staff see the Luna notice instead of the password-change button',()
   const server=readFileSync('src/lib/server/staff/directory.ts','utf8');
   assert.match(server,/lunaLinked:Boolean\(sourceIdentity\.sourceUid\)/);
 });
+test('the server refuses a password change for Luna-linked staff before the security command',async()=>{
+  const {assertPasswordCommandAllowed}=await import('../src/lib/server/staff/password-managed.ts');
+  assert.throws(()=>assertPasswordCommandAllowed('require_password_change',{sourceUid:'firebaseUidSintetico01'}),
+    (e:any)=>e.status===409 && e.code==='staff_password_managed_by_luna');
+  assert.doesNotThrow(()=>assertPasswordCommandAllowed('require_password_change',{}));
+  for (const action of ['revoke_sessions','set_active','set_inactive']) {
+    assert.doesNotThrow(()=>assertPasswordCommandAllowed(action,{sourceUid:'firebaseUidSintetico01'}));
+  }
+  const server=readFileSync('src/lib/server/staff/directory.ts','utf8');
+  const lookup=server.indexOf("input.action==='require_password_change'");
+  const check=server.indexOf('assertPasswordCommandAllowed(input.action,');
+  const command=server.indexOf("earningsRpc('rota_staff_security_command'");
+  assert.ok(lookup>0 && lookup<check && check<command);
+  assert.match(server.slice(lookup,check),/earningsRpc\('rota_staff_directory_target'/);
+});
+test('the page shows the Luna notice when the server refuses the password change',()=>{
+  const page=readFileSync('src/app/(admin)/permissions/page.tsx','utf8');
+  assert.match(page,/error\.code==='staff_password_managed_by_luna'/);
+  assert.match(page,/const lunaPasswordNotice='A senha desta pessoa é a do Luna\. Para trocar, ela usa o Luna\.'/);
+  assert.match(page,/description:lunaManaged \? lunaPasswordNotice/);
+});

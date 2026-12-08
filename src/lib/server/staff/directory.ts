@@ -4,6 +4,7 @@ import { requireStaffActor,type StaffActor } from './actor';
 import { staffSourceDb } from './source';
 import { staffDirectoryError } from './source-auth';
 import { localStaffPolicy } from './settings';
+import { assertPasswordCommandAllowed } from './password-managed';
 import { staffRouteRevision } from './route-commands';
 import { staffOperationAllowed,staffPolicySchema,staffRoles } from '../../staff/access';
 import { routeDocumentId,routeRevisionSchema } from '../../staff/route-contract';
@@ -172,6 +173,10 @@ export async function serveStaffDirectory(request:Request) {
       }
       if (result.state==='conflict') throw new EarningsError(409,'staff_role_conflict');
       return privateJson({ok:true});
+    }
+    if (input.action==='require_password_change') {
+      const target=parsed(await earningsRpc('rota_staff_directory_target',{...args,p_target_id:input.targetId}),targetSchema);
+      assertPasswordCommandAllowed(input.action,target);
     }
     const result=await earningsRpc('rota_staff_security_command',{...params,p_action:input.action});
     return privateJson(parsed(result,z.object({ok:z.literal(true),replayed:z.boolean()})));

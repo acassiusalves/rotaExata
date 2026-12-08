@@ -57,6 +57,7 @@ import { EarningsRequestError } from '@/lib/earnings/session-request';
 type SecurityAction=Exclude<StaffDirectoryCommand['action'],'set_role'|'edit_profile'|'cancel_metadata'>;
 type AppUser=StaffAccount & {chosenRole:StaffRole};
 type PolicyState={permissions:Record<string,string[]>;inactivePages:string[];revision:string|null};
+const lunaPasswordNotice='A senha desta pessoa é a do Luna. Para trocar, ela usa o Luna.';
 
 export default function PermissionsPage() {
   const [users, setUsers] = React.useState<AppUser[]>([]);
@@ -277,8 +278,12 @@ export default function PermissionsPage() {
       toast({title:'Alteração registrada',description:action==='require_password_change' ?
         'A pessoa deverá entrar e definir sua nova senha.':'As sessões anteriores da conta foram encerradas.'});
       refresh();
-    } catch {
-      toast({variant:'destructive',title:'Não foi possível atualizar a conta',description:'Confira se os dados da conta mudaram.'});
+    } catch(error) {
+      // The server refuses a password change for a Luna-linked person (stale list): show why and reload.
+      const lunaManaged=error instanceof EarningsRequestError && error.code==='staff_password_managed_by_luna';
+      toast({variant:'destructive',title:'Não foi possível atualizar a conta',
+        description:lunaManaged ? lunaPasswordNotice:'Confira se os dados da conta mudaram.'});
+      if (lunaManaged) refresh();
     } finally {setAccountBusy(false);}
   }
 
@@ -483,9 +488,7 @@ export default function PermissionsPage() {
                             {user.pendingProfile ? 'Retomar edição do perfil':'Editar perfil'}
                           </Button>
                           {user.lunaLinked ? (
-                            <p className="self-center text-xs text-muted-foreground">
-                              A senha desta pessoa é a do Luna. Para trocar, ela usa o Luna.
-                            </p>
+                            <p className="self-center text-xs text-muted-foreground">{lunaPasswordNotice}</p>
                           ) : (
                             <Button variant="outline" size="sm" onClick={()=>void accountAction(user,'require_password_change')}
                               disabled={accountBusy || user.userId===userId || (user.role==='admin' && userRole!=='admin')}>
