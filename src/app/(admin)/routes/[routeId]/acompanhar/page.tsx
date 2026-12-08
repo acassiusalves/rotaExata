@@ -5682,6 +5682,12 @@ export default function RouteAcompanharPage() {
               <span className="text-sm font-medium text-muted-foreground">Observações</span>
               <p className="text-sm italic">{selectedStopInfo?.notes || '-'}</p>
             </div>
+            {selectedStopInfo?.driverNotes && (
+              <div className="grid grid-cols-[100px_1fr] items-start gap-4">
+                <span className="text-sm font-medium text-muted-foreground">Obs. do entregador</span>
+                <p className="text-sm italic whitespace-pre-wrap">{selectedStopInfo.driverNotes}</p>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <DialogClose asChild>

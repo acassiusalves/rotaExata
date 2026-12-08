@@ -1,7 +1,7 @@
 // Converte documentos de rota do Firestore em paradas da semana (puro, sem I/O).
 import { sourceStopKey, timestampIso } from '../../../../functions/src/earnings-source-adapter.ts';
 import { addDays, addressKey, isRouteDate, orderKeyOf, routeDayFromInstant, type WeeklyStopInput } from '../../earnings/weekly.ts';
-import type { AddressDistance, WeeklyMark } from '../../earnings/weekly-contract.ts';
+import type { AddressDistance, WeeklyMark, WeeklyStopDetail } from '../../earnings/weekly-contract.ts';
 
 export const WEEKLY_ROUTE_STATUSES = ['dispatched', 'in_progress', 'completed', 'completed_auto'] as const;
 
@@ -12,6 +12,10 @@ export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 
   number: string | null;
   cep: string | null;
   state: string | null;
+  // Só para a tela do financeiro: não entram no cálculo nem no extrato gravado.
+  customerName: string | null;
+  complement: string | null;
+  driverNotes: string | null;
 };
 export type WeeklySourceDriver = { sourceUid: string; name: string; stops: WeeklySourceStop[] };
 
@@ -106,11 +110,36 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
         number: text(stop.numero, 30) ?? text(stop.number, 30),
         cep,
         state: shownState(stop),
+        customerName: text(stop.customerName, 200),
+        complement: text(stop.complemento, 200) ?? text(stop.complement, 200),
+        driverNotes: text(stop.driverNotes, 4000),
       });
     });
     if (plannedInWeek || driver.stops.length > before) drivers.set(driverUid, driver);
   }
   return [...drivers.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+}
+
+// Endereço completo da parada numa linha: rua, número e complemento · bairro · cidade - UF · CEP.
+export function stopAddressLine(
+  stop: Pick<WeeklySourceStop, 'street' | 'number' | 'complement' | 'neighborhood' | 'city' | 'state' | 'cep'>,
+): string | null {
+  const street = [stop.street, stop.number].filter(Boolean).join(', ');
+  const cep = (stop.cep ?? '').replace(/\D/g, '');
+  const parts = [
+    stop.complement ? (street ? street + ', ' + stop.complement : stop.complement) : street,
+    stop.neighborhood,
+    stop.city ? stop.city + (stop.state ? ' - ' + stop.state : '') : null,
+    cep.length === 8 ? 'CEP ' + cep.slice(0, 5) + '-' + cep.slice(5) : null,
+  ].filter((part): part is string => !!part);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+// Nome do cliente, endereço e observação do entregador por parada, para o card do financeiro.
+export function stopDetailsOf(stops: WeeklySourceStop[]): Record<string, WeeklyStopDetail> {
+  return Object.fromEntries(stops.map(stop => [stop.stopKey, {
+    customerName: stop.customerName, address: stopAddressLine(stop), driverNotes: stop.driverNotes,
+  }]));
 }
 
 export function applyWeeklyOverrides(
@@ -121,7 +150,10 @@ export function applyWeeklyOverrides(
   return stops.map(stop => {
     const mark = markBy.get(stop.stopKey);
     const distance = stop.addressKey ? distanceBy.get(stop.addressKey) : undefined;
-    const { addressKey: _key, street: _street, number: _number, cep: _cep, state: _state, ...base } = stop;
+    const {
+      addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
+      customerName: _customer, complement: _complement, driverNotes: _driverNotes, ...base
+    } = stop;
     return {
       ...base,
       wentToLocation: stop.status === 'failed' ? (mark && mark.wentToLocation !== null ? mark.wentToLocation : stop.wentToLocation) : null,

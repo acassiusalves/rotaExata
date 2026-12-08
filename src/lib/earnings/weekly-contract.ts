@@ -61,6 +61,8 @@ export type WeeklyAddressRow = {
   distanceMeters: number | null; status: AddressDistance['status'] | 'missing';
   travelMode: AddressDistance['travelMode'] | null; cepDivergent: boolean;
 };
+// Dados da parada lidos da rota na hora, só para a tela do financeiro: não entram no extrato gravado nem na tela do entregador.
+export type WeeklyStopDetail = { customerName: string | null; address: string | null; driverNotes: string | null };
 export type WeeklyDriverView = {
   sourceUid: string;
   driverId: string | null;
@@ -71,6 +73,7 @@ export type WeeklyDriverView = {
   marks: WeeklyMark[];
   advances: WeeklyAdvanceRow[];
   addresses: WeeklyAddressRow[];
+  stopDetails: Record<string, WeeklyStopDetail>;
 };
 export type WeeklyWeekView = {
   weekStart: string; weekEnd: string; enabled: boolean; firstWeek: string | null;

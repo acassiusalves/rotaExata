@@ -327,9 +327,15 @@ export function RouteDetailsDialog({
                             </div>
                           )}
 
-                           {stop.notes && (
+                           {stop.driverNotes && (
                             <div>
                                 <h5 className="text-xs font-semibold mb-1">Obs. do Motorista:</h5>
+                                <p className="text-sm italic">“{stop.driverNotes}”</p>
+                            </div>
+                          )}
+                           {stop.notes && (
+                            <div>
+                                <h5 className="text-xs font-semibold mb-1">Obs. do pedido:</h5>
                                 <p className="text-sm italic">“{stop.notes}”</p>
                             </div>
                           )}
@@ -353,7 +359,7 @@ export function RouteDetailsDialog({
                                 <span>Falha na entrega</span>
                             </div>
                             <p><strong>Motivo:</strong> {getFailureReasonLabel(stop.failureReason)}</p>
-                            {stop.notes && <p className="italic"><strong>Obs:</strong> {stop.notes}</p>}
+                            {stop.driverNotes && <p className="italic"><strong>Obs. do motorista:</strong> {stop.driverNotes}</p>}
                         </div>
                       )}
                     </AccordionContent>

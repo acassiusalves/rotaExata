@@ -35,7 +35,7 @@ export function driverTimestamp(value: unknown) {
 
 const placeFields = ['id','pointCode','placeId','address','addressString','lat','lng','city','cidade','uf','neighborhood',
   'bairro','street','rua','number','numero','complemento','customerName','phone','deliveryStatus','wentToLocation',
-  'photoUrl','attemptPhotoUrl','failureReason','notes','orderNumber','lunnaClientCode','hasExchangeItems','operationType',
+  'photoUrl','attemptPhotoUrl','failureReason','notes','driverNotes','orderNumber','lunnaClientCode','hasExchangeItems','operationType',
   'expectedValue','wasModified','modificationType','editedByDriver','deliveredItemIds','timeWindowStart','timeWindowEnd',
   'hasTimePreference','previousRouteId','fromRouteId','originalSequence','pending'];
 function serializePlace(value: unknown) {

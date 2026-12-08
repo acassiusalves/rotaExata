@@ -5,7 +5,7 @@ import type {
   WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyWeekView,
 } from '../../earnings/weekly-contract.ts';
 import type { DistanceAddress, DistanceMeasurement } from './distance.ts';
-import { applyWeeklyOverrides, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver } from './weekly-source.ts';
+import { applyWeeklyOverrides, stopDetailsOf, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver } from './weekly-source.ts';
 import { EarningsError } from './transport.ts';
 
 export type WeeklyRpc = <T>(name: string, body: Record<string, unknown>) => Promise<T>;
@@ -165,6 +165,7 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
       marks: context.marks.filter(mark => driver.stops.some(stop => stop.stopKey === mark.stopKey)),
       advances: context.advances.filter(advance => advance.driverId === driverId),
       addresses: frozen ? [] : addressRows(driver, live.get(driver.sourceUid), context),
+      stopDetails: stopDetailsOf(driver.stops),
     };
   });
   const missing = new Set(drivers.flatMap(driver => driver.addresses.filter(row => row.status === 'missing').map(row => row.addressKey)));

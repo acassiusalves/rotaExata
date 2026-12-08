@@ -24,7 +24,9 @@ const photoUrl = z.union([z.string().url().max(4096).regex(/^https:\/\/|^http:\/
   z.string().regex(/^\/api\/driver\/media\/[0-9a-f-]{36}$/i)]).nullable();
 const patch = z.object({
   deliveryStatus: z.enum(['completed','failed']),
-  notes: nullableText(4000),
+  // A observação digitada na finalização vai para driverNotes; app antigo ainda manda em notes e cai no mesmo lugar.
+  driverNotes: nullableText(4000).optional(),
+  notes: nullableText(4000).optional(),
   failureReason: nullableText(500),
   wentToLocation: z.boolean().nullable(),
   payments: z.array(z.object({
@@ -157,7 +159,12 @@ export async function performDriverRouteAction(request: Request, uid: string, au
       } else if (!['dispatched','in_progress','completed','completed_auto'].includes(data.status)) {
         return problem('route_invalid_state',409);
       }
-      const driverPatch = { ...input.patch, wentToLocation: visited, completedAt: now } as unknown as Partial<PlaceValue>;
+      // O entregador nunca sobrescreve a observação do pedido (notes): o texto dele fica em driverNotes.
+      const { notes: legacyDriverNotes, driverNotes, ...confirmation } = input.patch;
+      const driverPatch = {
+        ...confirmation, driverNotes: driverNotes !== undefined ? driverNotes : legacyDriverNotes ?? null,
+        wentToLocation: visited, completedAt: now,
+      } as unknown as Partial<PlaceValue>;
       const mutation = updateStopByIdentity(stops,input.targetStop,driverPatch);
       if (!activeDriverStop(mutation.previousStop)) return problem('route_stop_changed',409);
       if (authority.bindMedia) {
@@ -214,7 +221,7 @@ export async function performDriverRouteAction(request: Request, uid: string, au
           changes:[{field:'deliveryStatus',oldValue:prior ?? null,newValue:input.patch.deliveryStatus,fieldLabel:'Status'}],
           metadata:{photoUrl:updatedStop.photoUrl ?? null,attemptPhotoUrl:updatedStop.attemptPhotoUrl ?? null,
             failureReason:updatedStop.failureReason ?? null,wentToLocation:visited,address:updatedStop.address ?? null,
-            customerName:updatedStop.customerName ?? null,notes:updatedStop.notes ?? null,
+            customerName:updatedStop.customerName ?? null,notes:updatedStop.driverNotes ?? null,
             ...(assist ? {onBehalfOf:uid,assistGrantId:assist.grantId}:{})},
           timestamp:now,
         });
