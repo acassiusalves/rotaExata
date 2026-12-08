@@ -120,3 +120,28 @@ test('Routes 400 por chave inválida é indisponibilidade, não "sem rota"', asy
   assert.equal((await measureAddressDistance(address, 'k', fake.impl)).failure, 'maps_unavailable');
   assert.equal(fake.calls.length, 2);
 });
+
+test('com o ponto da rota mede direto até ele, sem geocodificar o texto do endereço', async () => {
+  const fake = fakeFetch([{ body: { routes: [{ distanceMeters: 5200 }, { distanceMeters: 4800 }] } }]);
+  const result = await measureAddressDistance({ ...address, point: { lat: -16.7301, lng: -49.2489 } }, 'test-key', fake.impl);
+  assert.deepEqual(result, { status: 'measured', distanceMeters: 4800, travelMode: 'TWO_WHEELER', geocodedCep: null, cepDivergent: false, failure: null });
+  assert.equal(fake.calls.length, 1);
+  assert.match(fake.calls[0].url, /^https:\/\/routes\.googleapis\.com\//);
+  const body = JSON.parse(String(fake.calls[0].init?.body));
+  assert.deepEqual(body.destination, { location: { latLng: { latitude: -16.7301, longitude: -49.2489 } } });
+});
+
+test('ponto da rota inválido (0,0) volta para a geocodificação do endereço', async () => {
+  const fake = fakeFetch([geocodeOk('74823-120'), { body: { routes: [{ distanceMeters: 6900 }] } }]);
+  const result = await measureAddressDistance({ ...address, point: { lat: 0, lng: 0 } }, 'test-key', fake.impl);
+  assert.equal(result.geocodedCep, '74823120');
+  assert.match(fake.calls[0].url, /geocode/);
+});
+
+test('com o ponto da rota, moto sem rota cai para carro e erro do Maps continua indisponibilidade', async () => {
+  const drive = fakeFetch([{ ok: false, body: {} }, { body: { routes: [{ distanceMeters: 8100 }] } }]);
+  assert.deepEqual(await measureAddressDistance({ ...address, point: { lat: -16.73, lng: -49.25 } }, 'test-key', drive.impl),
+    { status: 'measured', distanceMeters: 8100, travelMode: 'DRIVE', geocodedCep: null, cepDivergent: false, failure: null });
+  const down = fakeFetch([{ status: 403, body: {} }]);
+  assert.equal((await measureAddressDistance({ ...address, point: { lat: -16.73, lng: -49.25 } }, 'test-key', down.impl)).failure, 'maps_unavailable');
+});

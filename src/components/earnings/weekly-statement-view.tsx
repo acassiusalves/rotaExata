@@ -151,7 +151,7 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
           <div key={label} className="flex justify-between gap-2 rounded-lg bg-muted px-3 py-1.5"><span>{label}</span><b className="font-mono">{displayCents(Number(cents))}</b></div>)}
       </div>
       <ul className="flex list-disc flex-col gap-1 pl-5">
-        <li>Distância medida no Google Maps, modo moto, da loja até o endereço do cliente (rota mais curta). Faixas de R$ 7, 12 e 15 valem para Goiânia e Aparecida de Goiânia.</li>
+        <li>Distância medida no Google Maps, modo moto, da loja até o ponto do cliente usado na rota (rota mais curta). Faixas de R$ 7, 12 e 15 valem para Goiânia e Aparecida de Goiânia.</li>
         <li>Cada entrega conta no dia em que o entregador a concluiu, mesmo que a rota tenha sido montada em outro dia.</li>
         <li>Ajuda de custo de R$ 30 por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
         <li>Bônus de R$ 150 por semana quando 95% ou mais das entregas são realizadas. Com menos de 5 dias trabalhados, o bônus é proporcional (R$ 150 ÷ 5 × dias).</li>

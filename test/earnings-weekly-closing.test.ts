@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { weeklyCommandSchema, type WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
-import { applyWeeklyOverrides, routeDayOf, stopAddressLine, stopDayOf, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
+import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDayOf, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
@@ -623,4 +623,33 @@ test('nome, endereço e observação não entram no extrato que o fechamento gra
   const save = calls.find(call => call.name === 'rota_earnings_weekly_save');
   assert.ok(save);
   assert.deepEqual(leaked(save.body.p_statement), []);
+});
+
+// ---- Distância medida a partir do ponto que a rota usou ----
+test('ponto da rota por endereço: primeiro pino válido; conferir com alerta da rota ou pinos divergentes', () => {
+  const pin = (id: string, lat: unknown, lng: unknown, extra: RawStop = {}): RawStop =>
+    ({ id, orderNumber: 'P' + id, cidade: 'Goiânia', rua: 'Rua 9', cep: '74000-000', deliveryStatus: 'completed', lat, lng, ...extra });
+  const source = (stops: RawStop[]) => weeklySourceFromRoutes([driverRoute('route-pin', 'uid-ana', 'Ana Lima', '2026-11-24', stops)], '2026-11-23')[0].stops;
+  assert.deepEqual(routePointFor(source([pin('1', 0, 0), pin('2', -16.7301, -49.2489), pin('3', -16.7302, -49.2490)]), 'rua 9|74000000'),
+    { point: { lat: -16.7301, lng: -49.2489 }, review: false });
+  // A 1 km de distância entre si: um dos pinos pode estar errado.
+  assert.equal(routePointFor(source([pin('1', -16.7301, -49.2489), pin('2', -16.7391, -49.2489)]), 'rua 9|74000000').review, true);
+  assert.equal(routePointFor(source([pin('1', -16.7301, -49.2489, { addressSeverity: 'grave' })]), 'rua 9|74000000').review, true);
+  assert.equal(routePointFor(source([pin('1', -16.7301, -49.2489, { hasValidationIssues: true })]), 'rua 9|74000000').review, true);
+  assert.deepEqual(routePointFor(source([pin('1', 'x', null)]), 'rua 9|74000000'), { point: null, review: false });
+});
+
+test('medir usa o ponto da rota e marca para conferir quando a rota tinha alerta no endereço', async () => {
+  const stops: RawStop[] = [
+    { id: 'g1', orderNumber: 'P901', cidade: 'Goiânia', rua: 'Rua 9', cep: '74000-000', deliveryStatus: 'completed', lat: -16.7301, lng: -49.2489 },
+    { id: 'g2', orderNumber: 'P902', cidade: 'Goiânia', rua: 'Rua 10', cep: '74000-010', deliveryStatus: 'completed', lat: -16.74, lng: -49.26, addressSeverity: 'conferir' },
+  ];
+  const calls: Call[] = [];
+  const measured: unknown[] = [];
+  const base = pairDeps([driverRoute('route-pin', 'uid-ana', 'Ana Lima', '2026-11-24', stops)], pairContext(), calls);
+  await applyWeeklyCommand({ ...base, measure: async address => { measured.push(address.point); return base.measure(address); } }, 'admin',
+    weeklyCommandSchema.parse({ action: 'measure_distances', weekStart: '2026-11-23', limit: 25 }));
+  assert.deepEqual(measured, [{ lat: -16.7301, lng: -49.2489 }, { lat: -16.74, lng: -49.26 }]);
+  const saves = calls.filter(call => call.name === 'rota_earnings_weekly_save_distance').map(call => [call.body.p_address_key, call.body.p_cep_divergent]);
+  assert.deepEqual(saves, [['rua 9|74000000', false], ['rua 10|74000010', true]]);
 });

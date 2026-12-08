@@ -16,6 +16,10 @@ export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 
   customerName: string | null;
   complement: string | null;
   driverNotes: string | null;
+  // Ponto do mapa que a rota usou e alerta de endereço que ela marcou: base da medição de distância.
+  lat: number | null;
+  lng: number | null;
+  addressAlert: boolean;
 };
 export type WeeklySourceDriver = { sourceUid: string; name: string; stops: WeeklySourceStop[] };
 
@@ -113,11 +117,39 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
         customerName: text(stop.customerName, 200),
         complement: text(stop.complemento, 200) ?? text(stop.complement, 200),
         driverNotes: text(stop.driverNotes, 4000),
+        ...routePointOf(stop),
+        addressAlert: stop.hasValidationIssues === true || stop.addressSeverity === 'grave' || stop.addressSeverity === 'conferir',
       });
     });
     if (plannedInWeek || driver.stops.length > before) drivers.set(driverUid, driver);
   }
   return [...drivers.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+}
+
+function routePointOf(stop: Record<string, unknown>): { lat: number | null; lng: number | null } {
+  const { lat, lng } = stop;
+  const valid = typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng)
+    && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
+  return valid ? { lat, lng } : { lat: null, lng: null };
+}
+
+function metersBetween(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const rad = (value: number) => value * Math.PI / 180;
+  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.sqrt(h));
+}
+
+// Paradas do mesmo endereço (rua + CEP) com pontos mais distantes que isto entre si: um dos pinos pode estar errado.
+export const ROUTE_POINT_SPREAD_METERS = 300;
+
+// Ponto da rota para medir um endereço: o da primeira parada com coordenada válida. Pede conferência quando a rota marcou
+// alerta no endereço ou quando os pontos das paradas desse endereço divergem; sem ponto, a medição geocodifica o texto.
+export function routePointFor(stops: WeeklySourceStop[], addressKey: string): { point: { lat: number; lng: number } | null; review: boolean } {
+  const same = stops.filter(stop => stop.addressKey === addressKey);
+  const points = same.flatMap(stop => stop.lat !== null && stop.lng !== null ? [{ lat: stop.lat, lng: stop.lng }] : []);
+  const point = points[0] ?? null;
+  const spread = !!point && points.some(other => metersBetween(point, other) > ROUTE_POINT_SPREAD_METERS);
+  return { point, review: same.some(stop => stop.addressAlert) || spread };
 }
 
 // Endereço completo da parada numa linha: rua, número e complemento · bairro · cidade - UF · CEP.
@@ -152,7 +184,8 @@ export function applyWeeklyOverrides(
     const distance = stop.addressKey ? distanceBy.get(stop.addressKey) : undefined;
     const {
       addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
-      customerName: _customer, complement: _complement, driverNotes: _driverNotes, ...base
+      customerName: _customer, complement: _complement, driverNotes: _driverNotes,
+      lat: _lat, lng: _lng, addressAlert: _alert, ...base
     } = stop;
     return {
       ...base,

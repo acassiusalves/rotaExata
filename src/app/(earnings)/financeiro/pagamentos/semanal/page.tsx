@@ -254,7 +254,7 @@ function AddressesPanel({ driver, send, frozen, busy }: { driver: WeeklyDriverVi
     <h2 id="weekly-addresses" className="font-semibold">Endereços para revisar</h2>
     <ul className="space-y-2">{pending.map(row => <li key={row.addressKey} className="rounded-md border p-2">
       <p>{row.street}, CEP {row.cep}, {row.city} · {row.status === 'missing' ? 'não medido' : row.status === 'failed' ? 'o Maps não encontrou' :
-        (row.distanceMeters! / 1000).toLocaleString('pt-BR') + ' km' + (row.cepDivergent ? ' · CEP divergente' : '') + (row.travelMode === 'DRIVE' ? ' · medido de carro' : '')}</p>
+        (row.distanceMeters! / 1000).toLocaleString('pt-BR') + ' km' + (row.cepDivergent ? ' · conferir o ponto do endereço' : '') + (row.travelMode === 'DRIVE' ? ' · medido de carro' : '')}</p>
       <DistanceForm driver={driver} row={row} send={send} busy={busy} />
     </li>)}</ul>
   </section>;
