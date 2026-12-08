@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EarningsMfa } from './earnings-mfa';
-import { nativeEarningsEnabled } from '@/lib/earnings/client';
+import { nativeEarningsEnabled,weeklyClosingUiEnabled } from '@/lib/earnings/client';
 import { NativeSessionProvider,useNativeSession } from '@/components/providers/native-session-provider';
 import { EarningsRequestError } from '@/lib/earnings/session-request';
 export { EarningsRequestError } from '@/lib/earnings/session-request';
@@ -143,6 +143,7 @@ function EarningsShellView({children,driver=false,portal=false,returnTo,staffLog
           <Context.Provider key={sessionId} value={{ client,userId,email:session?.user.email,request,signOut:leave }}>
             {!driver && <nav aria-label="Financeiro" className="mb-5 flex gap-2 border-b pb-3">
               <Button asChild variant="ghost" size="sm"><Link href="/financeiro/pagamentos">Pagamentos</Link></Button>
+              {weeklyClosingUiEnabled && <Button asChild variant="ghost" size="sm"><Link href="/financeiro/pagamentos/semanal">Fechamento semanal</Link></Button>}
               <Button asChild variant="ghost" size="sm"><Link href="/financeiro/regras">Regras de ganhos</Link></Button>
             </nav>}
             {children}

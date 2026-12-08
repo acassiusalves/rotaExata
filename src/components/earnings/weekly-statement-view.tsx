@@ -1,0 +1,150 @@
+import type { ReactNode } from 'react';
+import { displayCents } from '@/lib/driver-statement';
+import { WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { weeklyClassificationLabel } from '@/lib/earnings/weekly-contract';
+
+const tone: Record<WeeklyStopResult['classification'], string> = {
+  delivered: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
+  visited_absent: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
+  visited_refused: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
+  failure: 'bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-200',
+  paid_elsewhere: 'bg-muted text-muted-foreground',
+  open: 'bg-muted text-muted-foreground',
+  cancelled: 'bg-muted text-muted-foreground',
+  not_order: 'bg-muted text-muted-foreground',
+};
+const warn = 'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-200';
+const feeReasonText: Record<string, string> = {
+  missing_distance: 'Distância a medir',
+  city_not_in_policy: 'Cidade fora da tabela',
+  manual: 'Taxa manual',
+};
+
+export function weeklyDayLabel(date: string) {
+  return date.slice(8, 10) + '/' + date.slice(5, 7);
+}
+function km(meters: number | null) {
+  return meters === null ? '–' : (meters / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' km';
+}
+function percent(basisPoints: number | null) {
+  return basisPoints === null ? '–' : (basisPoints / 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
+}
+function Pill({ className, children }: { className: string; children: ReactNode }) {
+  return <span className={'mr-1 mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ' + className}>{children}</span>;
+}
+function Row({ label, hint, value, strong, minus }: { label: string; hint?: string; value: string; strong?: boolean; minus?: boolean }) {
+  return <div className={'flex justify-between gap-3 py-2 ' + (strong ? 'border-t-2 border-foreground font-semibold' : 'border-t first:border-t-0')}>
+    <div className="flex min-w-0 flex-col"><span>{label}</span>{hint && <small className="text-xs text-muted-foreground">{hint}</small>}</div>
+    <div className={'whitespace-nowrap text-right font-mono tabular-nums ' + (minus ? 'text-destructive' : '')}>{value}</div>
+  </div>;
+}
+
+function StopNotes({ stop }: { stop: WeeklyStopResult }) {
+  return <>
+    <Pill className={tone[stop.classification]}>
+      {stop.classification === 'paid_elsewhere'
+        ? (stop.paidElsewhereOn ? 'Taxa paga em ' + weeklyDayLabel(stop.paidElsewhereOn) : 'Taxa paga em outro fechamento')
+        : weeklyClassificationLabel[stop.classification]}
+    </Pill>
+    {stop.classification === 'failure' && <Pill className={stop.unknownVisit ? warn : 'bg-muted text-muted-foreground'}>
+      {stop.unknownVisit ? 'Ir ao local: a confirmar' : 'Não foi até o local'}</Pill>}
+    {stop.payable && stop.feeReason && (stop.feeCents === null || stop.feeReason === 'manual') &&
+      <Pill className={stop.feeCents === null ? warn : 'bg-muted text-muted-foreground'}>{feeReasonText[stop.feeReason] ?? 'Taxa a confirmar'}</Pill>}
+    {stop.distanceNeedsReview && <Pill className={warn}>Distância a conferir</Pill>}
+  </>;
+}
+
+export function WeeklyStatementView({ statement, title, frozen, stopActions, footer }: {
+  statement: WeeklyStatement;
+  title: string;
+  frozen: boolean;
+  stopActions?: (stop: WeeklyStopResult) => ReactNode;
+  footer?: ReactNode;
+}) {
+  const t = statement.totals;
+  const policy = WEEKLY_POLICY_V1;
+  const target = Math.round(policy.bonusTargetBasisPoints / 100);
+  const banner = statement.provisional
+    ? `Extrato provisório: ${t.pendingFees} entrega(s) sem taxa definida e ${t.unknownVisits} falha(s) sem confirmar se o entregador foi até o local. O saldo muda quando forem fechadas.`
+    : frozen ? `Extrato fechado. Rotas de ${weeklyDayLabel(statement.weekStart)} a ${weeklyDayLabel(statement.weekEnd)}.`
+      : 'Prévia: a semana ainda não foi fechada pelo financeiro.';
+  return <div className="mx-auto flex max-w-3xl flex-col gap-4">
+    <header className="flex flex-col gap-1">
+      <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Sol de Maria · Extrato semanal de entregas</span>
+      <h1 className="text-2xl font-semibold">{title}</h1>
+      <p className="text-sm text-muted-foreground">Semana de {weeklyDayLabel(statement.weekStart)} a {weeklyDayLabel(statement.weekEnd)} · {t.daysWorked} dia(s) trabalhado(s) · origem: {policy.originAddress}</p>
+    </header>
+    <p role="status" className={'rounded-lg px-3 py-2 text-sm ' + (statement.provisional ? warn : 'bg-muted text-muted-foreground')}>{banner}</p>
+
+    <section aria-labelledby="weekly-balance" className="flex flex-col gap-4 rounded-xl border bg-card p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <span id="weekly-balance" className="font-semibold">Saldo a receber</span>
+        <span className="font-mono text-3xl font-semibold tabular-nums text-primary">{displayCents(t.balanceCents)}</span>
+        {t.pendingFees > 0 && <span className="w-full text-xs text-muted-foreground">Soma sem as taxas de {t.pendingFees} entrega(s) que aguardam confirmação.</span>}
+      </div>
+      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {[[String(t.realized), 'Entregas realizadas'], [String(t.failures), 'Falhas'], [String(t.cancelled), 'Cancelada / culpa do cliente'],
+          [percent(t.realizedBasisPoints), `Realizadas (meta ${target}%)`]].map(([value, label]) =>
+          <div key={label} className="flex flex-col-reverse rounded-lg bg-muted p-3"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-mono text-xl font-semibold tabular-nums">{value}</dd></div>)}
+      </dl>
+      <div className="flex flex-col">
+        <Row label="Taxas de entrega" hint={`${t.realized - t.pendingFees} entregas com taxa definida`} value={displayCents(t.feesCents)} />
+        <Row label="Ajuda de custo" hint={`${t.daysWorked} dia(s) × ${displayCents(policy.allowancePerDayCents)}`} value={displayCents(t.allowanceCents)} />
+        <Row label="Bônus de entregas realizadas" value={displayCents(t.bonusCents)} hint={t.targetMet
+          ? `Meta de ${target}% atingida (${percent(t.realizedBasisPoints)}). Proporcional: ${displayCents(policy.weeklyBonusCents)} ÷ ${policy.bonusBaseDays} dias × ${t.bonusDays} dia(s).`
+          : `Meta de ${target}% não atingida (${percent(t.realizedBasisPoints)}).`} />
+        <Row label="Total bruto" value={displayCents(t.grossCents)} strong />
+        {statement.advances.map(advance => <Row key={advance.id} label="Adiantamento" hint={weeklyDayLabel(advance.paidOn) + (advance.note ? ' · ' + advance.note : '')} value={'− ' + displayCents(advance.cents)} minus />)}
+        <Row label="Saldo a receber" value={displayCents(t.balanceCents)} strong />
+      </div>
+    </section>
+
+    {statement.days.map(day => <section key={day.date} aria-labelledby={'weekly-day-' + day.date} className="rounded-xl border bg-card">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-4 py-3">
+        <h3 id={'weekly-day-' + day.date} className="font-semibold">{day.weekday}, {weeklyDayLabel(day.date)}</h3>
+        <span className="font-mono text-xs text-muted-foreground">Rota {day.routeCodes.join(', ')}</span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-sm">
+          <thead><tr className="text-left text-xs text-muted-foreground">
+            <th className="border-b py-2 pl-4 pr-2 font-medium">Pedido</th><th className="border-b px-2 py-2 font-medium">Local</th>
+            <th className="border-b px-2 py-2 text-right font-medium">Distância</th><th className="border-b py-2 pl-2 pr-4 text-right font-medium">Taxa</th>
+          </tr></thead>
+          <tbody>{day.stops.map(stop => <tr key={stop.stopKey} className="align-top">
+            <td className="whitespace-nowrap border-b py-2 pl-4 pr-2 font-mono text-xs">{stop.orderNumber ?? '–'}</td>
+            <td className="border-b px-2 py-2">
+              <span className="block">{[stop.neighborhood, stop.city].filter(Boolean).join(', ') || 'Endereço sem cidade'}</span>
+              <StopNotes stop={stop} />
+              {stopActions?.(stop)}
+            </td>
+            <td className="whitespace-nowrap border-b px-2 py-2 text-right font-mono tabular-nums">{km(stop.distanceMeters)}</td>
+            <td className="whitespace-nowrap border-b py-2 pl-2 pr-4 text-right font-mono tabular-nums">{stop.payable && stop.feeCents === null ? 'a confirmar' : displayCents(stop.feeCents ?? 0)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <div className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 rounded-b-xl bg-muted px-4 py-3 text-sm">
+        <span>{day.realized} realizada(s){day.failures ? `, ${day.failures} falha(s)` : ''}{day.cancelled ? `, ${day.cancelled} cancelada(s)` : ''}{day.open ? `, ${day.open} sem resultado` : ''}</span><span />
+        <span>Taxas do dia{day.pendingFees ? ` (${day.pendingFees} a confirmar)` : ''}</span><span className="text-right font-mono tabular-nums">{displayCents(day.feesCents)}</span>
+        <span>Ajuda de custo</span><span className="text-right font-mono tabular-nums">{displayCents(day.allowanceCents)}</span>
+        <span className="font-semibold">Total do dia</span><span className="text-right font-mono font-semibold tabular-nums">{displayCents(day.totalCents)}</span>
+      </div>
+    </section>)}
+
+    <section aria-labelledby="weekly-rules" className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm">
+      <h2 id="weekly-rules" className="font-semibold">Como o valor é calculado</h2>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {[['Até 7 km', 700], ['Mais de 7 até 15 km', 1200], ['Acima de 15 km', 1500], ['Sen. Canedo, Trindade, Goianira', 2200], ['Abadia de Goiás', 3000]].map(([label, cents]) =>
+          <div key={label} className="flex justify-between gap-2 rounded-lg bg-muted px-3 py-1.5"><span>{label}</span><b className="font-mono">{displayCents(Number(cents))}</b></div>)}
+      </div>
+      <ul className="flex list-disc flex-col gap-1 pl-5">
+        <li>Distância medida no Google Maps, modo moto, da loja até o endereço do cliente (rota mais curta). Faixas de R$ 7, 12 e 15 valem para Goiânia e Aparecida de Goiânia.</li>
+        <li>Ajuda de custo de R$ 30 por dia com ao menos uma entrega paga, independente do número de rotas.</li>
+        <li>Bônus de R$ 150 por semana quando 95% ou mais das entregas são realizadas. Com menos de 5 dias trabalhados, o bônus é proporcional (R$ 150 ÷ 5 × dias).</li>
+        <li>Se o entregador foi até o local, a taxa é paga mesmo com cliente ausente ou recusa, e não conta como falha. Falha é a entrega não realizada em que o entregador não foi até o local. Canceladas ou por culpa do cliente ou do vendedor ficam fora da conta.</li>
+        <li>Um pedido só gera taxa uma vez, mesmo que volte para outra rota.</li>
+      </ul>
+    </section>
+    {footer}
+    <footer className="text-xs text-muted-foreground">Pedidos identificados só pelo número. Valores em reais.</footer>
+  </div>;
+}

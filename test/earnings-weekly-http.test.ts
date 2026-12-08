@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import type { WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
+import type { WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
+import { WEEKLY_BODY_LIMIT, weeklyDriverGet, weeklyStaffGet, weeklyStaffPost } from '../src/lib/server/earnings/weekly-http.ts';
+import { EarningsError } from '../src/lib/server/earnings/transport.ts';
+
+const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
+const BASE = 'https://rota.test';
+type Actor = { role: string };
+
+const context: WeeklyContext = {
+  enabled: true, firstWeek: '2026-11-23',
+  drivers: [{ sourceUid: 'uid-rafael', driverId: DRIVER_ID, name: 'Rafael' }],
+  marks: [], distances: [], advances: [], closings: [], paidBefore: [],
+};
+
+function staff(options: { enabled?: boolean; role?: string; actorError?: EarningsError } = {}) {
+  const log = { actor: [] as string[], routes: 0, rpc: [] as string[], measure: 0 };
+  const deps: WeeklyDeps = {
+    readRoutes: async () => {
+      log.routes++;
+      return [{ id: 'route-a', data: {
+        status: 'completed', driverId: 'uid-rafael', plannedDate: '2026-11-24', driverInfo: { name: 'Rafael' },
+        stops: [{ id: 's1', orderNumber: 'P1', cidade: 'Trindade', deliveryStatus: 'completed' }],
+      } }];
+    },
+    rpc: async <T>(name: string) => { log.rpc.push(name); return (name === 'rota_earnings_weekly_context' ? context : { status: 'ok' }) as T; },
+    measure: async () => { log.measure++; throw new Error('o Maps não devia ser chamado'); },
+  };
+  const http = {
+    enabled: () => options.enabled ?? true,
+    actor: async (_request: Request, action: 'payment:read' | 'payment:write'): Promise<Actor> => {
+      log.actor.push(action);
+      if (options.actorError) throw options.actorError;
+      return { role: options.role ?? 'gestor' };
+    },
+    deps: () => deps,
+  };
+  return { http, log };
+}
+
+const post = (body: string, headers: Record<string, string> = {}) =>
+  new Request(BASE + '/api/financeiro/fechamento-semanal', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+const get = (query: string) => new Request(BASE + '/api/financeiro/fechamento-semanal' + query);
+const saveDraft = JSON.stringify({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-rafael', expectedRevision: 0, close: false });
+
+async function codeOf(response: Response) {
+  return ((await response.json()) as { code?: string }).code;
+}
+
+test('financeiro com a chave desligada responde 404 sem autenticar, ler rotas nem chamar o banco', async () => {
+  for (const response of [await weeklyStaffGet(get('?week=2026-11-23'), staff({ enabled: false }).http), await weeklyStaffPost(post(saveDraft), staff({ enabled: false }).http)]) {
+    assert.equal(response.status, 404);
+    assert.equal(await codeOf(response), 'earnings_weekly_not_found');
+  }
+  const { http, log } = staff({ enabled: false });
+  await weeklyStaffGet(get('?week=2026-11-23'), http);
+  await weeklyStaffPost(post(saveDraft), http);
+  assert.deepEqual(log, { actor: [], routes: 0, rpc: [], measure: 0 });
+});
+
+test('financeiro com semana ausente, fora da segunda ou inválida responde 422 sem ler rotas', async () => {
+  for (const query of ['', '?week=', '?week=2026-11-24', '?week=2026-02-30', '?week=23/11/2026']) {
+    const { http, log } = staff();
+    const response = await weeklyStaffGet(get(query), http);
+    assert.equal(response.status, 422, query);
+    assert.equal(await codeOf(response), 'earnings_invalid_weekly_request');
+    assert.deepEqual(log.actor, ['payment:read']);
+    assert.equal(log.routes, 0);
+  }
+});
+
+test('financeiro lê a semana com cabeçalhos privados e pede só leitura de pagamento', async () => {
+  const { http, log } = staff();
+  const response = await weeklyStaffGet(get('?week=2026-11-23'), http);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store, private');
+  const view = await response.json() as { weekStart: string; drivers: { sourceUid: string }[] };
+  assert.equal(view.weekStart, '2026-11-23');
+  assert.deepEqual(view.drivers.map(driver => driver.sourceUid), ['uid-rafael']);
+  assert.deepEqual(log.actor, ['payment:read']);
+  assert.equal(log.measure, 0);
+});
+
+test('financeiro recusa corpo acima de 8 KB com 413 antes de qualquer leitura', async () => {
+  const big = JSON.stringify({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-rafael', expectedRevision: 0, close: false, pad: 'x'.repeat(WEEKLY_BODY_LIMIT) });
+  for (const request of [post(big), post(big, { 'content-length': String(Buffer.byteLength(big)) })]) {
+    const { http, log } = staff();
+    const response = await weeklyStaffPost(request, http);
+    assert.equal(response.status, 413);
+    assert.equal(await codeOf(response), 'earnings_request_too_large');
+    assert.equal(log.routes, 0);
+    assert.deepEqual(log.rpc, []);
+  }
+});
+
+test('financeiro responde 400 a JSON quebrado e 422 a comando fora do contrato', async () => {
+  const broken = await weeklyStaffPost(post('{"action":'), staff().http);
+  assert.equal(broken.status, 400);
+  for (const body of [
+    JSON.stringify({ action: 'apagar_tudo', weekStart: '2026-11-23' }),
+    JSON.stringify({ action: 'save', weekStart: '2026-11-24', sourceUid: 'uid-rafael', expectedRevision: 0, close: false }),
+    JSON.stringify({ action: 'measure_distances', weekStart: '2026-11-23', limit: 26 }),
+    JSON.stringify({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-rafael', expectedRevision: 0, close: false, extra: true }),
+  ]) {
+    const { http, log } = staff();
+    const response = await weeklyStaffPost(post(body), http);
+    assert.equal(response.status, 422, body);
+    assert.equal(log.routes, 0);
+  }
+});
+
+test('financeiro grava com a permissão de escrita e repassa o papel: gestor não reabre', async () => {
+  const { http, log } = staff();
+  const saved = await weeklyStaffPost(post(saveDraft), http);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(log.actor, ['payment:write']);
+  assert.ok(log.rpc.includes('rota_earnings_weekly_save'));
+
+  const reopen = JSON.stringify({ action: 'reopen', weekStart: '2026-11-23', sourceUid: 'uid-rafael', expectedRevision: 2, reason: 'faltou adiantamento' });
+  const denied = await weeklyStaffPost(post(reopen), staff({ role: 'gestor' }).http);
+  assert.equal(denied.status, 403);
+  assert.equal(await codeOf(denied), 'earnings_access_denied');
+  const allowed = staff({ role: 'socio' });
+  assert.equal((await weeklyStaffPost(post(reopen), allowed.http)).status, 200);
+  assert.ok(allowed.log.rpc.includes('rota_earnings_weekly_reopen'));
+});
+
+test('financeiro sem sessão válida devolve o erro do ator, sem ler rotas', async () => {
+  const { http, log } = staff({ actorError: new EarningsError(401, 'earnings_unauthorized') });
+  const response = await weeklyStaffGet(get('?week=2026-11-23'), http);
+  assert.equal(response.status, 401);
+  assert.equal(await codeOf(response), 'earnings_unauthorized');
+  assert.equal(log.routes, 0);
+});
+
+function driver(enabled = true) {
+  const log = { actor: 0, rpc: [] as { name: string; body: Record<string, unknown> }[] };
+  const http = {
+    enabled: () => enabled,
+    actor: async () => { log.actor++; return { userId: 'driver-1' }; },
+    rpc: () => async <T>(name: string, body: Record<string, unknown>) => { log.rpc.push({ name, body }); return { weeks: [], closing: null } as T; },
+  };
+  return { http, log };
+}
+const driverGet = (query: string) => new Request(BASE + '/api/driver/earnings/semanal' + query);
+
+test('entregador: chave desligada é 404 sem autenticar; semana inválida é 422 sem chamar o banco', async () => {
+  const off = driver(false);
+  const hidden = await weeklyDriverGet(driverGet(''), off.http);
+  assert.equal(hidden.status, 404);
+  assert.equal(await codeOf(hidden), 'earnings_weekly_not_found');
+  assert.deepEqual(off.log, { actor: 0, rpc: [] });
+
+  for (const query of ['?week=2026-11-25', '?week=', '?week=amanha']) {
+    const { http, log } = driver();
+    const response = await weeklyDriverGet(driverGet(query), http);
+    assert.equal(response.status, 422, query);
+    assert.deepEqual(log.rpc, []);
+  }
+});
+
+test('entregador lê só a RPC própria: sem semana pega a última, com semana pega aquela', async () => {
+  const { http, log } = driver();
+  const latest = await weeklyDriverGet(driverGet(''), http);
+  assert.equal(latest.status, 200);
+  assert.equal(latest.headers.get('cache-control'), 'no-store, private');
+  assert.deepEqual(await latest.json(), { weeks: [], closing: null });
+  await weeklyDriverGet(driverGet('?week=2026-11-23'), http);
+  assert.deepEqual(log.rpc, [
+    { name: 'rota_earnings_weekly_driver_read', body: { p_week_start: null } },
+    { name: 'rota_earnings_weekly_driver_read', body: { p_week_start: '2026-11-23' } },
+  ]);
+  assert.equal(log.actor, 2);
+});
+
+test('as rotas do Next ligam os handlers testados às dependências reais', () => {
+  const staffRoute = readFileSync('src/app/api/financeiro/fechamento-semanal/route.ts', 'utf8');
+  assert.match(staffRoute, /weeklyStaffGet\(request, http\)/);
+  assert.match(staffRoute, /weeklyStaffPost\(request, http\)/);
+  assert.match(staffRoute, /enabled: weeklyClosingEnabled, actor: requireStaffEarningsActor, deps: weeklyDeps/);
+  assert.match(staffRoute, /maxDuration = 60/);
+  const driverRoute = readFileSync('src/app/api/driver/earnings/semanal/route.ts', 'utf8');
+  assert.match(driverRoute, /weeklyDriverGet\(request, http\)/);
+  assert.match(driverRoute, /requireEarningsActor\(request, 'statement'\)/);
+  assert.doesNotMatch(driverRoute, /weeklyDeps|readWeeklyRoutes|measure/);
+});

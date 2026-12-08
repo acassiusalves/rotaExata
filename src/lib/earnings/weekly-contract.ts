@@ -1,0 +1,93 @@
+// Contrato compartilhado (tela e servidor) do fechamento semanal.
+import { z } from 'zod';
+import { isRouteDate, MAX_MANUAL_FEE_CENTS, mondayOf, type WeeklyStatement } from './weekly.ts';
+
+export const weekStartSchema = z.string().refine(value => isRouteDate(value) && mondayOf(value) === value, 'weekly_invalid_week_start');
+const routeDate = z.string().refine(isRouteDate);
+const uuid = z.string().uuid();
+const reason = z.string().trim().min(1).max(600);
+const sourceUid = z.string().min(1).max(128).regex(/^[^\s/\\]+$/);
+const stopKey = z.string().min(3).max(300);
+const addressKeyField = z.string().min(3).max(300);
+
+export const weeklyCommandSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('measure_distances'), weekStart: weekStartSchema, limit: z.number().int().min(1).max(25).default(25) }).strict(),
+  z.object({ action: z.literal('set_distance'), weekStart: weekStartSchema, addressKey: addressKeyField, distanceMeters: z.number().int().min(0).max(1000000), reason }).strict(),
+  z.object({
+    action: z.literal('set_mark'), weekStart: weekStartSchema, sourceUid, stopKey,
+    cancelled: z.boolean(), notOrder: z.boolean(), wentToLocation: z.boolean().nullable(),
+    // O comando grava a marcação inteira: a taxa manual (R$ 0,00 a R$ 1.000,00) é nula quando o cliente não a envia.
+    manualFeeCents: z.number().int().min(0).max(MAX_MANUAL_FEE_CENTS).nullable().default(null), reason,
+  }).strict(),
+  z.object({
+    action: z.literal('add_advance'), weekStart: weekStartSchema, sourceUid, paidOn: routeDate,
+    cents: z.number().int().min(1).max(100000000), note: z.string().trim().max(300).nullable(), requestId: uuid,
+  }).strict(),
+  z.object({ action: z.literal('void_advance'), weekStart: weekStartSchema, advanceId: uuid, reason }).strict(),
+  z.object({ action: z.literal('save'), weekStart: weekStartSchema, sourceUid, expectedRevision: z.number().int().min(0), close: z.boolean() }).strict(),
+  z.object({ action: z.literal('reopen'), weekStart: weekStartSchema, sourceUid, expectedRevision: z.number().int().min(1), reason }).strict(),
+]);
+export type WeeklyCommand = z.infer<typeof weeklyCommandSchema>;
+
+export type WeeklyMark = {
+  stopKey: string; driverId: string; cancelled: boolean; notOrder: boolean; wentToLocation: boolean | null;
+  manualFeeCents: number | null; reason: string; updatedAt: string;
+};
+export type AddressDistance = {
+  addressKey: string; distanceMeters: number | null; status: 'measured' | 'failed' | 'manual';
+  travelMode: 'TWO_WHEELER' | 'DRIVE' | 'MANUAL'; cepDivergent: boolean; geocodedCep: string | null; measuredAt: string;
+};
+export type WeeklyAdvanceRow = { id: string; driverId: string; paidOn: string; cents: number; note: string | null; voidedAt: string | null };
+export type WeeklyClosingRow = {
+  id: string; driverId: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement;
+  closedAt: string | null; updatedAt: string;
+  // Já foi fechada alguma vez (inclui a reaberta): continua dona dos pedidos do último extrato salvo.
+  closedBefore?: boolean;
+};
+export type WeeklyContext = {
+  enabled: boolean;
+  firstWeek: string | null;
+  drivers: { sourceUid: string; driverId: string; name: string }[];
+  marks: WeeklyMark[];
+  distances: AddressDistance[];
+  advances: WeeklyAdvanceRow[];
+  closings: WeeklyClosingRow[];
+  // Pedidos pagos em outra semana fechada ou reaberta depois de fechar (antes ou depois desta, até 8 semanas):
+  // não pagam de novo nesta.
+  paidBefore: string[];
+};
+export type WeeklyAddressRow = {
+  addressKey: string; stopKeys: string[]; street: string; cep: string; city: string;
+  distanceMeters: number | null; status: AddressDistance['status'] | 'missing';
+  travelMode: AddressDistance['travelMode'] | null; cepDivergent: boolean;
+};
+export type WeeklyDriverView = {
+  sourceUid: string;
+  driverId: string | null;
+  name: string;
+  statement: WeeklyStatement;
+  frozen: boolean;
+  closing: Omit<WeeklyClosingRow, 'statement' | 'driverId'> | null;
+  marks: WeeklyMark[];
+  advances: WeeklyAdvanceRow[];
+  addresses: WeeklyAddressRow[];
+};
+export type WeeklyWeekView = {
+  weekStart: string; weekEnd: string; enabled: boolean; firstWeek: string | null;
+  drivers: WeeklyDriverView[]; missingDistances: number;
+};
+export type WeeklyDriverPage = {
+  weeks: { weekStart: string; status: 'draft' | 'closed'; balanceCents: number; provisional: boolean; revision: number }[];
+  closing: { weekStart: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement; updatedAt: string; closedAt: string | null } | null;
+};
+
+export const weeklyClassificationLabel: Record<string, string> = {
+  delivered: 'Entregue',
+  visited_absent: 'Foi até o local (taxa paga)',
+  visited_refused: 'Recusada no local (taxa paga)',
+  failure: 'Falha',
+  paid_elsewhere: 'Taxa paga em outra parada',
+  open: 'Sem resultado',
+  cancelled: 'Cancelada / culpa do cliente',
+  not_order: 'Não é pedido',
+};
