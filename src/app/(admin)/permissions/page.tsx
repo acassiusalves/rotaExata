@@ -482,10 +482,16 @@ export default function PermissionsPage() {
                               phone:user.pendingProfile?.profile.phone ?? user.phone ?? ''})}>
                             {user.pendingProfile ? 'Retomar edição do perfil':'Editar perfil'}
                           </Button>
-                          <Button variant="outline" size="sm" onClick={()=>void accountAction(user,'require_password_change')}
-                            disabled={accountBusy || user.userId===userId || (user.role==='admin' && userRole!=='admin')}>
-                            <KeyRound className="mr-1 size-4" />Exigir troca de senha
-                          </Button>
+                          {user.lunaLinked ? (
+                            <p className="self-center text-xs text-muted-foreground">
+                              A senha desta pessoa é a do Luna. Para trocar, ela usa o Luna.
+                            </p>
+                          ) : (
+                            <Button variant="outline" size="sm" onClick={()=>void accountAction(user,'require_password_change')}
+                              disabled={accountBusy || user.userId===userId || (user.role==='admin' && userRole!=='admin')}>
+                              <KeyRound className="mr-1 size-4" />Exigir troca de senha
+                            </Button>
+                          )}
                           <Button variant="ghost" size="sm" onClick={()=>void accountAction(user,'revoke_sessions')}
                             disabled={accountBusy || user.userId===userId || (user.role==='admin' && userRole!=='admin')}>Encerrar sessões</Button>
                           <Button variant="ghost" size="sm" onClick={()=>void accountAction(user,user.active?'set_inactive':'set_active')}

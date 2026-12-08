@@ -13,6 +13,7 @@ import { EarningsError,earningsErrorResponse,earningsRpc,readJsonBody } from '..
 
 const sourceBinding=z.object({
   sourceProject:z.string(),sourceDocumentId:routeDocumentId,sourceProvisionId:z.string().uuid().optional(),
+  sourceUid:z.string().min(1).max(128).optional(),
 });
 const authoritySchema=z.enum(['firebase','supabase']);
 const targetSchema=sourceBinding.extend({authority:authoritySchema});
@@ -127,7 +128,7 @@ async function listStaffDirectory(db:Firestore,value:unknown,sourceProject:strin
       !source.get('nativeDriverProvisioningId');
     const name=proven ? source?.get('displayName') || source?.get('name'):undefined;
     const phone=proven ? source?.get('phone'):undefined;
-    return {...row,sourceRevision:proven ? staffRouteRevision(source!.updateTime) ?? null:null,
+    return {...row,lunaLinked:Boolean(sourceIdentity.sourceUid),sourceRevision:proven ? staffRouteRevision(source!.updateTime) ?? null:null,
       name:typeof name==='string' ? name:row.name,phone:typeof phone==='string' ? phone:row.phone};
   })};
 }
