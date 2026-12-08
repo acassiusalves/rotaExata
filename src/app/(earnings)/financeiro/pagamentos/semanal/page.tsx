@@ -1,15 +1,19 @@
 'use client';
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { earningsMessage, useEarnings } from '@/components/earnings/earnings-shell';
 import { WeeklyStatementView, weeklyDayLabel } from '@/components/earnings/weekly-statement-view';
 import { displayCents } from '@/lib/driver-statement';
+import { weeklyClosingUiEnabled } from '@/lib/earnings/client';
 import { defaultBrlInput, parseBrlInput } from '@/lib/earnings/currency-input';
 import { addDays, MAX_MANUAL_FEE_CENTS, mondayOf, type WeeklyStopResult } from '@/lib/earnings/weekly';
-import type { WeeklyCommand, WeeklyDriverView, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
-import { parseReaisToCents } from '@/lib/earnings/weekly-money';
+import type { WeeklyAddressRow, WeeklyCommand, WeeklyDriverView, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
+import { parseKmToMeters, parseReaisToCents } from '@/lib/earnings/weekly-money';
 
 const endpoint = '/api/financeiro/fechamento-semanal';
 // Devolve true quando o servidor aceitou o comando (a tela já recebeu a semana nova) e false quando deu erro.
@@ -22,6 +26,7 @@ const weeklyMessages: Record<string, string> = {
   earnings_invalid_weekly_provisional: 'A semana ainda tem taxas a confirmar ou falhas sem confirmação de ida ao local.',
   earnings_weekly_driver_unmapped_conflict: 'Este entregador ainda não tem conta vinculada no financeiro.',
   earnings_weekly_maps_paused: 'O Google Maps não respondeu (chave não configurada, sem permissão ou limite de uso). Nada foi gravado; tente medir de novo em alguns minutos.',
+  earnings_weekly_paid_order_conflict: 'Um pedido deste extrato já foi pago em outro fechamento (outro entregador ou outra semana). Atualize a tela e confira o extrato antes de fechar.',
 };
 function message(error: unknown) {
   const code = (error as { code?: string } | null)?.code;
@@ -40,6 +45,40 @@ function markCommand(driver: WeeklyDriverView, stop: WeeklyStopResult, change: P
     cancelled: mark?.cancelled ?? false, notOrder: mark?.notOrder ?? false, wentToLocation: mark?.wentToLocation ?? null,
     manualFeeCents: mark?.manualFeeCents ?? null, ...change,
   };
+}
+
+// Confirmação em diálogo (com motivo quando a ação pede). Fecha depois do envio: um erro aparece no aviso da tela.
+function ActionDialog({ trigger, title, description, confirmLabel, askReason, busy, onConfirm }: {
+  trigger: ReactNode; title: string; description: string; confirmLabel: string; askReason: boolean; busy: boolean;
+  onConfirm: (reason: string) => Promise<unknown>;
+}) {
+  const reasonId = useId();
+  const [open, setOpen] = useState(false);
+  const [problem, setProblem] = useState('');
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
+    if (askReason && !reason) { setProblem('Informe o motivo.'); return; }
+    if (busy) return;
+    setProblem('');
+    await onConfirm(reason);
+    setOpen(false);
+  }
+  return <Dialog open={open} onOpenChange={next => { if (!busy) { setOpen(next); setProblem(''); } }}>
+    <DialogTrigger asChild>{trigger}</DialogTrigger>
+    <DialogContent>
+      <form onSubmit={submit} noValidate className="space-y-4">
+        <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{description}</DialogDescription></DialogHeader>
+        {askReason && <div className="space-y-1"><Label htmlFor={reasonId}>Motivo</Label>
+          <Input id={reasonId} name="reason" maxLength={600} autoFocus disabled={busy} /></div>}
+        {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
+        <DialogFooter>
+          <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>
+          <Button type="submit" disabled={busy}>{confirmLabel}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>;
 }
 
 function StopMarkForm({ stop, driver, send, busy }: { stop: WeeklyStopResult; driver: WeeklyDriverView; send: Send; busy: boolean }) {
@@ -128,10 +167,10 @@ function AdvancesPanel({ driver, send, frozen, busy }: { driver: WeeklyDriverVie
     <h2 id="weekly-advances" className="font-semibold">Adiantamentos da semana</h2>
     <ul className="space-y-1">{driver.advances.map(advance => <li key={advance.id} className="flex flex-wrap items-center justify-between gap-2">
       <span className={advance.voidedAt ? 'line-through text-muted-foreground' : ''}>{weeklyDayLabel(advance.paidOn)} · {displayCents(advance.cents)}{advance.note ? ' · ' + advance.note : ''}</span>
-      {!advance.voidedAt && !frozen && <Button size="sm" variant="outline" onClick={() => {
-        const reason = window.prompt('Motivo para anular este adiantamento');
-        if (reason?.trim()) void send({ action: 'void_advance', weekStart: driver.statement.weekStart, advanceId: advance.id, reason: reason.trim() });
-      }}>Anular</Button>}
+      {!advance.voidedAt && !frozen && <ActionDialog askReason busy={busy} confirmLabel="Anular adiantamento"
+        title="Anular adiantamento" description={'Anular ' + displayCents(advance.cents) + ' de ' + weeklyDayLabel(advance.paidOn) + '. O valor sai do saldo e fica riscado no histórico.'}
+        trigger={<Button size="sm" variant="outline" disabled={busy}>Anular</Button>}
+        onConfirm={reason => send({ action: 'void_advance', weekStart: driver.statement.weekStart, advanceId: advance.id, reason })} />}
     </li>)}</ul>
     {!frozen && <form onSubmit={add} className="flex flex-wrap items-end gap-2">
       <div className="space-y-1"><Label htmlFor="advance-date">Data</Label>
@@ -144,7 +183,28 @@ function AdvancesPanel({ driver, send, frozen, busy }: { driver: WeeklyDriverVie
   </section>;
 }
 
-function AddressesPanel({ driver, send, frozen }: { driver: WeeklyDriverView; send: Send; frozen: boolean }) {
+function DistanceForm({ driver, row, send, busy }: { driver: WeeklyDriverView; row: WeeklyAddressRow; send: Send; busy: boolean }) {
+  const [problem, setProblem] = useState('');
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const meters = parseKmToMeters(String(data.get('km') ?? ''));
+    const reason = String(data.get('reason') ?? '').trim();
+    if (meters === null) { setProblem('Informe a distância em km, de 0 a 1.000, com vírgula ou ponto nos decimais (exemplo: 6,9).'); return; }
+    if (!reason) { setProblem('Informe como a distância foi conferida.'); return; }
+    setProblem('');
+    if (busy) return;
+    await send({ action: 'set_distance', weekStart: driver.statement.weekStart, addressKey: row.addressKey, distanceMeters: meters, reason });
+  }
+  return <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={save} noValidate>
+    <Input name="km" inputMode="decimal" aria-label="Distância em km" placeholder="km no Maps (moto)" className="w-40" disabled={busy} />
+    <Input name="reason" maxLength={600} aria-label="Como a distância foi conferida" placeholder="Como foi conferido" className="w-64" disabled={busy} />
+    <Button size="sm" type="submit" disabled={busy}>Gravar distância</Button>
+    {problem && <p role="alert" className="basis-full text-destructive">{problem}</p>}
+  </form>;
+}
+
+function AddressesPanel({ driver, send, frozen, busy }: { driver: WeeklyDriverView; send: Send; frozen: boolean; busy: boolean }) {
   const pending = driver.addresses.filter(row => row.status === 'missing' || row.status === 'failed' || row.cepDivergent || row.travelMode === 'DRIVE');
   if (!pending.length || frozen) return null;
   return <section aria-labelledby="weekly-addresses" className="space-y-2 rounded-xl border bg-card p-4 text-sm">
@@ -152,23 +212,18 @@ function AddressesPanel({ driver, send, frozen }: { driver: WeeklyDriverView; se
     <ul className="space-y-2">{pending.map(row => <li key={row.addressKey} className="rounded-md border p-2">
       <p>{row.street}, CEP {row.cep}, {row.city} · {row.status === 'missing' ? 'não medido' : row.status === 'failed' ? 'o Maps não encontrou' :
         (row.distanceMeters! / 1000).toLocaleString('pt-BR') + ' km' + (row.cepDivergent ? ' · CEP divergente' : '') + (row.travelMode === 'DRIVE' ? ' · medido de carro' : '')}</p>
-      <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={event => {
-        event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        const kmValue = Number(String(data.get('km')).replace(',', '.'));
-        if (!Number.isFinite(kmValue) || kmValue < 0) return;
-        void send({ action: 'set_distance', weekStart: driver.statement.weekStart, addressKey: row.addressKey,
-          distanceMeters: Math.round(kmValue * 1000), reason: String(data.get('reason')) });
-      }}>
-        <Input name="km" inputMode="decimal" required placeholder="km no Maps (moto)" className="w-40" />
-        <Input name="reason" required maxLength={600} placeholder="Como foi conferido" className="w-64" />
-        <Button size="sm" type="submit">Gravar distância</Button>
-      </form>
+      <DistanceForm driver={driver} row={row} send={send} busy={busy} />
     </li>)}</ul>
   </section>;
 }
 
+// A chave de interface desligada esconde os links; quem abrir o endereço direto vê o aviso em vez da tela.
 export default function WeeklyClosingPage() {
+  if (!weeklyClosingUiEnabled) return <p className="rounded-lg border p-5 text-sm">O fechamento semanal ainda não está disponível.</p>;
+  return <WeeklyClosingScreen />;
+}
+
+function WeeklyClosingScreen() {
   const { request } = useEarnings();
   const weekId = useId();
   const [week, setWeek] = useState(() => addDays(mondayOf(today()), -7));
@@ -176,12 +231,17 @@ export default function WeeklyClosingPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Semana escolhida agora: resposta que chega depois de trocar de semana (leitura ou comando) é descartada.
+  const currentWeek = useRef(week);
+  useEffect(() => { currentWeek.current = week; }, [week]);
 
   const load = useCallback((signal?: AbortSignal) => {
-    setError('');
+    // Some com a semana anterior na hora: nada da semana antiga fica na tela enquanto a nova carrega.
+    setError(''); setView(null);
+    const stale = () => signal?.aborted || currentWeek.current !== week;
     request<WeeklyWeekView>(endpoint + '?week=' + week, { signal })
-      .then(result => { if (!signal?.aborted) setView(result); })
-      .catch(reason => { if (!signal?.aborted) { setView(null); setError(message(reason)); } });
+      .then(result => { if (!stale()) setView(result); })
+      .catch(reason => { if (!stale()) { setView(null); setError(message(reason)); } });
   }, [request, week]);
   useEffect(() => {
     const controller = new AbortController();
@@ -191,8 +251,14 @@ export default function WeeklyClosingPage() {
 
   const send = useCallback<Send>(async command => {
     setBusy(true); setError('');
-    try { setView(await request<WeeklyWeekView>(endpoint, { method: 'POST', body: JSON.stringify(command) })); return true; }
-    catch (reason) { setError(message(reason)); return false; }
+    try {
+      const result = await request<WeeklyWeekView>(endpoint, { method: 'POST', body: JSON.stringify(command) });
+      if (currentWeek.current === command.weekStart) setView(result);
+      return true;
+    } catch (reason) {
+      if (currentWeek.current === command.weekStart) setError(message(reason));
+      return false;
+    }
     finally { setBusy(false); }
   }, [request]);
 
@@ -202,9 +268,12 @@ export default function WeeklyClosingPage() {
       <div><h1 className="text-2xl font-semibold tracking-tight">Fechamento semanal</h1>
         <p className="mt-1 text-sm text-muted-foreground">Taxas, ajuda de custo, bônus e adiantamentos de segunda a domingo.</p></div>
       <div className="space-y-1"><Label htmlFor={weekId}>Semana (qualquer dia)</Label>
-        <Input id={weekId} type="date" value={week} onChange={event => event.target.value && setWeek(mondayOf(event.target.value))} /></div>
+        <Input id={weekId} type="date" value={week} disabled={busy} onChange={event => event.target.value && setWeek(mondayOf(event.target.value))} /></div>
     </div>
-    {error && <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm">{error}</p>}
+    {error && <div role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm">
+      <p>{error}</p>
+      {!view && <Button variant="outline" size="sm" className="mt-2" onClick={() => load()}>Tentar novamente</Button>}
+    </div>}
     {!view && !error && <p role="status" className="text-sm text-muted-foreground">Carregando semana…</p>}
     {view && !view.enabled && <p className="rounded-lg border p-5 text-sm">O fechamento semanal está desligado para esta operação.</p>}
     {view?.enabled && <>
@@ -221,13 +290,15 @@ export default function WeeklyClosingPage() {
         <div className="flex flex-wrap gap-2">
           {!driver.frozen && <Button size="sm" variant="outline" disabled={busy || !driver.driverId}
             onClick={() => void send({ action: 'save', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing?.revision ?? 0, close: false })}>Salvar prévia para o entregador</Button>}
-          {!driver.frozen && <Button size="sm" disabled={busy || !driver.driverId || driver.statement.provisional}
-            onClick={() => { if (window.confirm('Fechar a semana congela o extrato de ' + driver.name + '. Continuar?'))
-              void send({ action: 'save', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing?.revision ?? 0, close: true }); }}>Fechar semana</Button>}
-          {driver.frozen && driver.closing && <Button size="sm" variant="outline" disabled={busy} onClick={() => {
-            const reason = window.prompt('Motivo para reabrir a semana');
-            if (reason?.trim()) void send({ action: 'reopen', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing!.revision, reason: reason.trim() });
-          }}>Reabrir semana</Button>}
+          {!driver.frozen && <ActionDialog askReason={false} busy={busy} confirmLabel="Fechar semana" title={'Fechar a semana de ' + driver.name}
+            description={'O extrato fica congelado e aparece como fechado para o entregador. O servidor recalcula na hora de fechar; o saldo exibido agora é '
+              + displayCents(driver.statement.totals.balanceCents) + '. Se algo mudou desde a última atualização, o extrato fechado mostra o valor recalculado.'}
+            trigger={<Button size="sm" disabled={busy || !driver.driverId || driver.statement.provisional}>Fechar semana</Button>}
+            onConfirm={() => send({ action: 'save', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing?.revision ?? 0, close: true })} />}
+          {driver.frozen && driver.closing && <ActionDialog askReason busy={busy} confirmLabel="Reabrir semana" title={'Reabrir a semana de ' + driver.name}
+            description="A semana volta a ser prévia e pode ser alterada. Só administrador ou sócio pode reabrir; o motivo fica no histórico."
+            trigger={<Button size="sm" variant="outline" disabled={busy}>Reabrir semana</Button>}
+            onConfirm={reason => send({ action: 'reopen', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing!.revision, reason })} />}
         </div>
         <WeeklyStatementView statement={driver.statement} title={driver.name} frozen={driver.frozen}
           stopActions={driver.frozen || !driver.driverId ? undefined : stop => <>
@@ -235,7 +306,7 @@ export default function WeeklyClosingPage() {
             <ManualFeeForm stop={stop} driver={driver} send={send} busy={busy} />
           </>}
           footer={<>
-            <AddressesPanel driver={driver} send={send} frozen={driver.frozen} />
+            <AddressesPanel driver={driver} send={send} frozen={driver.frozen} busy={busy} />
             {driver.driverId && <AdvancesPanel key={driver.sourceUid + '|' + driver.statement.weekStart} driver={driver} send={send} frozen={driver.frozen} busy={busy} />}
           </>} />
       </>}

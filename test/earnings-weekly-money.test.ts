@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseReaisToCents } from '../src/lib/earnings/weekly-money.ts';
+import { parseKmToMeters, parseReaisToCents } from '../src/lib/earnings/weekly-money.ts';
 
 test('reais no formato brasileiro viram centavos inteiros', () => {
   const accepted: [string, number][] = [
@@ -21,4 +21,14 @@ test('vazio, negativo, mais de duas casas, não numérico e ponto ambíguo dão 
     '1234567890123', '9'.repeat(30),
   ];
   for (const text of rejected) assert.equal(parseReaisToCents(text), null, JSON.stringify(text));
+});
+
+test('km digitado vira metros inteiros; separador de milhar, negativo e acima de 1.000 km dão null', () => {
+  const accepted: [string, number][] = [
+    ['12', 12000], ['12,5', 12500], ['12.5', 12500], ['0,85', 850], ['7,000', 7000], ['6,9', 6900], ['15,001', 15001],
+    ['0', 0], [' 11,4 km ', 11400], ['3KM', 3000], ['1000', 1000000], ['1.234', 1234],
+  ];
+  for (const [text, meters] of accepted) assert.equal(parseKmToMeters(text), meters, JSON.stringify(text));
+  const rejected = ['', 'km', '1.234,5', '1,234.5', '-3', '12,', ',5', '12,3456', '1000,001', '10000', 'doze', '12 5', '1e3'];
+  for (const text of rejected) assert.equal(parseKmToMeters(text), null, JSON.stringify(text));
 });
