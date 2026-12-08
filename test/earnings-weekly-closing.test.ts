@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { weeklyCommandSchema, type WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDayOf, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
-import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
+import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
 // 2026-11-24 00:00 em São Paulo = 03:00Z
@@ -652,4 +652,25 @@ test('medir usa o ponto da rota e marca para conferir quando a rota tinha alerta
   assert.deepEqual(measured, [{ lat: -16.7301, lng: -49.2489 }, { lat: -16.74, lng: -49.26 }]);
   const saves = calls.filter(call => call.name === 'rota_earnings_weekly_save_distance').map(call => [call.body.p_address_key, call.body.p_cep_divergent]);
   assert.deepEqual(saves, [['rua 9|74000000', false], ['rua 10|74000010', true]]);
+});
+
+// ---- "Ver no mapa": trajeto até a parada com o mesmo destino da medição ----
+test('trajeto da parada usa o ponto da rota, aponta a mais curta e mostra a distância gravada', async () => {
+  const stops: RawStop[] = [{ id: 't1', orderNumber: 'P4994', cidade: 'Goiânia', rua: 'Avenida Mangabeiras', complemento: 'Qd.03 Lt.25', bairro: 'Residencial Forteville',
+    cep: '74370-723', deliveryStatus: 'completed', lat: -16.737835, lng: -49.3706847 }];
+  const ctx = pairContext({ distances: [{ addressKey: 'avenida mangabeiras|74370723', distanceMeters: 14800, status: 'measured', travelMode: 'TWO_WHEELER', cepDivergent: false, geocodedCep: null, measuredAt: '2026-12-08T22:30:00Z' }] });
+  const traced: unknown[] = [];
+  const deps = { ...pairDeps([driverRoute('lns-0431-b', 'uid-ana', 'Ana Lima', '2026-11-24', stops)], ctx),
+    trace: async (address: { point?: unknown }) => { traced.push(address.point); return { status: 'traced' as const, travelMode: 'TWO_WHEELER' as const,
+      destination: { lat: -16.737835, lng: -49.3706847 }, destinationSource: 'route_point' as const, failure: null,
+      routes: [{ distanceMeters: 15300, durationSeconds: 1560, encodedPolyline: 'abc' }, { distanceMeters: 14800, durationSeconds: 1710, encodedPolyline: 'def' }] }; } };
+  const trace = await traceWeeklyStop(deps, '2026-11-23', 'lns-0431-b|id:t1');
+  assert.deepEqual(traced, [{ lat: -16.737835, lng: -49.3706847 }]);
+  assert.equal(trace.shortestIndex, 1);
+  assert.equal(trace.orderNumber, 'P4994');
+  assert.equal(trace.address, 'Avenida Mangabeiras, Qd.03 Lt.25 · Residencial Forteville · Goiânia · CEP 74370-723');
+  assert.deepEqual(trace.measured, { distanceMeters: 14800, status: 'measured', travelMode: 'TWO_WHEELER' });
+  await assert.rejects(traceWeeklyStop(deps, '2026-11-23', 'outra|id:x'), /earnings_weekly_stop_not_found/);
+  const down = { ...deps, trace: async () => ({ status: 'failed' as const, travelMode: 'TWO_WHEELER' as const, destination: null, destinationSource: 'route_point' as const, routes: [], failure: 'maps_unavailable' }) };
+  await assert.rejects(traceWeeklyStop(down, '2026-11-23', 'lns-0431-b|id:t1'), /earnings_weekly_maps_paused/);
 });

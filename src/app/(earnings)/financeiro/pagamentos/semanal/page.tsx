@@ -9,12 +9,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { earningsMessage, useEarnings } from '@/components/earnings/earnings-shell';
+import { WeeklyRouteDialog } from '@/components/earnings/weekly-route-dialog';
 import { WeeklyStatementView, weeklyDayLabel } from '@/components/earnings/weekly-statement-view';
 import { displayCents } from '@/lib/driver-statement';
 import { weeklyClosingUiEnabled } from '@/lib/earnings/client';
 import { defaultBrlInput, parseBrlInput } from '@/lib/earnings/currency-input';
 import { addDays, MAX_MANUAL_FEE_CENTS, mondayOf, type WeeklyStopResult } from '@/lib/earnings/weekly';
-import type { WeeklyAddressRow, WeeklyCommand, WeeklyDriverView, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
+import type { WeeklyAddressRow, WeeklyCommand, WeeklyDriverView, WeeklyRouteTrace, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
 import { parseKmToMeters, parseReaisToCents } from '@/lib/earnings/weekly-money';
 
 const endpoint = '/api/financeiro/fechamento-semanal';
@@ -28,6 +29,7 @@ const weeklyMessages: Record<string, string> = {
   earnings_invalid_weekly_provisional: 'A semana ainda tem taxas a confirmar ou falhas sem confirmação de ida ao local.',
   earnings_weekly_driver_unmapped_conflict: 'Este entregador ainda não tem conta vinculada no financeiro.',
   earnings_weekly_maps_paused: 'O Google Maps não respondeu (chave não configurada, sem permissão ou limite de uso). Nada foi gravado; tente medir de novo em alguns minutos.',
+  earnings_weekly_stop_not_found: 'Esta parada saiu da semana. Atualize a tela.',
   earnings_weekly_paid_order_conflict: 'Um pedido deste extrato já foi pago em outro fechamento (outro entregador ou outra semana). Atualize a tela e confira o extrato antes de fechar.',
 };
 function message(error: unknown) {
@@ -274,6 +276,10 @@ function WeeklyClosingScreen() {
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [mapStop, setMapStop] = useState<{ weekStart: string; stop: WeeklyStopResult } | null>(null);
+  const loadTrace = useCallback(() => mapStop
+    ? request<WeeklyRouteTrace>(endpoint + '/trajeto?week=' + mapStop.weekStart + '&stopKey=' + encodeURIComponent(mapStop.stop.stopKey))
+    : Promise.reject(new Error('sem parada')), [request, mapStop]);
   // Semana escolhida agora: resposta que chega depois de trocar de semana (leitura ou comando) é descartada.
   const currentWeek = useRef(week);
   useEffect(() => { currentWeek.current = week; }, [week]);
@@ -344,6 +350,7 @@ function WeeklyClosingScreen() {
             onConfirm={reason => send({ action: 'reopen', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing!.revision, reason })} />}
         </div>
         <WeeklyStatementView statement={driver.statement} title={driver.name} frozen={driver.frozen} stopDetails={driver.stopDetails}
+          onShowMap={stop => setMapStop({ weekStart: view.weekStart, stop })}
           stopActions={driver.frozen || !driver.driverId ? undefined : stop => <StopActionsMenu stop={stop} driver={driver} send={send} busy={busy} />}
           footer={<>
             <AddressesPanel driver={driver} send={send} frozen={driver.frozen} busy={busy} />
@@ -351,5 +358,9 @@ function WeeklyClosingScreen() {
           </>} />
       </>}
     </>}
+    <WeeklyRouteDialog open={!!mapStop} onOpenChange={open => { if (!open) setMapStop(null); }}
+      requestKey={mapStop ? mapStop.weekStart + '|' + mapStop.stop.stopKey : ''}
+      title={'Trajeto até ' + (mapStop?.stop.orderNumber ? 'o pedido ' + mapStop.stop.orderNumber : 'a parada')}
+      load={loadTrace} formatError={message} />
   </section>;
 }

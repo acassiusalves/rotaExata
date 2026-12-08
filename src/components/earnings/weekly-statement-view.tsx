@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import { MessageSquare } from 'lucide-react';
+import { MapPin, MessageSquare } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { foldText, WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { weeklyClassificationLabel, type WeeklyStopDetail } from '@/lib/earnings/weekly-contract';
 
 const tone: Record<WeeklyStopResult['classification'], string> = {
@@ -55,7 +55,12 @@ function StopNotes({ stop }: { stop: WeeklyStopResult }) {
   </>;
 }
 
-export function WeeklyStatementView({ statement, title, frozen, stopActions, stopDetails, footer }: {
+// Só parada de cidade cobrada por distância (Goiânia e Aparecida) tem trajeto a conferir.
+export function stopOnDistanceMap(stop: WeeklyStopResult) {
+  return !!stop.city && (WEEKLY_POLICY_V1.distanceCities as readonly string[]).includes(foldText(stop.city));
+}
+
+export function WeeklyStatementView({ statement, title, frozen, stopActions, stopDetails, onShowMap, footer }: {
   statement: WeeklyStatement;
   title: string;
   frozen: boolean;
@@ -63,6 +68,8 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
   stopActions?: (stop: WeeklyStopResult) => ReactNode;
   // Cliente, endereço completo e observação do entregador: só a tela do financeiro passa.
   stopDetails?: Record<string, WeeklyStopDetail>;
+  // Botão "Ver no mapa" (trajeto da loja até a parada): só a tela do financeiro passa.
+  onShowMap?: (stop: WeeklyStopResult) => void;
   footer?: ReactNode;
 }) {
   const t = statement.totals;
@@ -123,6 +130,11 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
               <td className="border-b px-2 py-2">
                 {detail?.customerName && <span className="block font-medium">{detail.customerName}</span>}
                 <span className={'block ' + (detail ? 'text-xs text-muted-foreground' : '')}>{detail?.address ?? place}</span>
+                {onShowMap && stopOnDistanceMap(stop) && <button type="button" onClick={() => onShowMap(stop)}
+                  className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-2 hover:underline"
+                  aria-label={'Ver no mapa o trajeto até ' + (stop.orderNumber ?? 'a parada')}>
+                  <MapPin className="size-3.5" aria-hidden="true" /> Ver no mapa
+                </button>}
                 {detail?.driverNotes && <p className="mt-1.5 flex gap-1.5 rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground">
                   <MessageSquare className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                   <span className="whitespace-pre-wrap"><span className="text-foreground">Observação do entregador:</span> {detail.driverNotes}</span>

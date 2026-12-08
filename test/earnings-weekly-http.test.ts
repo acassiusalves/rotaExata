@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
 import type { WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
-import { WEEKLY_BODY_LIMIT, weeklyDriverGet, weeklyStaffGet, weeklyStaffPost } from '../src/lib/server/earnings/weekly-http.ts';
+import { WEEKLY_BODY_LIMIT, weeklyDriverGet, weeklyStaffGet, weeklyStaffPost, weeklyStaffTrace } from '../src/lib/server/earnings/weekly-http.ts';
 import { EarningsError } from '../src/lib/server/earnings/transport.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
@@ -186,4 +186,25 @@ test('as rotas do Next ligam os handlers testados às dependências reais', () =
   assert.match(driverRoute, /weeklyDriverGet\(request, http\)/);
   assert.match(driverRoute, /requireEarningsActor\(request, 'statement'\)/);
   assert.doesNotMatch(driverRoute, /weeklyDeps|readWeeklyRoutes|measure/);
+});
+
+test('trajeto: chave desligada é 404 sem autenticar; parada ou semana inválida é 422; lê com permissão de leitura', async () => {
+  const off = staff({ enabled: false });
+  const offResponse = await weeklyStaffTrace(get('/trajeto?week=2026-11-23&stopKey=route-a%7Cid%3As1'), off.http);
+  assert.equal(offResponse.status, 404);
+  assert.deepEqual(off.log.actor, []);
+  for (const query of ['/trajeto?week=2026-11-25&stopKey=route-a%7Cid%3As1', '/trajeto?week=2026-11-23', '/trajeto?week=2026-11-23&stopKey=' + 'x'.repeat(401)]) {
+    const { http, log } = staff();
+    const response = await weeklyStaffTrace(get(query), http);
+    assert.equal(response.status, 422);
+    assert.equal(log.routes, 0);
+  }
+  const { http, log } = staff();
+  const response = await weeklyStaffTrace(get('/trajeto?week=2026-11-23&stopKey=route-a%7Cid%3Anao-existe'), http);
+  assert.equal(response.status, 404);
+  assert.equal(await codeOf(response), 'earnings_weekly_stop_not_found');
+  assert.deepEqual(log.actor, ['payment:read']);
+  const route = readFileSync('src/app/api/financeiro/fechamento-semanal/trajeto/route.ts', 'utf8');
+  assert.match(route, /weeklyStaffTrace\(request, http\)/);
+  assert.match(route, /enabled: weeklyClosingEnabled, actor: requireStaffEarningsActor, deps: weeklyDeps/);
 });
