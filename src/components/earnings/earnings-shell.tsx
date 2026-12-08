@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EarningsMfa } from './earnings-mfa';
+import {lunaAppUrl} from '@/lib/staff/luna-links';
 import { nativeEarningsEnabled,weeklyClosingUiEnabled } from '@/lib/earnings/client';
 import { NativeSessionProvider,useNativeSession } from '@/components/providers/native-session-provider';
 import { EarningsRequestError } from '@/lib/earnings/session-request';
@@ -59,7 +60,16 @@ export function useEarnings() {
   return value;
 }
 
-function SignIn({client,portal,returnTo,staffLogin}:{client:SupabaseClient;portal:boolean;returnTo?:string;staffLogin?:boolean}) {
+const LUNA_TEAM_LINE='Equipe do Luna: use a mesma senha do Luna. Para trocar, use o Luna.';
+
+function LunaTeamLine() {
+  const href=lunaAppUrl('/esqueceu-senha');
+  const [lead]=LUNA_TEAM_LINE.split('use o Luna.');
+  return <p className="text-center text-sm text-muted-foreground">{lead}{href ?
+    <a href={href} target="_blank" rel="noopener noreferrer" className="underline">use o Luna</a> : 'use o Luna'}.</p>;
+}
+
+function SignIn({client,portal,returnTo,staffLogin,driver}:{client:SupabaseClient;portal:boolean;returnTo?:string;staffLogin?:boolean;driver?:boolean}) {
   const pathname=usePathname();
   const returnPath=accountReturnPath(returnTo ?? pathname);
   const [busy,setBusy] = useState(false);
@@ -99,6 +109,7 @@ function SignIn({client,portal,returnTo,staffLogin}:{client:SupabaseClient;porta
     <Button className="w-full" disabled={busy}>{busy ? 'Entrando…' : 'Entrar'}</Button>
     {portal && unverified && <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={()=>void resend()}>Reenviar confirmação</Button>}
     <Link href={"/driver/conta?next="+encodeURIComponent(returnPath)} className="block text-center text-sm text-muted-foreground underline">Esqueci minha senha</Link>
+    {portal && (staffLogin || !driver) && <LunaTeamLine />}
     {portal && !staffLogin && <Link href="/driver/conta?primeiro=1" className="block text-center text-sm text-muted-foreground underline">Primeiro acesso do motorista</Link>}
     {portal && !nativeStaffEnabled && <Link href="/login?admin=1" className="block text-center text-sm text-muted-foreground underline">Acesso administrativo</Link>}
   </form>;
@@ -133,7 +144,7 @@ function EarningsShellView({children,driver=false,portal=false,returnTo,staffLog
     <main className="mx-auto max-w-6xl px-4 py-6">
       {exitNotice}
       {loading ? <p role="status">Carregando sessão…</p> : !client ? <p role="status">{portal?'RotaExata indisponível neste ambiente.':'Financeiro indisponível neste ambiente.'}</p> :
-        !userId ? <SignIn client={client} portal={portal} returnTo={returnTo} staffLogin={staffLogin} /> :
+        !userId ? <SignIn client={client} portal={portal} returnTo={returnTo} staffLogin={staffLogin} driver={driver} /> :
         !ready && failed ? <div role="alert" className="space-y-2 text-sm">
           <p>A verificação da sessão está indisponível.</p>
           <Button variant="outline" onClick={() => void leave()}>Entrar novamente</Button>
