@@ -41,6 +41,8 @@ export type WeeklyAdvanceRow = { id: string; driverId: string; paidOn: string; c
 export type WeeklyClosingRow = {
   id: string; driverId: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement;
   closedAt: string | null; updatedAt: string;
+  // Já foi fechada alguma vez (inclui a reaberta): continua dona dos pedidos do último extrato salvo.
+  closedBefore?: boolean;
 };
 export type WeeklyContext = {
   enabled: boolean;
@@ -50,6 +52,8 @@ export type WeeklyContext = {
   distances: AddressDistance[];
   advances: WeeklyAdvanceRow[];
   closings: WeeklyClosingRow[];
+  // Pedidos pagos em outra semana fechada ou reaberta depois de fechar (antes ou depois desta, até 8 semanas):
+  // não pagam de novo nesta.
   paidBefore: string[];
 };
 export type WeeklyAddressRow = {

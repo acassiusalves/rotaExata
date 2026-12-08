@@ -43,7 +43,7 @@ function StopNotes({ stop }: { stop: WeeklyStopResult }) {
   return <>
     <Pill className={tone[stop.classification]}>
       {stop.classification === 'paid_elsewhere'
-        ? (stop.paidElsewhereOn ? 'Taxa paga em ' + weeklyDayLabel(stop.paidElsewhereOn) : 'Taxa paga em semana anterior')
+        ? (stop.paidElsewhereOn ? 'Taxa paga em ' + weeklyDayLabel(stop.paidElsewhereOn) : 'Taxa paga em outro fechamento')
         : weeklyClassificationLabel[stop.classification]}
     </Pill>
     {stop.classification === 'failure' && <Pill className={stop.unknownVisit ? warn : 'bg-muted text-muted-foreground'}>

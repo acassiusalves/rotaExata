@@ -1,5 +1,5 @@
 // Orquestra a semana: rotas do Firestore + marcações, distâncias, adiantamentos e fechamentos do Supabase.
-import { addDays, computeWeeklyStatement, mondayOf, type WeeklyStatement } from '../../earnings/weekly.ts';
+import { addDays, computeWeeklyStatement, mondayOf, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import type {
   WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyWeekView,
@@ -13,13 +13,23 @@ export type WeeklyDeps = {
   readRoutes: (weekStart: string) => Promise<WeeklyRouteDoc[]>;
   rpc: WeeklyRpc;
   measure: (address: DistanceAddress) => Promise<DistanceMeasurement>;
+  now?: () => number;
 };
 type LoadedWeek = { weekStart: string; source: WeeklySourceDriver[]; context: WeeklyContext };
 
-function addressRows(source: WeeklySourceDriver, context: WeeklyContext): WeeklyAddressRow[] {
+// Só parada que paga pela faixa de distância (Goiânia e Aparecida) e não tem taxa manual precisa do Maps. Cidade de
+// taxa fixa, cidade fora da tabela e parada que não paga não gastam chamada nem aparecem em "Endereços para revisar".
+function needsDistance(stop: WeeklyStopResult): boolean {
+  return stop.payable && (stop.feeReason === 'distance_band' || stop.feeReason === 'missing_distance');
+}
+
+// Endereços do entregador ao vivo que dependem de distância; entregador com semana fechada (sem extrato ao vivo) não tem.
+function addressRows(source: WeeklySourceDriver, statement: WeeklyStatement | undefined, context: WeeklyContext): WeeklyAddressRow[] {
+  if (!statement) return [];
+  const wanted = new Set(statement.days.flatMap(day => day.stops).filter(needsDistance).map(stop => stop.stopKey));
   const rows = new Map<string, WeeklyAddressRow>();
   for (const stop of source.stops) {
-    if (!stop.addressKey || !stop.street || !stop.cep || !stop.city) continue;
+    if (!wanted.has(stop.stopKey) || !stop.addressKey || !stop.street || !stop.cep || !stop.city) continue;
     const row = rows.get(stop.addressKey);
     if (row) { row.stopKeys.push(stop.stopKey); continue; }
     const distance = context.distances.find(item => item.addressKey === stop.addressKey);
@@ -71,22 +81,29 @@ function payableStops(statement: WeeklyStatement) {
   return statement.days.flatMap(day => day.stops).filter(stop => stop.payable && stop.orderKey);
 }
 
+type FrozenClaim = { paidOn: string | null; ownerUid: string | null; closed: boolean };
+
 // Extratos ao vivo da semana (por sourceUid), sem entregador com semana fechada. Cada pedido paga uma vez só
 // entre todos os entregadores: o extrato fechado de outro entregador e o vencedor entre os ao vivo ficam com ele.
+// A semana reaberta depois de fechar continua dona dos pedidos do último extrato salvo (o dinheiro já saiu):
+// é recalculada ao vivo para o próprio entregador, mas os outros não ficam com esses pedidos.
 export function liveStatements(loaded: LoadedWeek): Map<string, WeeklyStatement> {
   const { context } = loaded;
   const frozenUids = new Set<string>();
-  const frozenClaims = new Map<string, string | null>();
+  const frozenClaims = new Map<string, FrozenClaim>();
   for (const closing of context.closings) {
-    if (closing.status !== 'closed' || !closing.statement) continue;
-    const uid = context.drivers.find(item => item.driverId === closing.driverId)?.sourceUid;
-    if (uid) frozenUids.add(uid);
+    const owns = closing.status === 'closed' || closing.closedBefore === true;
+    if (!owns || !closing.statement) continue;
+    const uid = context.drivers.find(item => item.driverId === closing.driverId)?.sourceUid ?? null;
+    if (uid && closing.status === 'closed') frozenUids.add(uid);
     const paidOn = new Map<string, string>();
     for (const day of Array.isArray(closing.statement.days) ? closing.statement.days : []) {
       for (const stop of day.stops ?? []) if (stop.payable && stop.orderKey) paidOn.set(stop.orderKey, stop.routeDate);
     }
     for (const orderKey of Array.isArray(closing.statement.paidOrders) ? closing.statement.paidOrders : []) {
-      frozenClaims.set(orderKey, paidOn.get(orderKey) ?? null);
+      // O banco não deixa dois donos; se acontecer, o fechamento fechado vence o reaberto (independe da ordem da lista).
+      if (frozenClaims.get(orderKey)?.closed && closing.status !== 'closed') continue;
+      frozenClaims.set(orderKey, { paidOn: paidOn.get(orderKey) ?? null, ownerUid: uid, closed: closing.status === 'closed' });
     }
   }
 
@@ -108,8 +125,9 @@ export function liveStatements(loaded: LoadedWeek): Map<string, WeeklyStatement>
     const lost = new Map<string, string | null>();
     for (const stop of payableStops(statement)) {
       const orderKey = stop.orderKey!;
-      if (frozenClaims.has(orderKey)) lost.set(orderKey, frozenClaims.get(orderKey) ?? null);
-      else if (winners.get(orderKey)!.sourceUid !== sourceUid) lost.set(orderKey, winners.get(orderKey)!.routeDate);
+      const claim = frozenClaims.get(orderKey);
+      if (claim && claim.ownerUid !== sourceUid) lost.set(orderKey, claim.paidOn);
+      else if (!claim && winners.get(orderKey)!.sourceUid !== sourceUid) lost.set(orderKey, winners.get(orderKey)!.routeDate);
     }
     if (!lost.size) { result.set(sourceUid, statement); continue; }
     const again = statementFor(loaded, loaded.source.find(item => item.sourceUid === sourceUid)!, lost.keys());
@@ -146,7 +164,7 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
       closing: closing ? closingState as WeeklyDriverView['closing'] : null,
       marks: context.marks.filter(mark => driver.stops.some(stop => stop.stopKey === mark.stopKey)),
       advances: context.advances.filter(advance => advance.driverId === driverId),
-      addresses: addressRows(driver, context),
+      addresses: frozen ? [] : addressRows(driver, live.get(driver.sourceUid), context),
     };
   });
   const missing = new Set(drivers.flatMap(driver => driver.addresses.filter(row => row.status === 'missing').map(row => row.addressKey)));
@@ -168,14 +186,19 @@ function driverOf(loaded: LoadedWeek, sourceUid: string) {
   return { source, driverId };
 }
 
+export const MEASURE_BUDGET_MS = 25_000;
+
 export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command: WeeklyCommand): Promise<WeeklyWeekView> {
+  const now = deps.now ?? Date.now;
+  const started = now();
   const loaded = await loadWeek(deps, command.weekStart);
   if (!loaded.context.enabled) throw new EarningsError(503, 'earnings_weekly_paused');
   switch (command.action) {
     case 'measure_distances': {
+      const live = liveStatements(loaded);
       const pending = new Map<string, WeeklyAddressRow & { stop: WeeklySourceDriver['stops'][number] }>();
       for (const driver of loaded.source) {
-        for (const row of addressRows(driver, loaded.context)) {
+        for (const row of addressRows(driver, live.get(driver.sourceUid), loaded.context)) {
           if (row.status !== 'missing' || pending.has(row.addressKey)) continue;
           const stop = driver.stops.find(item => item.stopKey === row.stopKeys[0])!;
           pending.set(row.addressKey, { ...row, stop });
@@ -184,6 +207,9 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
       let saved = 0;
       let mapsDown = false;
       for (const row of [...pending.values()].slice(0, command.limit)) {
+        // Cada medição leva até 24 s (geocodificação e duas rotas de 8 s): depois do orçamento não começa outra, para a
+        // resposta sair dentro do maxDuration da rota (60 s). O que sobrar continua pendente para o próximo clique.
+        if (saved > 0 && now() - started >= MEASURE_BUDGET_MS) break;
         const measured = await deps.measure({
           street: row.street, number: row.stop.number, neighborhood: row.stop.neighborhood, city: row.city, state: row.stop.state, cep: row.cep,
         });
@@ -200,7 +226,9 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
       break;
     }
     case 'set_distance': {
-      const row = loaded.source.flatMap(driver => addressRows(driver, loaded.context)).find(item => item.addressKey === command.addressKey);
+      const live = liveStatements(loaded);
+      const row = loaded.source.flatMap(driver => addressRows(driver, live.get(driver.sourceUid), loaded.context))
+        .find(item => item.addressKey === command.addressKey);
       if (!row) throw new EarningsError(422, 'earnings_invalid_weekly_request');
       await deps.rpc('rota_earnings_weekly_save_distance', {
         p_address_key: row.addressKey, p_street: row.street, p_cep: row.cep.replace(/\D/g, ''), p_city: row.city,

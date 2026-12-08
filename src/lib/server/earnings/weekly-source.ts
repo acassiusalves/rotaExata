@@ -1,6 +1,6 @@
 // Converte documentos de rota do Firestore em paradas da semana (puro, sem I/O).
 import { sourceStopKey, timestampIso } from '../../../../functions/src/earnings-source-adapter.ts';
-import { addDays, addressKey, isRouteDate, routeDayFromInstant, type WeeklyStopInput } from '../../earnings/weekly.ts';
+import { addDays, addressKey, isRouteDate, orderKeyOf, routeDayFromInstant, type WeeklyStopInput } from '../../earnings/weekly.ts';
 import type { AddressDistance, WeeklyMark } from '../../earnings/weekly-contract.ts';
 
 export const WEEKLY_ROUTE_STATUSES = ['dispatched', 'in_progress', 'completed', 'completed_auto'] as const;
@@ -49,14 +49,23 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
     if (routeDate < weekStart || routeDate > weekEnd) continue;
     const driver = drivers.get(driverUid) ?? { sourceUid: driverUid, name: text(record(data.driverInfo).name, 200) ?? 'Entregador sem nome', stops: [] };
     const stops = Array.isArray(data.stops) ? data.stops : [];
+    const orderCounts = new Map<string, number>();
+    for (const value of stops) {
+      const order = orderKeyOf(text(record(value).orderNumber, 60));
+      if (order) orderCounts.set(order, (orderCounts.get(order) ?? 0) + 1);
+    }
     stops.forEach((value, index) => {
       const stop = record(value);
       if (stop.unlinkedAt) return;
+      // Parada sem id, pointCode nem placeId: o pedido único na rota identifica a parada mesmo se a ordem mudar;
+      // só sem pedido (ou com pedido repetido na rota) a chave cai para a posição.
+      const order = orderKeyOf(text(stop.orderNumber, 60));
+      const fallbackKey = order && orderCounts.get(order) === 1 ? 'order:' + order : 'index:' + index;
       const delivery = stop.deliveryStatus === 'completed' || stop.deliveryStatus === 'failed' ? stop.deliveryStatus : 'open';
       const street = text(stop.rua) ?? text(stop.street);
       const cep = text(stop.cep, 20) ?? text(stop.zipCode, 20);
       driver.stops.push({
-        stopKey: route.id + '|' + (sourceStopKey(stop) ?? 'index:' + index),
+        stopKey: route.id + '|' + (sourceStopKey(stop) ?? fallbackKey),
         routeId: route.id,
         routeCode: text(data.code, 40),
         routeDate,

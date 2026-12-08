@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { weeklyCommandSchema, type WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
-import { applyWeeklyCommand, readDriverWeekly, readWeeklyWeek, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
+import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
 // 2026-11-24 00:00 em São Paulo = 03:00Z
@@ -24,6 +24,12 @@ const routes: WeeklyRouteDoc[] = [
   { id: 'route-other-week', data: { status: 'completed', driverId: 'uid-rafael', plannedDate: '2026-11-30', stops: [{ id: 'y', orderNumber: 'P2', deliveryStatus: 'completed' }] } },
 ];
 
+// A rota de Rafael com mais uma entrega paga por distância (Aparecida de Goiânia), para medir dois endereços.
+const extraGoianiaRoutes: WeeklyRouteDoc[] = routes.map(route => route.id !== 'route-a' ? route : { ...route, data: { ...route.data,
+  stops: [...(route.data.stops as Record<string, unknown>[]),
+    { id: 's6', orderNumber: 'P4980', cidade: 'Aparecida de Goiânia', bairro: 'Centro', rua: 'Rua 5', cep: '74900-000', deliveryStatus: 'completed' }],
+} });
+
 function context(overrides: Partial<WeeklyContext> = {}): WeeklyContext {
   return {
     enabled: true, firstWeek: '2026-11-23',
@@ -35,9 +41,9 @@ function context(overrides: Partial<WeeklyContext> = {}): WeeklyContext {
     closings: [], paidBefore: [], ...overrides,
   };
 }
-function deps(ctx: WeeklyContext, calls: { name: string; body: Record<string, unknown> }[] = []): WeeklyDeps {
+function deps(ctx: WeeklyContext, calls: { name: string; body: Record<string, unknown> }[] = [], routeDocs: WeeklyRouteDoc[] = routes): WeeklyDeps {
   return {
-    readRoutes: async () => routes,
+    readRoutes: async () => routeDocs,
     rpc: async <T>(name: string, body: Record<string, unknown>) => {
       calls.push({ name, body });
       return (name === 'rota_earnings_weekly_context' ? ctx : { status: 'ok' }) as T;
@@ -108,7 +114,9 @@ test('leitura da semana calcula ao vivo e marca o extrato provisório quando fal
   assert.equal(driver.statement.totals.pendingFees, 1);
   assert.equal(driver.statement.provisional, true);
   assert.equal(driver.statement.totals.advancesCents, 1000);
-  assert.equal(view.missingDistances, 2);
+  // Senador Canedo tem taxa fixa e P4970 já tem distância: só a parada de Goiânia sem distância espera o Maps.
+  assert.equal(view.missingDistances, 1);
+  assert.deepEqual(driver.addresses.map(row => [row.addressKey, row.status]), [['rua go-2|74663520', 'measured'], ['rua t-30|74215060', 'missing']]);
 });
 
 test('semana fechada devolve o extrato congelado; escopo desligado não lista entregadores', async () => {
@@ -126,10 +134,10 @@ test('semana fechada devolve o extrato congelado; escopo desligado não lista en
 test('medir distâncias grava cada endereço pendente uma vez', async () => {
   const calls: { name: string; body: Record<string, unknown> }[] = [];
   const command = weeklyCommandSchema.parse({ action: 'measure_distances', weekStart: '2026-11-23' });
-  await applyWeeklyCommand(deps(context(), calls), 'gestor', command);
+  await applyWeeklyCommand(deps(context(), calls, extraGoianiaRoutes), 'gestor', command);
   const saved = calls.filter(call => call.name === 'rota_earnings_weekly_save_distance').map(call => call.body.p_address_key);
-  assert.deepEqual(saved, ['rua 10|75250000', 'rua t-30|74215060']);
-  assert.equal(calls.find(call => call.name === 'rota_earnings_weekly_save_distance')?.body.p_cep, '75250000');
+  assert.deepEqual(saved, ['rua t-30|74215060', 'rua 5|74900000']);
+  assert.equal(calls.find(call => call.name === 'rota_earnings_weekly_save_distance')?.body.p_cep, '74215060');
 });
 
 test('fechar semana provisória é recusado; salvar prévia envia o extrato calculado; reabrir exige admin ou sócio', async () => {
@@ -267,6 +275,54 @@ test('pedido pago no extrato fechado de um entregador não é pago de novo; o ex
   assert.equal(bruno.driver.statement.totals.feesCents, 0);
 });
 
+test('semana reaberta depois de fechar continua dona dos pedidos: outro entregador não os recebe enquanto isso', async () => {
+  const routes = [anaRoute('2026-11-23', visitedStop), brunoRoute('2026-11-25', deliveredStop)];
+  const paid = computeWeeklyStatement({
+    weekStart: '2026-11-23', advances: [], paidBefore: [],
+    stops: applyWeeklyOverrides(weeklySourceFromRoutes([routes[0]], '2026-11-23')[0].stops, [], []),
+  });
+  assert.deepEqual(paid.paidOrders, ['P100']);
+  const reopened = (closedBefore: boolean): WeeklyContext['closings'] => [{
+    id: '40000000-0000-4000-8000-0000000000ab', driverId: DRIVER_ANA, status: 'draft', revision: 3, statement: paid,
+    closedAt: null, updatedAt: '2026-11-30T12:00:00Z', closedBefore,
+  }];
+
+  // Prévia que nunca fechou não segura o pedido: quem entregou (Bruno) vence quem só foi ao local (Ana).
+  const draft = await readWeeklyWeek(pairDeps(routes, pairContext({ closings: reopened(false) })), '2026-11-23');
+  assert.equal(pickStop(draft, 'uid-bruno').stop.payable, true);
+  assert.equal(pickStop(draft, 'uid-ana').stop.classification, 'paid_elsewhere');
+
+  const view = await readWeeklyWeek(pairDeps(routes, pairContext({ closings: reopened(true) })), '2026-11-23');
+  const ana = pickStop(view, 'uid-ana');
+  assert.equal(ana.driver.frozen, false);
+  assert.equal(ana.stop.payable, true);
+  assert.deepEqual(ana.driver.statement.paidOrders, ['P100']);
+  const bruno = pickStop(view, 'uid-bruno');
+  assert.equal(bruno.stop.classification, 'paid_elsewhere');
+  assert.equal(bruno.stop.paidElsewhereOn, '2026-11-23');
+  assert.equal(bruno.driver.statement.totals.feesCents, 0);
+
+  const calls: Call[] = [];
+  const close = (sourceUid: string) => weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid, expectedRevision: 0, close: true });
+  await applyWeeklyCommand(pairDeps(routes, pairContext({ closings: reopened(true) }), calls), 'admin', close('uid-bruno'));
+  assert.deepEqual((calls.find(call => call.name === 'rota_earnings_weekly_save')?.body.p_statement as { paidOrders: string[] }).paidOrders, []);
+
+  // Dois donos (não deveria acontecer): o fechamento fechado de Bruno vence a semana reaberta de Ana, em qualquer ordem.
+  const brunoPaid = computeWeeklyStatement({
+    weekStart: '2026-11-23', advances: [], paidBefore: [],
+    stops: applyWeeklyOverrides(weeklySourceFromRoutes([routes[1]], '2026-11-23')[0].stops, [], []),
+  });
+  const brunoClosed: WeeklyContext['closings'][number] = {
+    id: '40000000-0000-4000-8000-0000000000ac', driverId: DRIVER_BRUNO, status: 'closed', revision: 2, statement: brunoPaid,
+    closedAt: '2026-11-29T12:00:00Z', updatedAt: '2026-11-29T12:00:00Z',
+  };
+  for (const closings of [[...reopened(true), brunoClosed], [brunoClosed, ...reopened(true)]]) {
+    const both = await readWeeklyWeek(pairDeps(routes, pairContext({ closings })), '2026-11-23');
+    assert.equal(pickStop(both, 'uid-ana').stop.classification, 'paid_elsewhere');
+    assert.equal(pickStop(both, 'uid-bruno').driver.frozen, true);
+  }
+});
+
 test('entregador que não perdeu nenhum pedido mantém o cálculo de antes; salvar usa o mesmo vencedor', async () => {
   const solo = await readWeeklyWeek(pairDeps([anaRoute('2026-11-23', deliveredStop), brunoRoute('2026-11-25', sharedStop({ id: 'p300', orderNumber: 'P300', deliveryStatus: 'completed' }))], pairContext()), '2026-11-23');
   assert.equal(pickStop(solo, 'uid-ana').stop.feeCents, 2200);
@@ -304,11 +360,11 @@ test('medir com o Maps fora do ar no primeiro endereço não grava nada e avisa 
 test('medir com o Maps caindo no meio grava os já medidos, para o laço e devolve a semana com o resto pendente', async () => {
   const calls: Call[] = [];
   let attempts = 0;
-  const flaky = { ...deps(context(), calls), measure: async () => (++attempts === 1 ? measuredOk : mapsDown) };
+  const flaky = { ...deps(context(), calls, extraGoianiaRoutes), measure: async () => (++attempts === 1 ? measuredOk : mapsDown) };
   const view = await applyWeeklyCommand(flaky, 'gestor', measureCommand());
   const saved = savedDistances(calls);
   assert.equal(saved.length, 1);
-  assert.equal(saved[0].body.p_address_key, 'rua 10|75250000');
+  assert.equal(saved[0].body.p_address_key, 'rua t-30|74215060');
   assert.equal(saved[0].body.p_status, 'measured');
   assert.equal(attempts, 2);
   assert.equal(view.weekStart, '2026-11-23');
@@ -317,10 +373,10 @@ test('medir com o Maps caindo no meio grava os já medidos, para o laço e devol
 
 test('endereço que o Maps não encontra é gravado como falha permanente', async () => {
   const calls: Call[] = [];
-  const unknown = { ...deps(context(), calls), measure: async () => notFound };
+  const unknown = { ...deps(context(), calls, extraGoianiaRoutes), measure: async () => notFound };
   await applyWeeklyCommand(unknown, 'gestor', measureCommand());
   const saved = savedDistances(calls);
-  assert.deepEqual(saved.map(call => call.body.p_address_key), ['rua 10|75250000', 'rua t-30|74215060']);
+  assert.deepEqual(saved.map(call => call.body.p_address_key), ['rua t-30|74215060', 'rua 5|74900000']);
   assert.ok(saved.every(call => call.body.p_status === 'failed' && call.body.p_failure === 'geocode_not_found'));
 });
 
@@ -376,7 +432,10 @@ test('taxa manual na marcação paga a parada de Goiânia sem distância medida 
   assert.equal(driver.statement.totals.pendingFees, 0);
   assert.equal(driver.statement.provisional, false);
   assert.equal(driver.marks[0].manualFeeCents, 1700);
-  assert.equal(view.missingDistances, 1);
+  // Com taxa manual a parada não depende de distância: o Maps não é chamado para ela.
+  assert.equal(before.missingDistances, 1);
+  assert.equal(view.missingDistances, 0);
+  assert.deepEqual(driver.addresses, []);
 });
 
 test('endereço sem CEP com taxa manual fecha a semana; sem ela o fechamento é recusado como provisório', async () => {
@@ -393,4 +452,75 @@ test('endereço sem CEP com taxa manual fecha a semana; sem ela o fechamento é 
   assert.equal(statement.provisional, false);
   assert.equal(statement.totals.feesCents, 1700);
   assert.equal(statement.totals.pendingFees, 0);
+});
+
+// ---- Maps só onde a taxa depende da distância, dentro do tempo da rota ----
+test('medir só chama o Maps para parada paga em Goiânia ou Aparecida sem taxa manual', async () => {
+  const stops: RawStop[] = [
+    { id: 'm1', orderNumber: 'P801', cidade: 'Senador Canedo', rua: 'Rua A', cep: '75250-001', deliveryStatus: 'completed' },
+    { id: 'm2', orderNumber: 'P802', cidade: 'Anápolis', rua: 'Rua B', cep: '75000-002', deliveryStatus: 'completed' },
+    { id: 'm3', orderNumber: 'P803', cidade: 'Goiânia', rua: 'Rua C', cep: '74000-003', deliveryStatus: 'failed', failureReason: 'ausente', wentToLocation: false },
+    { id: 'm4', orderNumber: 'P804', cidade: 'Goiânia', rua: 'Rua D', cep: '74000-004', deliveryStatus: 'open' },
+    { id: 'm5', orderNumber: 'P805', cidade: 'Goiânia', rua: 'Rua E', cep: '74000-005', deliveryStatus: 'completed' },
+    { id: 'm6', orderNumber: 'P806', cidade: 'Aparecida de Goiânia', rua: 'Rua F', cep: '74900-006', deliveryStatus: 'completed' },
+    { id: 'm7', cidade: 'Goiânia', rua: 'Rua G', cep: '74000-007', deliveryStatus: 'completed' },
+  ];
+  const marks = [manualMark('route-maps|id:m6')];
+  const routeDocs = [driverRoute('route-maps', 'uid-ana', 'Ana Lima', '2026-11-24', stops)];
+  const view = await readWeeklyWeek(pairDeps(routeDocs, pairContext({ marks })), '2026-11-23');
+  assert.equal(view.missingDistances, 1);
+  assert.deepEqual(view.drivers[0].addresses.map(row => row.addressKey), ['rua e|74000005']);
+
+  const calls: Call[] = [];
+  const measured: string[] = [];
+  const counting = { ...pairDeps(routeDocs, pairContext({ marks }), calls), measure: async (address: { street: string }) => { measured.push(address.street); return measuredOk; } };
+  await applyWeeklyCommand(counting, 'gestor', measureCommand());
+  assert.deepEqual(measured, ['Rua E']);
+  assert.deepEqual(savedDistances(calls).map(call => call.body.p_address_key), ['rua e|74000005']);
+  const manual = weeklyCommandSchema.parse({ action: 'set_distance', weekStart: '2026-11-23', addressKey: 'rua a|75250001', distanceMeters: 1000, reason: 'x' });
+  await assert.rejects(applyWeeklyCommand(pairDeps(routeDocs, pairContext({ marks })), 'gestor', manual), /earnings_invalid_weekly_request/);
+});
+
+test('semana fechada do entregador não mede nem lista endereços', async () => {
+  const routeDocs = [driverRoute('route-maps', 'uid-ana', 'Ana Lima', '2026-11-24', [goianiaStop])];
+  const frozen = computeWeeklyStatement({ weekStart: '2026-11-23', stops: [], advances: [], paidBefore: [] });
+  const closings = [{ id: '40000000-0000-4000-8000-0000000000aa', driverId: DRIVER_ANA, status: 'closed' as const, revision: 1, statement: frozen, closedAt: '2026-11-29T12:00:00Z', updatedAt: '2026-11-29T12:00:00Z' }];
+  const view = await readWeeklyWeek(pairDeps(routeDocs, pairContext({ closings })), '2026-11-23');
+  assert.equal(view.missingDistances, 0);
+  assert.deepEqual(view.drivers[0].addresses, []);
+  let attempts = 0;
+  const counting = { ...pairDeps(routeDocs, pairContext({ closings })), measure: async () => { attempts++; return measuredOk; } };
+  await applyWeeklyCommand(counting, 'gestor', measureCommand());
+  assert.equal(attempts, 0);
+});
+
+test('medição para de começar endereços depois do orçamento de tempo e deixa o resto pendente', async () => {
+  const stops: RawStop[] = [1, 2, 3, 4, 5].map(n => ({ id: 't' + n, orderNumber: 'P70' + n, cidade: 'Goiânia', rua: 'Rua T' + n, cep: '7400000' + n, deliveryStatus: 'completed' }));
+  const routeDocs = [driverRoute('route-time', 'uid-ana', 'Ana Lima', '2026-11-24', stops)];
+  const calls: Call[] = [];
+  let clock = 0;
+  const slow = { ...pairDeps(routeDocs, pairContext(), calls), now: () => clock, measure: async () => { clock += 10_000; return measuredOk; } };
+  await applyWeeklyCommand(slow, 'gestor', measureCommand());
+  // 0 s, 10 s e 20 s começam; aos 30 s o orçamento de 25 s acabou.
+  assert.equal(MEASURE_BUDGET_MS, 25_000);
+  assert.equal(savedDistances(calls).length, 3);
+
+  const stuck: Call[] = [];
+  let late = 0;
+  const lateStart = { ...pairDeps(routeDocs, pairContext(), stuck), now: () => late, readRoutes: async () => { late = 40_000; return routeDocs; }, measure: async () => measuredOk };
+  await applyWeeklyCommand(lateStart, 'gestor', measureCommand());
+  assert.equal(savedDistances(stuck).length, 1, 'mede pelo menos um endereço por clique');
+});
+
+test('parada sem id usa o pedido único da rota como chave; pedido repetido ou ausente cai para a posição', () => {
+  const stops = (order: RawStop[]) => weeklySourceFromRoutes([driverRoute('route-k', 'uid-ana', 'Ana Lima', '2026-11-24', order)], '2026-11-23')[0].stops;
+  const a: RawStop = { orderNumber: 'p 501', cidade: 'Goiânia', deliveryStatus: 'completed' };
+  const b: RawStop = { orderNumber: 'P502', cidade: 'Goiânia', deliveryStatus: 'completed' };
+  const c: RawStop = { cidade: 'Goiânia', deliveryStatus: 'completed' };
+  const d1: RawStop = { orderNumber: 'P503', cidade: 'Goiânia', deliveryStatus: 'failed' };
+  const d2: RawStop = { orderNumber: 'P503', cidade: 'Goiânia', deliveryStatus: 'completed' };
+  assert.deepEqual(stops([a, b, c, d1, d2]).map(stop => stop.stopKey),
+    ['route-k|order:P501', 'route-k|order:P502', 'route-k|index:2', 'route-k|index:3', 'route-k|index:4']);
+  const reordered = stops([b, a]);
+  assert.deepEqual(reordered.map(stop => [stop.orderNumber, stop.stopKey]), [['P502', 'route-k|order:P502'], ['p 501', 'route-k|order:P501']]);
 });
