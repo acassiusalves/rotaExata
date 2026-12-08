@@ -204,6 +204,12 @@ export function StopDetailsDialog({
                   <p className="text-sm whitespace-pre-wrap">{stop.notes}</p>
                 </div>
               )}
+              {stop.driverNotes && (
+                <div className="col-span-2">
+                  <label className="text-sm font-medium text-muted-foreground">Observação do entregador</label>
+                  <p className="text-sm whitespace-pre-wrap">{stop.driverNotes}</p>
+                </div>
+              )}
             </div>
           </TabsContent>
 

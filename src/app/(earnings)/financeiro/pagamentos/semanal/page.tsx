@@ -1,9 +1,11 @@
 'use client';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { MoreVertical } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { earningsMessage, useEarnings } from '@/components/earnings/earnings-shell';
@@ -81,42 +83,47 @@ function ActionDialog({ trigger, title, description, confirmLabel, askReason, bu
   </Dialog>;
 }
 
-function StopMarkForm({ stop, driver, send, busy }: { stop: WeeklyStopResult; driver: WeeklyDriverView; send: Send; busy: boolean }) {
+type StopFormProps = { stop: WeeklyStopResult; driver: WeeklyDriverView; send: Send; busy: boolean; onDone: () => void };
+
+function StopMarkForm({ stop, driver, send, busy, onDone }: StopFormProps) {
   const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const data = new FormData(event.currentTarget);
     const went = String(data.get('went'));
-    await send(markCommand(driver, stop, {
+    const accepted = await send(markCommand(driver, stop, {
       cancelled: data.get('cancelled') === 'on', notOrder: data.get('notOrder') === 'on',
       ...(stop.status === 'failed' ? { wentToLocation: went === 'sim' ? true : went === 'nao' ? false : null } : {}),
       reason: String(data.get('reason')),
     }));
+    if (accepted) onDone();
   }
-  return <details className="mt-1 text-xs">
-    <summary className="cursor-pointer text-muted-foreground underline">Ajustar parada{mark ? ' (ajustada)' : ''}</summary>
-    <form onSubmit={submit} className="mt-2 flex flex-col gap-2 rounded-md border p-2">
-      <label className="flex items-center gap-2"><input type="checkbox" name="cancelled" defaultChecked={mark?.cancelled} /> Cancelada / culpa do cliente ou vendedor</label>
-      <label className="flex items-center gap-2"><input type="checkbox" name="notOrder" defaultChecked={mark?.notOrder} /> Não é pedido (coleta, embalagem)</label>
-      {stop.status === 'failed' && <label className="flex items-center gap-2">Foi até o local?
-        <select name="went" defaultValue={mark?.wentToLocation === true ? 'sim' : mark?.wentToLocation === false ? 'nao' : 'fonte'} className="h-8 rounded-md border bg-background px-2">
-          <option value="fonte">Como registrado na rota</option><option value="sim">Sim</option><option value="nao">Não</option>
-        </select></label>}
-      <Input name="reason" required maxLength={600} placeholder="Motivo do ajuste" defaultValue={mark?.reason ?? ''} />
-      <Button size="sm" type="submit" disabled={busy}>Salvar ajuste</Button>
-    </form>
-  </details>;
+  return <form onSubmit={submit} className="flex flex-col gap-3 text-sm">
+    <label className="flex items-center gap-2"><input type="checkbox" name="cancelled" defaultChecked={mark?.cancelled} /> Cancelada / culpa do cliente ou vendedor</label>
+    <label className="flex items-center gap-2"><input type="checkbox" name="notOrder" defaultChecked={mark?.notOrder} /> Não é pedido (coleta, embalagem)</label>
+    {stop.status === 'failed' && <label className="flex items-center gap-2">Foi até o local?
+      <select name="went" defaultValue={mark?.wentToLocation === true ? 'sim' : mark?.wentToLocation === false ? 'nao' : 'fonte'} className="h-8 rounded-md border bg-background px-2">
+        <option value="fonte">Como registrado na rota</option><option value="sim">Sim</option><option value="nao">Não</option>
+      </select></label>}
+    <Input name="reason" required maxLength={600} aria-label="Motivo do ajuste" placeholder="Motivo do ajuste" defaultValue={mark?.reason ?? ''} disabled={busy} />
+    <DialogFooter>
+      <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>
+      <Button type="submit" disabled={busy}>Salvar ajuste</Button>
+    </DialogFooter>
+  </form>;
 }
 
 const manualFeeReasons: readonly string[] = ['missing_distance', 'city_not_in_policy', 'manual'];
+function manualFeeAllowed(stop: WeeklyStopResult) {
+  return stop.payable && !!stop.feeReason && manualFeeReasons.includes(stop.feeReason);
+}
 
 // Taxa digitada pelo financeiro para a parada paga cuja taxa não sai da tabela (ou que já tem taxa manual).
-function ManualFeeForm({ stop, driver, send, busy }: { stop: WeeklyStopResult; driver: WeeklyDriverView; send: Send; busy: boolean }) {
+function ManualFeeForm({ stop, driver, send, busy, onDone }: StopFormProps) {
   const [problem, setProblem] = useState('');
   const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
   const current = mark?.manualFeeCents ?? null;
-  if (!stop.payable || !stop.feeReason || !manualFeeReasons.includes(stop.feeReason)) return null;
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -126,25 +133,61 @@ function ManualFeeForm({ stop, driver, send, busy }: { stop: WeeklyStopResult; d
     if (!reason) { setProblem('Informe o motivo da taxa manual.'); return; }
     setProblem('');
     if (busy) return;
-    await send(markCommand(driver, stop, { manualFeeCents: cents, reason }));
+    if (await send(markCommand(driver, stop, { manualFeeCents: cents, reason }))) onDone();
   }
   async function remove() {
     setProblem('');
     if (busy) return;
-    await send(markCommand(driver, stop, { manualFeeCents: null, reason: mark?.reason || 'taxa manual removida' }));
+    if (await send(markCommand(driver, stop, { manualFeeCents: null, reason: mark?.reason || 'taxa manual removida' }))) onDone();
   }
-  return <details className="mt-1 text-xs">
-    <summary className="cursor-pointer text-muted-foreground underline">Taxa manual{current !== null ? ' (' + displayCents(current) + ')' : ''}</summary>
-    <form key={mark?.updatedAt ?? 'sem-marcacao'} onSubmit={save} noValidate className="mt-2 flex flex-col gap-2 rounded-md border p-2">
-      <Input name="fee" inputMode="decimal" aria-label="Taxa manual (R$)" placeholder="Taxa em R$ (ex.: 17,50)" defaultValue={defaultBrlInput(current ?? undefined)} disabled={busy} />
-      <Input name="reason" maxLength={600} aria-label="Motivo da taxa manual" placeholder="Motivo da taxa manual" defaultValue={current !== null ? mark?.reason : ''} disabled={busy} />
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" type="submit" disabled={busy}>Salvar taxa</Button>
-        {current !== null && <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void remove()}>Remover taxa manual</Button>}
-      </div>
-      {problem && <p role="alert" className="text-destructive">{problem}</p>}
-    </form>
-  </details>;
+  return <form key={mark?.updatedAt ?? 'sem-marcacao'} onSubmit={save} noValidate className="flex flex-col gap-3 text-sm">
+    <Input name="fee" inputMode="decimal" aria-label="Taxa manual (R$)" placeholder="Taxa em R$ (ex.: 17,50)" defaultValue={defaultBrlInput(current ?? undefined)} disabled={busy} />
+    <Input name="reason" maxLength={600} aria-label="Motivo da taxa manual" placeholder="Motivo da taxa manual" defaultValue={current !== null ? mark?.reason : ''} disabled={busy} />
+    {problem && <p role="alert" className="text-destructive">{problem}</p>}
+    <DialogFooter className="gap-2">
+      {current !== null && <Button type="button" variant="outline" disabled={busy} onClick={() => void remove()}>Remover taxa manual</Button>}
+      <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>
+      <Button type="submit" disabled={busy}>Salvar taxa</Button>
+    </DialogFooter>
+  </form>;
+}
+
+// Ações da parada num menu de três pontos na linha: cada opção abre um diálogo com o formulário.
+function StopActionsMenu({ stop, driver, send, busy }: Omit<StopFormProps, 'onDone'>) {
+  const [open, setOpen] = useState<'mark' | 'fee' | null>(null);
+  const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
+  const order = stop.orderNumber ?? 'sem pedido';
+  const close = () => setOpen(null);
+  return <>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" size="icon" variant="ghost" className="relative size-8" disabled={busy}
+          aria-label={'Ações da parada ' + order + (mark ? ' (ajustada)' : '')}>
+          <MoreVertical className="size-4" aria-hidden="true" />
+          {mark && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-amber-500" aria-hidden="true" />}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => setOpen('mark')}>Ajustar parada{mark ? ' (ajustada)' : ''}</DropdownMenuItem>
+        {manualFeeAllowed(stop) && <DropdownMenuItem onSelect={() => setOpen('fee')}>
+          Taxa manual{mark?.manualFeeCents != null ? ' (' + displayCents(mark.manualFeeCents) + ')' : ''}</DropdownMenuItem>}
+      </DropdownMenuContent>
+    </DropdownMenu>
+    <Dialog open={open === 'mark'} onOpenChange={next => { if (!next && !busy) close(); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Ajustar parada {order}</DialogTitle>
+          <DialogDescription>Marque se a parada sai da conta ou corrija a ida ao local. O motivo fica no histórico.</DialogDescription></DialogHeader>
+        <StopMarkForm stop={stop} driver={driver} send={send} busy={busy} onDone={close} />
+      </DialogContent>
+    </Dialog>
+    <Dialog open={open === 'fee'} onOpenChange={next => { if (!next && !busy) close(); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Taxa manual da parada {order}</DialogTitle>
+          <DialogDescription>Vale no lugar da tabela para esta parada paga. O motivo fica no histórico.</DialogDescription></DialogHeader>
+        <ManualFeeForm stop={stop} driver={driver} send={send} busy={busy} onDone={close} />
+      </DialogContent>
+    </Dialog>
+  </>;
 }
 
 function AdvancesPanel({ driver, send, frozen, busy }: { driver: WeeklyDriverView; send: Send; frozen: boolean; busy: boolean }) {
@@ -300,11 +343,8 @@ function WeeklyClosingScreen() {
             trigger={<Button size="sm" variant="outline" disabled={busy}>Reabrir semana</Button>}
             onConfirm={reason => send({ action: 'reopen', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing!.revision, reason })} />}
         </div>
-        <WeeklyStatementView statement={driver.statement} title={driver.name} frozen={driver.frozen}
-          stopActions={driver.frozen || !driver.driverId ? undefined : stop => <>
-            <StopMarkForm stop={stop} driver={driver} send={send} busy={busy} />
-            <ManualFeeForm stop={stop} driver={driver} send={send} busy={busy} />
-          </>}
+        <WeeklyStatementView statement={driver.statement} title={driver.name} frozen={driver.frozen} stopDetails={driver.stopDetails}
+          stopActions={driver.frozen || !driver.driverId ? undefined : stop => <StopActionsMenu stop={stop} driver={driver} send={send} busy={busy} />}
           footer={<>
             <AddressesPanel driver={driver} send={send} frozen={driver.frozen} busy={busy} />
             {driver.driverId && <AdvancesPanel key={driver.sourceUid + '|' + driver.statement.weekStart} driver={driver} send={send} frozen={driver.frozen} busy={busy} />}

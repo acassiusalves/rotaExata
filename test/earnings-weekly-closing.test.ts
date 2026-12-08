@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { weeklyCommandSchema, type WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
-import { applyWeeklyOverrides, routeDayOf, stopDayOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
+import { applyWeeklyOverrides, routeDayOf, stopAddressLine, stopDayOf, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
@@ -583,4 +583,44 @@ test('entrega feita na segunda de rota montada na sexta conta na semana seguinte
   assert.deepEqual(lucas.stops.map(stop => [stop.orderNumber, stop.routeDate, stop.routeCode]), [['P5001', '2026-11-30', 'LNS-0431-B']]);
   const statement = computeWeeklyStatement({ weekStart: '2026-11-30', stops: applyWeeklyOverrides(lucas.stops, [], []), advances: [], paidBefore: [] });
   assert.deepEqual(statement.days.map(day => [day.date, day.feesCents, day.allowanceCents]), [['2026-11-30', 2200, 3000]]);
+});
+
+// ---- Card do financeiro: cliente, endereço completo e observação do entregador, fora do extrato gravado ----
+const cardStops: RawStop[] = [
+  { id: 'c1', orderNumber: 'P5004', customerName: 'Maria Souza', rua: 'Rua T-30', numero: '1250', complemento: 'apto 402', bairro: 'Setor Bueno',
+    cidade: 'Goiânia', uf: 'GO', cep: '74215060', deliveryStatus: 'completed', notes: 'ATÉ AS 09H', driverNotes: 'Deixei com o porteiro' },
+  { id: 'c2', orderNumber: 'P5005', cidade: 'Senador Canedo', rua: 'Rua 1', cep: '75250-000', deliveryStatus: 'completed', notes: 'TROCA' },
+];
+
+test('endereço completo da parada numa linha', () => {
+  const base = { street: 'Rua T-30', number: '1250', complement: 'apto 402', neighborhood: 'Setor Bueno', city: 'Goiânia', state: 'GO', cep: '74215-060' };
+  assert.equal(stopAddressLine(base), 'Rua T-30, 1250, apto 402 · Setor Bueno · Goiânia - GO · CEP 74215-060');
+  assert.equal(stopAddressLine({ ...base, street: null, number: null }), 'apto 402 · Setor Bueno · Goiânia - GO · CEP 74215-060');
+  assert.equal(stopAddressLine({ ...base, complement: null, state: null, cep: '742' }), 'Rua T-30, 1250 · Setor Bueno · Goiânia');
+  assert.equal(stopAddressLine({ street: null, number: null, complement: null, neighborhood: null, city: null, state: null, cep: null }), null);
+});
+
+test('card do financeiro mostra cliente, endereço e só a observação que o entregador digitou', async () => {
+  const routeDocs = [driverRoute('route-card', 'uid-ana', 'Ana Lima', '2026-11-24', cardStops)];
+  const [driver] = weeklySourceFromRoutes(routeDocs, '2026-11-23');
+  const expected = {
+    'route-card|id:c1': { customerName: 'Maria Souza', address: 'Rua T-30, 1250, apto 402 · Setor Bueno · Goiânia - GO · CEP 74215-060', driverNotes: 'Deixei com o porteiro' },
+    'route-card|id:c2': { customerName: null, address: 'Rua 1 · Senador Canedo · CEP 75250-000', driverNotes: null },
+  };
+  assert.deepEqual(stopDetailsOf(driver.stops), expected);
+  const view = await readWeeklyWeek(pairDeps(routeDocs, pairContext()), '2026-11-23');
+  assert.deepEqual(view.drivers[0].stopDetails, expected);
+});
+
+test('nome, endereço e observação não entram no extrato que o fechamento grava', async () => {
+  const routeDocs = [driverRoute('route-card', 'uid-ana', 'Ana Lima', '2026-11-24', cardStops)];
+  const [driver] = weeklySourceFromRoutes(routeDocs, '2026-11-23');
+  const leaked = (value: unknown) => ['Maria', 'porteiro', 'apto 402', 'ATÉ AS 09H'].filter(word => JSON.stringify(value).includes(word));
+  assert.deepEqual(leaked(applyWeeklyOverrides(driver.stops, [], [])), []);
+  const calls: Call[] = [];
+  await applyWeeklyCommand(pairDeps(routeDocs, pairContext(), calls), 'admin',
+    weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-ana', expectedRevision: 0, close: false }));
+  const save = calls.find(call => call.name === 'rota_earnings_weekly_save');
+  assert.ok(save);
+  assert.deepEqual(leaked(save.body.p_statement), []);
 });

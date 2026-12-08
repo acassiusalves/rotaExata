@@ -18,7 +18,7 @@ const items=(value:unknown,mapper:(item:unknown)=>object)=>Array.isArray(value) 
 
 const placeFields=['id','pointCode','placeId','address','addressString','addressCity','addressState','addressSeverity','lat','lng','city','cidade','uf','state',
   'neighborhood','bairro','street','rua','number','numero','zipCode','cep','complemento','geocodedAddress','customerName','phone',
-  'deliveryStatus','wentToLocation','failureReason','notes','orderNumber','lunnaClientCode',
+  'deliveryStatus','wentToLocation','failureReason','notes','driverNotes','orderNumber','lunnaClientCode',
   'hasExchangeItems','operationType','expectedValue','wasModified','modificationType','editedByDriver','timeWindowStart','timeWindowEnd',
   'hasTimePreference','previousRouteId','previousRouteCode','movedFromPointCode','fromRouteId','originalSequence','pending',
   'moveReason','movedBy','movedByName','reconciled','reconciledBy','reconciledMethod','aiExtractedValue','hasValidationIssues'] as const;

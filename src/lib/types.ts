@@ -30,7 +30,8 @@ export type PlaceValue = {
   // Campos adicionais da planilha
   customerName?: string;
   phone?: string;
-  notes?: string;
+  notes?: string; // Observação do pedido (Lunna ou painel); o entregador não grava aqui.
+  driverNotes?: string | null; // Observação que o entregador digitou ao finalizar o ponto.
   orderNumber?: string;
   timeWindowStart?: string;
   timeWindowEnd?: string;
