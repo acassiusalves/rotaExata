@@ -5,7 +5,7 @@ import type {
   WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyWeekView,
 } from '../../earnings/weekly-contract.ts';
 import type { DistanceAddress, DistanceMeasurement } from './distance.ts';
-import { applyWeeklyOverrides, stopDetailsOf, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver } from './weekly-source.ts';
+import { applyWeeklyOverrides, routePointFor, stopDetailsOf, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver } from './weekly-source.ts';
 import { EarningsError } from './transport.ts';
 
 export type WeeklyRpc = <T>(name: string, body: Record<string, unknown>) => Promise<T>;
@@ -207,19 +207,24 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
       }
       let saved = 0;
       let mapsDown = false;
+      const weekStops = loaded.source.flatMap(driver => driver.stops);
       for (const row of [...pending.values()].slice(0, command.limit)) {
-        // Cada medição leva até 24 s (geocodificação e duas rotas de 8 s): depois do orçamento não começa outra, para a
-        // resposta sair dentro do maxDuration da rota (60 s). O que sobrar continua pendente para o próximo clique.
+        // Cada medição leva até 24 s (geocodificação, só sem ponto da rota, e duas rotas de 8 s): depois do orçamento não
+        // começa outra, para a resposta sair dentro do maxDuration da rota (60 s). O resto fica para o próximo clique.
         if (saved > 0 && now() - started >= MEASURE_BUDGET_MS) break;
+        const route = routePointFor(weekStops, row.addressKey);
         const measured = await deps.measure({
           street: row.street, number: row.stop.number, neighborhood: row.stop.neighborhood, city: row.city, state: row.stop.state, cep: row.cep,
+          point: route.point,
         });
         // Erro do Maps (chave, cota, rede) não diz nada sobre o endereço: não grava e para; o botão "Medir" continua valendo.
         if (measured.failure === 'maps_unavailable') { mapsDown = true; break; }
+        // "Distância a conferir" (cep_divergent) também quando a rota marcou alerta no endereço ou os pinos divergem.
         await deps.rpc('rota_earnings_weekly_save_distance', {
           p_address_key: row.addressKey, p_street: row.street, p_cep: row.cep.replace(/\D/g, ''), p_city: row.city,
           p_distance_meters: measured.distanceMeters, p_travel_mode: measured.travelMode, p_geocoded_cep: measured.geocodedCep,
-          p_cep_divergent: measured.cepDivergent, p_status: measured.status, p_failure: measured.failure, p_reason: null,
+          p_cep_divergent: measured.cepDivergent || (measured.status === 'measured' && route.review),
+          p_status: measured.status, p_failure: measured.failure, p_reason: null,
         });
         saved++;
       }

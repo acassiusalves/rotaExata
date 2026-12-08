@@ -1,4 +1,4 @@
-// Distância da loja até o endereço da parada (Google Geocoding + Routes API). Só no servidor: a chave nunca vai ao navegador.
+// Distância da loja até a parada (Google Routes API; Geocoding só sem ponto da rota). Só no servidor: a chave nunca vai ao navegador.
 import { WEEKLY_POLICY_V1 } from '../../earnings/weekly.ts';
 
 export type DistanceAddress = {
@@ -8,6 +8,8 @@ export type DistanceAddress = {
   city: string;
   state: string | null;
   cep: string;
+  // Ponto do mapa que a rota já usou para a parada (onde o entregador foi). Com ele não há geocodificação do texto.
+  point?: { lat: number; lng: number } | null;
 };
 
 export type DistanceMeasurement = {
@@ -96,14 +98,22 @@ async function routeMeters(destination: { lat: number; lng: number }, travelMode
   return shortestRouteMeters(await response.json());
 }
 
+function validPoint(point: { lat: number; lng: number }) {
+  return Number.isFinite(point.lat) && Number.isFinite(point.lng) && Math.abs(point.lat) <= 90 && Math.abs(point.lng) <= 180
+    && !(point.lat === 0 && point.lng === 0);
+}
+
 export async function measureAddressDistance(address: DistanceAddress, apiKey: string, fetchImpl: FetchLike = fetch): Promise<DistanceMeasurement> {
   const failed = (failure: string, geocodedCep: string | null = null): DistanceMeasurement =>
     ({ status: 'failed', distanceMeters: null, travelMode: 'TWO_WHEELER', geocodedCep, cepDivergent: false, failure });
   try {
-    const place = await geocode(address, apiKey, fetchImpl);
+    // Com o ponto da rota, o destino é exatamente onde a parada foi planejada (inclusive pino corrigido no painel);
+    // sem ele, cai na geocodificação do texto do endereço, com a conferência do CEP.
+    const routePoint = address.point && validPoint(address.point) ? address.point : null;
+    const place = routePoint ? { ...routePoint, cep: null } : await geocode(address, apiKey, fetchImpl);
     if (!place) return failed('geocode_not_found');
     const expected = cepDigits(address.cep);
-    const cepDivergent = !!(expected && place.cep && expected !== place.cep) || !place.cep;
+    const cepDivergent = routePoint ? false : !!(expected && place.cep && expected !== place.cep) || !place.cep;
     const twoWheeler = await routeMeters(place, 'TWO_WHEELER', apiKey, fetchImpl);
     if (twoWheeler !== null) {
       return { status: 'measured', distanceMeters: twoWheeler, travelMode: 'TWO_WHEELER', geocodedCep: place.cep, cepDivergent, failure: null };
