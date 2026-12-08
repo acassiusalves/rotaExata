@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { weeklyCommandSchema, type WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
-import { applyWeeklyOverrides, routeDayOf, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
+import { applyWeeklyOverrides, routeDayOf, stopDayOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
@@ -523,4 +523,64 @@ test('parada sem id usa o pedido único da rota como chave; pedido repetido ou a
     ['route-k|order:P501', 'route-k|order:P502', 'route-k|index:2', 'route-k|index:3', 'route-k|index:4']);
   const reordered = stops([b, a]);
   assert.deepEqual(reordered.map(stop => [stop.orderNumber, stop.stopKey]), [['P502', 'route-k|order:P502'], ['p 501', 'route-k|order:P501']]);
+});
+
+// ---- Cada entrega conta no dia em que foi feita, não no dia planejado da rota ----
+const instant = (iso: string) => ({ seconds: Date.parse(iso) / 1000, nanoseconds: 0 });
+
+test('dia da parada: hora de conclusão em São Paulo; aberta ou sem hora fica no dia planejado', () => {
+  assert.equal(stopDayOf({ completedAt: instant('2026-11-24T13:07:00.000Z') }, 'completed', '2026-11-23'), '2026-11-24');
+  // 25/11 02:30Z = 24/11 23:30 em São Paulo
+  assert.equal(stopDayOf({ completedAt: '2026-11-25T02:30:00.000Z' }, 'failed', '2026-11-23'), '2026-11-24');
+  assert.equal(stopDayOf({ completedAt: instant('2026-11-24T13:07:00.000Z') }, 'open', '2026-11-23'), '2026-11-23');
+  assert.equal(stopDayOf({}, 'completed', '2026-11-23'), '2026-11-23');
+  assert.equal(stopDayOf({ completedAt: 'ontem' }, 'completed', '2026-11-23'), '2026-11-23');
+});
+
+test('janela de leitura pega rotas planejadas até duas semanas antes da semana', () => {
+  assert.deepEqual(weeklyRouteWindow('2026-11-23'), {
+    fromMs: Date.parse('2026-11-08T00:00:00.000Z'), toMs: Date.parse('2026-12-01T00:00:00.000Z'),
+    fromDay: '2026-11-09', toDay: '2026-11-29',
+  });
+});
+
+// Semana real do Lucas (Firestore, 23 a 27/11/2026): rotas montadas num dia e entregues no seguinte.
+function doneStop(order: string, completedAt: string, deliveryStatus = 'completed'): RawStop {
+  return { id: order.toLowerCase(), orderNumber: order, cidade: 'Senador Canedo', rua: 'Rua ' + order, cep: '75250-000', deliveryStatus, completedAt: instant(completedAt) };
+}
+const lucasRoutes: WeeklyRouteDoc[] = [
+  driverRoute('lns-0427-a', 'uid-lucas', 'Lucas Barreto', '2026-11-23', [doneStop('P4957', '2026-11-24T13:07:00.000Z'), doneStop('P4953', '2026-11-24T13:20:00.000Z', 'failed')]),
+  driverRoute('lns-0428-b', 'uid-lucas', 'Lucas Barreto', '2026-11-24', [doneStop('P4968', '2026-11-24T20:52:00.000Z')]),
+  driverRoute('lns-0429-a', 'uid-lucas', 'Lucas Barreto', '2026-11-25', [doneStop('P4981', '2026-11-26T16:18:00.000Z')]),
+  driverRoute('lns-0430-b', 'uid-lucas', 'Lucas Barreto', '2026-11-26', [doneStop('P4991', '2026-11-27T17:48:00.000Z')]),
+  driverRoute('lns-0431-b', 'uid-lucas', 'Lucas Barreto', '2026-11-27', [doneStop('P5001', '2026-11-30T14:05:00.000Z'), { id: 'p5002', orderNumber: 'P5002', cidade: 'Senador Canedo', deliveryStatus: 'open' }]),
+  // Rota antiga de outro entregador, sem parada feita nesta semana: ele não aparece.
+  driverRoute('lns-0400-a', 'uid-ana', 'Ana Lima', '2026-11-16', [doneStop('P4000', '2026-11-17T14:00:00.000Z')]),
+];
+
+test('ajuda de custo só nos dias em que o entregador fez entrega', () => {
+  const drivers = weeklySourceFromRoutes(lucasRoutes, '2026-11-23');
+  assert.deepEqual(drivers.map(driver => driver.sourceUid), ['uid-lucas']);
+  const statement = computeWeeklyStatement({ weekStart: '2026-11-23', stops: applyWeeklyOverrides(drivers[0].stops, [], []), advances: [], paidBefore: [] });
+  // Planejadas em 23, 24, 25, 26 e 27/11, mas feitas em 24, 26 e 27/11: três dias de ajuda, não cinco.
+  // Em 27/11 aparece também a LNS-0431-B, pela parada que ainda está aberta no dia planejado.
+  assert.deepEqual(statement.days.map(day => [day.date, day.allowanceCents, day.routeCodes]), [
+    ['2026-11-24', 3000, ['LNS-0427-A', 'LNS-0428-B']],
+    ['2026-11-26', 3000, ['LNS-0429-A']],
+    ['2026-11-27', 3000, ['LNS-0430-B', 'LNS-0431-B']],
+  ]);
+  assert.equal(statement.totals.allowanceCents, 9000);
+  assert.equal(statement.totals.daysWorked, 3);
+  // A rota de sexta entregue na segunda e a parada ainda aberta dela ficam fora desta semana... 
+  assert.equal(drivers[0].stops.some(stop => stop.routeId === 'lns-0431-b' && stop.status === 'completed'), false);
+  // ...mas a parada aberta continua no dia planejado (27/11), sem ajuda.
+  assert.deepEqual(drivers[0].stops.filter(stop => stop.routeId === 'lns-0431-b').map(stop => [stop.orderNumber, stop.routeDate]), [['P5002', '2026-11-27']]);
+});
+
+test('entrega feita na segunda de rota montada na sexta conta na semana seguinte', () => {
+  const [lucas, ...rest] = weeklySourceFromRoutes(lucasRoutes, '2026-11-30');
+  assert.equal(rest.length, 0);
+  assert.deepEqual(lucas.stops.map(stop => [stop.orderNumber, stop.routeDate, stop.routeCode]), [['P5001', '2026-11-30', 'LNS-0431-B']]);
+  const statement = computeWeeklyStatement({ weekStart: '2026-11-30', stops: applyWeeklyOverrides(lucas.stops, [], []), advances: [], paidBefore: [] });
+  assert.deepEqual(statement.days.map(day => [day.date, day.feesCents, day.allowanceCents]), [['2026-11-30', 2200, 3000]]);
 });
