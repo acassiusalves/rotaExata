@@ -4,6 +4,7 @@ import { requireStaffActor,type StaffActor } from './actor';
 import { staffSourceDb } from './source';
 import { staffDirectoryError } from './source-auth';
 import { localStaffPolicy } from './settings';
+import { assertPasswordCommandAllowed } from './password-managed';
 import { staffRouteRevision } from './route-commands';
 import { staffOperationAllowed,staffPolicySchema,staffRoles } from '../../staff/access';
 import { routeDocumentId,routeRevisionSchema } from '../../staff/route-contract';
@@ -13,6 +14,7 @@ import { EarningsError,earningsErrorResponse,earningsRpc,readJsonBody } from '..
 
 const sourceBinding=z.object({
   sourceProject:z.string(),sourceDocumentId:routeDocumentId,sourceProvisionId:z.string().uuid().optional(),
+  sourceUid:z.string().min(1).max(128).optional(),
 });
 const authoritySchema=z.enum(['firebase','supabase']);
 const targetSchema=sourceBinding.extend({authority:authoritySchema});
@@ -127,7 +129,7 @@ async function listStaffDirectory(db:Firestore,value:unknown,sourceProject:strin
       !source.get('nativeDriverProvisioningId');
     const name=proven ? source?.get('displayName') || source?.get('name'):undefined;
     const phone=proven ? source?.get('phone'):undefined;
-    return {...row,sourceRevision:proven ? staffRouteRevision(source!.updateTime) ?? null:null,
+    return {...row,lunaLinked:Boolean(sourceIdentity.sourceUid),sourceRevision:proven ? staffRouteRevision(source!.updateTime) ?? null:null,
       name:typeof name==='string' ? name:row.name,phone:typeof phone==='string' ? phone:row.phone};
   })};
 }
@@ -171,6 +173,10 @@ export async function serveStaffDirectory(request:Request) {
       }
       if (result.state==='conflict') throw new EarningsError(409,'staff_role_conflict');
       return privateJson({ok:true});
+    }
+    if (input.action==='require_password_change') {
+      const target=parsed(await earningsRpc('rota_staff_directory_target',{...args,p_target_id:input.targetId}),targetSchema);
+      assertPasswordCommandAllowed(input.action,target);
     }
     const result=await earningsRpc('rota_staff_security_command',{...params,p_action:input.action});
     return privateJson(parsed(result,z.object({ok:z.literal(true),replayed:z.boolean()})));

@@ -18,7 +18,7 @@ export type StaffDirectoryCommand=z.infer<typeof staffDirectoryCommandSchema>;
 
 export const staffAccountSchema=z.object({
   userId:uuid,name:z.string(),email:z.string().nullable(),emailVerified:z.boolean(),
-  role:z.enum(staffRoles),active:z.boolean(),legacyDisabled:z.boolean(),mustChangePassword:z.boolean(),
+  role:z.enum(staffRoles),active:z.boolean(),legacyDisabled:z.boolean(),mustChangePassword:z.boolean(),lunaLinked:z.boolean().default(false),
   revision,createdAt:z.string(),lastSignInAt:z.string().nullable(),
   phone:z.string().nullish(),
   phoneRevision:revision,sourceRevision:routeRevisionSchema.nullable(),

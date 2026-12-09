@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireStaffActor } from './actor';
 import { staffDirectoryError } from './source-auth';
 import { staffSourceDb } from './source';
+import { assertProvisionCommandAllowed } from './provision-retired';
 import { staffProvisionCommandSchema,staffProvisionSchema,type StaffProvision } from '../../staff/directory-contract';
 import { privateJson } from '../earnings/store';
 import {
@@ -48,6 +49,7 @@ export async function serveStaffProvision(request:Request) {
     if (!parsed.success) throw new EarningsError(422,'staff_invalid_command');
 
     const command=parsed.data;
+    assertProvisionCommandAllowed(command);
     const row=result(await (command.action==='reserve' ?
       run('reserve',command.commandId,command.name,command.email,command.role):
       run('resume',command.commandId)),staffProvisionSchema);
