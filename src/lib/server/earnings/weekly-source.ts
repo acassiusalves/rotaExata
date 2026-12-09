@@ -20,6 +20,9 @@ export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 
   lat: number | null;
   lng: number | null;
   addressAlert: boolean;
+  // Gravidade e textos do alerta de endereço que a rota registrou ao ser montada (src/components/maps/RouteMap.tsx).
+  addressSeverity: 'grave' | 'conferir' | null;
+  addressIssues: string[];
 };
 export type WeeklySourceDriver = { sourceUid: string; name: string; stops: WeeklySourceStop[] };
 
@@ -119,6 +122,10 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
         driverNotes: text(stop.driverNotes, 4000),
         ...routePointOf(stop),
         addressAlert: stop.hasValidationIssues === true || stop.addressSeverity === 'grave' || stop.addressSeverity === 'conferir',
+        addressSeverity: stop.addressSeverity === 'conferir' ? 'conferir' : stop.addressSeverity === 'grave' || stop.hasValidationIssues === true ? 'grave' : null,
+        addressIssues: Array.isArray(stop.validationIssues)
+          ? stop.validationIssues.filter((item): item is string => typeof item === 'string' && !!item.trim()).slice(0, 5).map(item => item.trim().slice(0, 200))
+          : [],
       });
     });
     if (plannedInWeek || driver.stops.length > before) drivers.set(driverUid, driver);
@@ -185,7 +192,7 @@ export function applyWeeklyOverrides(
     const {
       addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
       customerName: _customer, complement: _complement, driverNotes: _driverNotes,
-      lat: _lat, lng: _lng, addressAlert: _alert, ...base
+      lat: _lat, lng: _lng, addressAlert: _alert, addressSeverity: _severity, addressIssues: _issues, ...base
     } = stop;
     return {
       ...base,

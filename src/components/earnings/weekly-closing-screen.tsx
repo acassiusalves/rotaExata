@@ -11,7 +11,9 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { ptBR } from 'date-fns/locale';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -22,7 +24,7 @@ import { percent, stopOnDistanceMap, weeklyDayLabel, WeeklyRules } from '@/compo
 import { displayCents } from '@/lib/driver-statement';
 import { defaultBrlInput, parseBrlInput } from '@/lib/earnings/currency-input';
 import { addDays, foldText, MAX_MANUAL_FEE_CENTS, mondayOf, WEEKLY_POLICY_V1, type WeeklyStopResult } from '@/lib/earnings/weekly';
-import type { WeeklyAddressRow, WeeklyCommand, WeeklyDriverView, WeeklyRouteTrace, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
+import type { WeeklyAddressReason, WeeklyAddressRow, WeeklyCommand, WeeklyDriverView, WeeklyRouteTrace, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
 import { parseKmToMeters, parseReaisToCents } from '@/lib/earnings/weekly-money';
 
 const endpoint = '/api/financeiro/fechamento-semanal';
@@ -308,20 +310,95 @@ function DistanceForm({ driver, row, send, busy, onDone }: { driver: WeeklyDrive
 }
 
 function addressesToReview(driver: WeeklyDriverView) {
-  return driver.addresses.filter(row => row.status === 'missing' || row.status === 'failed' || row.cepDivergent || row.travelMode === 'DRIVE');
+  return driver.addresses.filter(row => row.reasons.length > 0);
 }
 
-function AddressesPanel({ driver, send, frozen, busy }: { driver: WeeklyDriverView; send: Send; frozen: boolean; busy: boolean }) {
+// O que cada motivo quer dizer e o que fazer, na língua do financeiro.
+const addressReasonText: Record<WeeklyAddressReason, { title: string; detail: string }> = {
+  not_measured: { title: 'Ainda não medido', detail: 'A distância deste endereço ainda não foi calculada. Use “Medir endereços” no topo da tela ou digite a distância.' },
+  maps_failed: { title: 'O Google não achou o endereço', detail: 'Não foi possível encontrar o endereço nem um trajeto até ele. Confira no mapa e digite a distância.' },
+  route_alert: { title: 'A rota marcou este endereço', detail: 'Quando a rota foi montada, o sistema avisou que o endereço pode estar errado ou incompleto. Por isso o ponto no mapa pode não ser o lugar exato da entrega.' },
+  pins_apart: { title: 'Pinos diferentes para o mesmo endereço', detail: 'Entregas com a mesma rua e o mesmo CEP têm pinos a mais de 300 m um do outro na rota. Um deles pode estar no lugar errado.' },
+  cep_divergent: { title: 'CEP diferente', detail: 'O CEP que o Google encontrou para o endereço não é o CEP do pedido.' },
+  measured_by_car: { title: 'Medido de carro', detail: 'O Google não tinha trajeto de moto até este ponto, então a distância foi medida de carro.' },
+};
+
+function AddressesPanel({ driver, send, frozen, busy, onShowMap }: {
+  driver: WeeklyDriverView; send: Send; frozen: boolean; busy: boolean; onShowMap: (stop: WeeklyStopResult) => void;
+}) {
   const pending = addressesToReview(driver);
+  const stops = new Map(driver.statement.days.flatMap(day => day.stops).map(stop => [stop.stopKey, stop]));
   if (frozen) return <p className="p-6 text-sm text-muted-foreground">Semana fechada: as distâncias ficaram como estavam no fechamento.</p>;
-  if (!pending.length) return <p className="p-6 text-sm text-muted-foreground">Nenhum endereço para revisar. As distâncias deste entregador estão medidas.</p>;
-  return <ul className="divide-y">{pending.map(row => <li key={row.addressKey} className="space-y-2 px-4 py-3 text-sm">
-    <p><span className="font-medium">{row.street}, CEP {row.cep}, {row.city}</span>
-      <span className="text-muted-foreground"> · {row.status === 'missing' ? 'não medido' : row.status === 'failed' ? 'o Maps não encontrou' :
-        (row.distanceMeters! / 1000).toLocaleString('pt-BR') + ' km' + (row.cepDivergent ? ' · conferir o ponto do endereço' : '') + (row.travelMode === 'DRIVE' ? ' · medido de carro' : '')}
-      {' · '}{row.stopKeys.length} entrega(s)</span></p>
-    <DistanceForm driver={driver} row={row} send={send} busy={busy} />
-  </li>)}</ul>;
+  if (!pending.length) return <p className="p-6 text-sm text-muted-foreground">Nenhum endereço para revisar. As distâncias deste entregador estão medidas e sem aviso.</p>;
+  return <div>
+    <p className="border-b bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+      Endereços de Goiânia e Aparecida cuja distância (e por isso a taxa) precisa de atenção antes de fechar. Confira no mapa e, se precisar,
+      digite a distância: ela vale para todas as entregas no endereço e resolve o aviso.
+    </p>
+    <ul className="divide-y">{pending.map(row => {
+      const rowStops = row.stopKeys.map(key => stops.get(key)).filter((stop): stop is WeeklyStopResult => !!stop);
+      return <li key={row.addressKey} className="space-y-3 px-4 py-4 text-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="font-medium">{row.street}, CEP {row.cep}, {row.city}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              {rowStops.map(stop => <span key={stop.stopKey} className="rounded-md border px-1.5 py-0.5 font-mono">{stop.orderNumber ?? 'sem pedido'}</span>)}
+              <span>· {row.status === 'missing' ? 'distância ainda não medida' : row.status === 'failed' ? 'sem distância' :
+                'distância atual ' + (row.distanceMeters! / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' km' + (row.travelMode === 'DRIVE' ? ' (de carro)' : '')}</span>
+            </div>
+          </div>
+          {rowStops[0] && <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => onShowMap(rowStops[0])}>
+            <MapIcon className="size-4" aria-hidden="true" />Ver no mapa</Button>}
+        </div>
+        <ul className="space-y-1.5">{row.reasons.map(reason => <li key={reason} className="flex gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" aria-hidden="true" />
+          <div>
+            <p className="font-medium">{reason === 'route_alert' && row.routeAlert === 'grave' ? 'A rota marcou este endereço como provavelmente errado' : addressReasonText[reason].title}</p>
+            <p className="text-xs opacity-90">{addressReasonText[reason].detail}</p>
+            {reason === 'route_alert' && row.routeIssues.length > 0 && <ul className="mt-1 list-disc pl-4 text-xs">
+              {row.routeIssues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+          </div>
+        </li>)}</ul>
+        <DistanceForm driver={driver} row={row} send={send} busy={busy} />
+      </li>;
+    })}</ul>
+  </div>;
+}
+
+function dayOf(value: string) {
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+function dayText(date: Date) {
+  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+}
+
+// Escolha da semana: o calendário do sistema num popover. Clicar em qualquer dia escolhe a semana dele (segunda a domingo).
+function WeekPicker({ week, disabled, onChange }: { week: string; disabled: boolean; onChange: (week: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const current = mondayOf(today());
+  const choose = (value: string) => { onChange(mondayOf(value)); setOpen(false); };
+  const presets: [string, string][] = [['Esta semana', current], ['Semana passada', addDays(current, -7)], ['Semana retrasada', addDays(current, -14)]];
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild>
+      <Button type="button" variant="ghost" className="h-10 gap-2 rounded-none px-4 font-medium" disabled={disabled} aria-label={'Semana de ' + weekLabel(week) + '. Escolher outra semana'}>
+        <CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />{weekLabel(week)}
+      </Button>
+    </PopoverTrigger>
+    <PopoverContent align="end" className="w-auto p-0">
+      <div className="flex flex-col sm:flex-row">
+        <div className="space-y-0.5 border-b bg-muted/30 p-2 sm:w-40 sm:border-b-0 sm:border-r">
+          {presets.map(([label, value]) => <Button key={label} type="button" variant={value === week ? 'secondary' : 'ghost'} size="sm"
+            className="h-8 w-full justify-start px-2 text-xs font-normal" onClick={() => choose(value)}>{label}</Button>)}
+        </div>
+        <Calendar mode="single" locale={ptBR} weekStartsOn={1} selected={dayOf(week)} defaultMonth={dayOf(week)}
+          onSelect={date => date && choose(dayText(date))}
+          modifiers={{ semana: { from: dayOf(week), to: dayOf(addDays(week, 6)) } }}
+          modifiersClassNames={{ semana: 'bg-primary/15 text-foreground rounded-none' }} />
+      </div>
+      <p className="border-t px-3 py-2 text-xs text-muted-foreground">Clique em qualquer dia para ver a semana dele, de segunda a domingo.</p>
+    </PopoverContent>
+  </Popover>;
 }
 
 function StatCard({ title, icon, value, hint, tone }: { title: string; icon: ReactNode; value: ReactNode; hint: ReactNode; tone?: string }) {
@@ -500,11 +577,7 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
         <div className="flex items-center rounded-md border bg-background shadow-sm">
           <Button type="button" variant="ghost" size="icon" className="h-10 w-10 rounded-r-none border-r" aria-label="Semana anterior" disabled={busy}
             onClick={() => setWeek(addDays(week, -7))}><ChevronLeft className="size-4" aria-hidden="true" /></Button>
-          <label className="relative flex h-10 cursor-pointer items-center gap-2 px-4 text-sm font-medium">
-            <CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />{weekLabel(week)}
-            <input type="date" value={week} disabled={busy} aria-label="Escolher a semana (qualquer dia)"
-              className="absolute inset-0 cursor-pointer opacity-0" onChange={event => event.target.value && setWeek(mondayOf(event.target.value))} />
-          </label>
+          <WeekPicker week={week} disabled={busy} onChange={setWeek} />
           <Button type="button" variant="ghost" size="icon" className="h-10 w-10 rounded-l-none border-l" aria-label="Próxima semana" disabled={busy}
             onClick={() => setWeek(addDays(week, 7))}><ChevronRight className="size-4" aria-hidden="true" /></Button>
         </div>
@@ -605,7 +678,8 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
                 onShowMap={() => setMapStop({ weekStart: view.weekStart, stop })} onDispute={() => setDispute([stop.stopKey])}
                 onUndo={() => void review([stop.stopKey], 'pending')} />} />
           </TabsContent>
-          <TabsContent value="addresses" className="mt-0"><AddressesPanel driver={driver} send={send} frozen={driver.frozen} busy={busy} /></TabsContent>
+          <TabsContent value="addresses" className="mt-0"><AddressesPanel driver={driver} send={send} frozen={driver.frozen} busy={busy}
+            onShowMap={stop => setMapStop({ weekStart: view.weekStart, stop })} /></TabsContent>
           <TabsContent value="advances" className="mt-0 p-4">
             {driver.driverId ? <AdvancesPanel key={driver.sourceUid + '|' + driver.statement.weekStart} driver={driver} send={send} frozen={driver.frozen} busy={busy} />
               : <p className="text-sm text-muted-foreground">Vincule a conta do entregador no financeiro para lançar adiantamentos.</p>}

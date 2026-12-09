@@ -2,7 +2,7 @@
 import { addDays, computeWeeklyStatement, mondayOf, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import type {
-  WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyReviewSummary, WeeklyRouteTrace,
+  WeeklyAddressReason, WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyReviewSummary, WeeklyRouteTrace,
   WeeklyStopReview, WeeklyWeekView,
 } from '../../earnings/weekly-contract.ts';
 import type { DistanceAddress, DistanceMeasurement, RouteTrace } from './distance.ts';
@@ -42,9 +42,30 @@ function addressRows(source: WeeklySourceDriver, statement: WeeklyStatement | un
       addressKey: stop.addressKey, stopKeys: [stop.stopKey], street: stop.street, cep: stop.cep, city: stop.city,
       distanceMeters: distance?.distanceMeters ?? null, status: distance?.status ?? 'missing',
       travelMode: distance?.travelMode ?? null, cepDivergent: distance?.cepDivergent ?? false,
+      reasons: [], routeAlert: null, routeIssues: [],
     });
   }
+  for (const row of rows.values()) {
+    const same = source.stops.filter(stop => stop.addressKey === row.addressKey);
+    const severities = same.map(stop => stop.addressSeverity);
+    row.routeAlert = severities.includes('grave') ? 'grave' : severities.includes('conferir') ? 'conferir' : null;
+    row.routeIssues = [...new Set(same.flatMap(stop => stop.addressIssues))].slice(0, 5);
+    row.reasons = addressReasons(row, routePointFor(source.stops, row.addressKey).review && !row.routeAlert);
+  }
   return [...rows.values()];
+}
+
+// Motivos, em ordem de importância. Distância digitada pelo financeiro resolve o endereço, seja qual for o aviso.
+function addressReasons(row: WeeklyAddressRow, pinsApart: boolean): WeeklyAddressReason[] {
+  if (row.status === 'manual') return [];
+  const reasons: WeeklyAddressReason[] = [];
+  if (row.status === 'missing') reasons.push('not_measured');
+  if (row.status === 'failed') reasons.push('maps_failed');
+  if (row.routeAlert && (row.status === 'missing' || row.cepDivergent)) reasons.push('route_alert');
+  if (pinsApart && (row.status === 'missing' || row.cepDivergent)) reasons.push('pins_apart');
+  if (row.cepDivergent && !row.routeAlert && !pinsApart) reasons.push('cep_divergent');
+  if (row.status === 'measured' && row.travelMode === 'DRIVE') reasons.push('measured_by_car');
+  return reasons;
 }
 
 export async function loadWeek(deps: WeeklyDeps, weekStart: string): Promise<LoadedWeek> {
