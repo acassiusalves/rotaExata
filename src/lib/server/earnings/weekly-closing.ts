@@ -2,7 +2,8 @@
 import { addDays, computeWeeklyStatement, mondayOf, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import type {
-  WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyRouteTrace, WeeklyWeekView,
+  WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyReviewSummary, WeeklyRouteTrace,
+  WeeklyStopReview, WeeklyWeekView,
 } from '../../earnings/weekly-contract.ts';
 import type { DistanceAddress, DistanceMeasurement, RouteTrace } from './distance.ts';
 import {
@@ -150,6 +151,25 @@ export function liveStatement(loaded: LoadedWeek, driver: WeeklySourceDriver): W
   return liveStatements(loaded).get(driver.sourceUid) ?? statementFor(loaded, driver, []);
 }
 
+// Conferência de cada pedido do extrato: vale enquanto a taxa e a situação forem as que a equipe conferiu; se mudarem,
+// o pedido volta a "a conferir" (changed) para ninguém fechar um valor que não viu.
+export function stopReviews(statement: WeeklyStatement, driverId: string | null, context: WeeklyContext): {
+  reviews: Record<string, WeeklyStopReview>; summary: WeeklyReviewSummary;
+} {
+  const rows = new Map((context.reviews ?? []).filter(row => row.driverId === driverId).map(row => [row.stopKey, row]));
+  const reviews: Record<string, WeeklyStopReview> = {};
+  const summary: WeeklyReviewSummary = { total: 0, confirmed: 0, pending: 0, disputed: 0 };
+  for (const stop of statement.days.flatMap(day => day.stops)) {
+    const row = driverId ? rows.get(stop.stopKey) : undefined;
+    const changed = !!row && (row.feeCents !== stop.feeCents || row.classification !== stop.classification);
+    const status = !row || changed ? 'pending' : row.status;
+    reviews[stop.stopKey] = { status, changed, actorName: row?.actorName ?? null, updatedAt: row?.updatedAt ?? null, note: row?.note ?? null };
+    summary.total++;
+    summary[status]++;
+  }
+  return { reviews, summary };
+}
+
 export function weekView(loaded: LoadedWeek): WeeklyWeekView {
   const { context } = loaded;
   const live = liveStatements(loaded);
@@ -159,17 +179,21 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
     const closing = context.closings.find(item => item.driverId === driverId) ?? null;
     const frozen = closing?.status === 'closed';
     const { statement: frozenStatement, driverId: _driverId, ...closingState } = closing ?? { statement: null, driverId: null };
+    const statement = frozen && frozenStatement ? frozenStatement : live.get(driver.sourceUid) ?? liveStatement(loaded, driver);
+    const review = stopReviews(statement, driverId, context);
     return {
       sourceUid: driver.sourceUid,
       driverId,
       name: mapped?.name ?? driver.name,
-      statement: frozen && frozenStatement ? frozenStatement : live.get(driver.sourceUid) ?? liveStatement(loaded, driver),
+      statement,
       frozen,
       closing: closing ? closingState as WeeklyDriverView['closing'] : null,
       marks: context.marks.filter(mark => driver.stops.some(stop => stop.stopKey === mark.stopKey)),
       advances: context.advances.filter(advance => advance.driverId === driverId),
       addresses: frozen ? [] : addressRows(driver, live.get(driver.sourceUid), context),
       stopDetails: stopDetailsOf(driver.stops),
+      reviews: review.reviews,
+      reviewSummary: review.summary,
     };
   });
   const missing = new Set(drivers.flatMap(driver => driver.addresses.filter(row => row.status === 'missing').map(row => row.addressKey)));
@@ -303,9 +327,25 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
       const { source, driverId } = driverOf(loaded, command.sourceUid);
       const statement = liveStatement(loaded, source);
       if (command.close && statement.provisional) throw new EarningsError(422, 'earnings_invalid_weekly_provisional');
+      // Fechar exige a conferência completa com o entregador: todo pedido conferido, sem divergência nem valor mudado.
+      if (command.close && stopReviews(statement, driverId, loaded.context).summary.confirmed !== statement.days.flatMap(day => day.stops).length) {
+        throw new EarningsError(422, 'earnings_weekly_review_incomplete');
+      }
       await deps.rpc('rota_earnings_weekly_save', {
         p_driver_id: driverId, p_week_start: command.weekStart, p_expected_revision: command.expectedRevision,
         p_close: command.close, p_statement: statement,
+      });
+      break;
+    }
+    case 'set_reviews': {
+      const { source, driverId } = driverOf(loaded, command.sourceUid);
+      const stops = new Map(liveStatement(loaded, source).days.flatMap(day => day.stops).map(stop => [stop.stopKey, stop]));
+      const keys = [...new Set(command.stopKeys)];
+      if (keys.some(key => !stops.has(key))) throw new EarningsError(422, 'earnings_invalid_weekly_request');
+      // Grava a taxa e a situação que a equipe está vendo agora: se mudarem depois, a conferência deixa de valer.
+      await deps.rpc('rota_earnings_weekly_set_reviews', {
+        p_driver_id: driverId, p_week_start: command.weekStart, p_status: command.status, p_note: command.note,
+        p_items: keys.map(key => ({ stopKey: key, feeCents: stops.get(key)!.feeCents, classification: stops.get(key)!.classification })),
       });
       break;
     }

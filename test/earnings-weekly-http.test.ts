@@ -84,7 +84,7 @@ test('financeiro lê a semana com cabeçalhos privados e pede só leitura de pag
   assert.equal(log.measure, 0);
 });
 
-test('financeiro recusa corpo acima de 8 KB com 413 antes de qualquer leitura', async () => {
+test('financeiro recusa corpo acima do limite com 413 antes de qualquer leitura', async () => {
   const big = JSON.stringify({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-rafael', expectedRevision: 0, close: false, pad: 'x'.repeat(WEEKLY_BODY_LIMIT) });
   for (const request of [post(big), post(big, { 'content-length': String(Buffer.byteLength(big)) })]) {
     const { http, log } = staff();

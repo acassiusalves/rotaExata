@@ -24,10 +24,10 @@ const feeReasonText: Record<string, string> = {
 export function weeklyDayLabel(date: string) {
   return date.slice(8, 10) + '/' + date.slice(5, 7);
 }
-function km(meters: number | null) {
+export function km(meters: number | null) {
   return meters === null ? '–' : (meters / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' km';
 }
-function percent(basisPoints: number | null) {
+export function percent(basisPoints: number | null) {
   return basisPoints === null ? '–' : (basisPoints / 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
 }
 function Pill({ className, children }: { className: string; children: ReactNode }) {
@@ -40,7 +40,7 @@ function Row({ label, hint, value, strong, minus }: { label: string; hint?: stri
   </div>;
 }
 
-function StopNotes({ stop }: { stop: WeeklyStopResult }) {
+export function StopNotes({ stop }: { stop: WeeklyStopResult }) {
   return <>
     <Pill className={tone[stop.classification]}>
       {stop.classification === 'paid_elsewhere'
@@ -53,6 +53,24 @@ function StopNotes({ stop }: { stop: WeeklyStopResult }) {
       <Pill className={stop.feeCents === null ? warn : 'bg-muted text-muted-foreground'}>{feeReasonText[stop.feeReason] ?? 'Taxa a confirmar'}</Pill>}
     {stop.distanceNeedsReview && <Pill className={warn}>Distância a conferir</Pill>}
   </>;
+}
+
+// Tabela de taxas e regras do cálculo, usada no extrato do entregador e na aba "Regras" do financeiro.
+export function WeeklyRules() {
+  return <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {[['Até 7 km', 700], ['Mais de 7 até 15 km', 1200], ['Acima de 15 km', 1500], ['Sen. Canedo, Trindade, Goianira', 2200], ['Abadia de Goiás', 3000]].map(([label, cents]) =>
+          <div key={label} className="flex justify-between gap-2 rounded-lg bg-muted px-3 py-1.5"><span>{label}</span><b className="font-mono">{displayCents(Number(cents))}</b></div>)}
+      </div>
+      <ul className="flex list-disc flex-col gap-1 pl-5">
+        <li>Distância medida no Google Maps, modo moto, da loja até o ponto do cliente usado na rota (rota mais curta). Faixas de R$ 7, 12 e 15 valem para Goiânia e Aparecida de Goiânia.</li>
+        <li>Cada entrega conta no dia em que o entregador a concluiu, mesmo que a rota tenha sido montada em outro dia.</li>
+        <li>Ajuda de custo de R$ 30 por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
+        <li>Bônus de R$ 150 por semana quando 95% ou mais das entregas são realizadas. Com menos de 5 dias trabalhados, o bônus é proporcional (R$ 150 ÷ 5 × dias).</li>
+        <li>Se o entregador foi até o local, a taxa é paga mesmo com cliente ausente ou recusa, e não conta como falha. Falha é a entrega não realizada em que o entregador não foi até o local. Canceladas ou por culpa do cliente ou do vendedor ficam fora da conta.</li>
+        <li>Um pedido só gera taxa uma vez, mesmo que volte para outra rota.</li>
+      </ul>
+  </div>;
 }
 
 // Só parada de cidade cobrada por distância (Goiânia e Aparecida) tem trajeto a conferir.
@@ -158,18 +176,7 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
 
     <section aria-labelledby="weekly-rules" className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm">
       <h2 id="weekly-rules" className="font-semibold">Como o valor é calculado</h2>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {[['Até 7 km', 700], ['Mais de 7 até 15 km', 1200], ['Acima de 15 km', 1500], ['Sen. Canedo, Trindade, Goianira', 2200], ['Abadia de Goiás', 3000]].map(([label, cents]) =>
-          <div key={label} className="flex justify-between gap-2 rounded-lg bg-muted px-3 py-1.5"><span>{label}</span><b className="font-mono">{displayCents(Number(cents))}</b></div>)}
-      </div>
-      <ul className="flex list-disc flex-col gap-1 pl-5">
-        <li>Distância medida no Google Maps, modo moto, da loja até o ponto do cliente usado na rota (rota mais curta). Faixas de R$ 7, 12 e 15 valem para Goiânia e Aparecida de Goiânia.</li>
-        <li>Cada entrega conta no dia em que o entregador a concluiu, mesmo que a rota tenha sido montada em outro dia.</li>
-        <li>Ajuda de custo de R$ 30 por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
-        <li>Bônus de R$ 150 por semana quando 95% ou mais das entregas são realizadas. Com menos de 5 dias trabalhados, o bônus é proporcional (R$ 150 ÷ 5 × dias).</li>
-        <li>Se o entregador foi até o local, a taxa é paga mesmo com cliente ausente ou recusa, e não conta como falha. Falha é a entrega não realizada em que o entregador não foi até o local. Canceladas ou por culpa do cliente ou do vendedor ficam fora da conta.</li>
-        <li>Um pedido só gera taxa uma vez, mesmo que volte para outra rota.</li>
-      </ul>
+      <WeeklyRules />
     </section>
     {footer}
     <footer className="text-xs text-muted-foreground">Pedidos identificados só pelo número. Valores em reais.</footer>

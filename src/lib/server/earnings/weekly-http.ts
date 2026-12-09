@@ -5,7 +5,8 @@ import { applyWeeklyCommand, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, 
 import { privateJson } from './store.ts';
 import { EarningsError, earningsErrorResponse, readJsonBody } from './transport.ts';
 
-export const WEEKLY_BODY_LIMIT = 8000;
+// Um lote de conferência leva até 300 chaves de parada (cada uma com até 300 caracteres).
+export const WEEKLY_BODY_LIMIT = 128_000;
 
 export type WeeklyStaffHttp<Actor extends { role: string }> = {
   enabled: () => boolean;

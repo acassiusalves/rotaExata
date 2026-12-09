@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
-import { weeklyCommandSchema, type WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
+import { weeklyCommandSchema, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDayOf, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
@@ -304,7 +304,8 @@ test('semana reaberta depois de fechar continua dona dos pedidos: outro entregad
 
   const calls: Call[] = [];
   const close = (sourceUid: string) => weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid, expectedRevision: 0, close: true });
-  await applyWeeklyCommand(pairDeps(routes, pairContext({ closings: reopened(true) }), calls), 'admin', close('uid-bruno'));
+  const brunoContext = pairContext({ closings: reopened(true) });
+  await applyWeeklyCommand(pairDeps(routes, { ...brunoContext, reviews: await confirmedReviews(routes, brunoContext, 'uid-bruno') }, calls), 'admin', close('uid-bruno'));
   assert.deepEqual((calls.find(call => call.name === 'rota_earnings_weekly_save')?.body.p_statement as { paidOrders: string[] }).paidOrders, []);
 
   // Dois donos (não deveria acontecer): o fechamento fechado de Bruno vence a semana reaberta de Ana, em qualquer ordem.
@@ -444,7 +445,8 @@ test('endereço sem CEP com taxa manual fecha a semana; sem ela o fechamento é 
 
   const calls: Call[] = [];
   const marks = [manualMark('route-man|id:g2')];
-  await applyWeeklyCommand(pairDeps([manualRoute(keylessStop)], pairContext({ marks }), calls), 'admin', close);
+  const markedContext = pairContext({ marks });
+  await applyWeeklyCommand(pairDeps([manualRoute(keylessStop)], { ...markedContext, reviews: await confirmedReviews([manualRoute(keylessStop)], markedContext, 'uid-ana') }, calls), 'admin', close);
   const saved = calls.find(call => call.name === 'rota_earnings_weekly_save');
   assert.equal(saved?.body.p_close, true);
   assert.equal(saved?.body.p_driver_id, DRIVER_ANA);
@@ -673,4 +675,75 @@ test('trajeto da parada usa o ponto da rota, aponta a mais curta e mostra a dist
   await assert.rejects(traceWeeklyStop(deps, '2026-11-23', 'outra|id:x'), /earnings_weekly_stop_not_found/);
   const down = { ...deps, trace: async () => ({ status: 'failed' as const, travelMode: 'TWO_WHEELER' as const, destination: null, destinationSource: 'route_point' as const, routes: [], failure: 'maps_unavailable' }) };
   await assert.rejects(traceWeeklyStop(down, '2026-11-23', 'lns-0431-b|id:t1'), /earnings_weekly_maps_paused/);
+});
+
+// ---- Conferência pedido a pedido com o entregador ----
+// Conferência de todos os pedidos do entregador como a tela os mostra agora.
+async function confirmedReviews(routeDocs: WeeklyRouteDoc[], ctx: WeeklyContext, sourceUid: string): Promise<WeeklyReviewRow[]> {
+  const view = await readWeeklyWeek(pairDeps(routeDocs, ctx), '2026-11-23');
+  const driver = view.drivers.find(item => item.sourceUid === sourceUid)!;
+  return driver.statement.days.flatMap(day => day.stops).map(stop => ({
+    driverId: driver.driverId!, stopKey: stop.stopKey, status: 'confirmed' as const, feeCents: stop.feeCents,
+    classification: stop.classification, note: null, actorName: 'Ana Financeiro', updatedAt: '2026-11-30T12:00:00Z',
+  }));
+}
+const reviewStops: RawStop[] = [
+  { id: 'r1', orderNumber: 'P701', cidade: 'Senador Canedo', rua: 'Rua 1', cep: '75250-000', deliveryStatus: 'completed' },
+  { id: 'r2', orderNumber: 'P702', cidade: 'Trindade', rua: 'Rua 2', cep: '75380-000', deliveryStatus: 'completed' },
+  { id: 'r3', orderNumber: 'P703', cidade: 'Goianira', rua: 'Rua 3', cep: '75370-000', deliveryStatus: 'failed', failureReason: 'ausente', wentToLocation: false },
+];
+const reviewRoutes = [driverRoute('route-rv', 'uid-ana', 'Ana Lima', '2026-11-24', reviewStops)];
+
+test('status da conferência: conferido vale enquanto taxa e situação não mudam; divergência e a conferir', async () => {
+  const all = await confirmedReviews(reviewRoutes, pairContext(), 'uid-ana');
+  const reviews: WeeklyReviewRow[] = [
+    all[0],
+    { ...all[1], feeCents: 1000 },
+    { ...all[2], status: 'disputed', note: 'Fui ao local duas vezes' },
+  ];
+  const view = await readWeeklyWeek(pairDeps(reviewRoutes, pairContext({ reviews })), '2026-11-23');
+  const driver = view.drivers.find(item => item.sourceUid === 'uid-ana')!;
+  assert.deepEqual(driver.reviews['route-rv|id:r1'], { status: 'confirmed', changed: false, actorName: 'Ana Financeiro', updatedAt: '2026-11-30T12:00:00Z', note: null });
+  // Conferido com R$ 10,00, mas a taxa agora é R$ 22,00: volta a "a conferir".
+  assert.equal(driver.reviews['route-rv|id:r2'].status, 'pending');
+  assert.equal(driver.reviews['route-rv|id:r2'].changed, true);
+  assert.equal(driver.reviews['route-rv|id:r3'].status, 'disputed');
+  assert.equal(driver.reviews['route-rv|id:r3'].note, 'Fui ao local duas vezes');
+  assert.deepEqual(driver.reviewSummary, { total: 3, confirmed: 1, pending: 1, disputed: 1 });
+  // Sem nenhuma conferência, tudo está "a conferir".
+  const empty = await readWeeklyWeek(pairDeps(reviewRoutes, pairContext()), '2026-11-23');
+  assert.deepEqual(empty.drivers[0].reviewSummary, { total: 3, confirmed: 0, pending: 3, disputed: 0 });
+});
+
+test('conferir em lote grava a taxa e a situação vistas; parada de fora e divergência sem motivo são recusadas', async () => {
+  const calls: Call[] = [];
+  const command = weeklyCommandSchema.parse({ action: 'set_reviews', weekStart: '2026-11-23', sourceUid: 'uid-ana',
+    stopKeys: ['route-rv|id:r1', 'route-rv|id:r3', 'route-rv|id:r1'], status: 'confirmed' });
+  await applyWeeklyCommand(pairDeps(reviewRoutes, pairContext(), calls), 'gestor', command);
+  const call = calls.find(item => item.name === 'rota_earnings_weekly_set_reviews');
+  assert.deepEqual(call?.body, {
+    p_driver_id: DRIVER_ANA, p_week_start: '2026-11-23', p_status: 'confirmed', p_note: null,
+    p_items: [{ stopKey: 'route-rv|id:r1', feeCents: 2200, classification: 'delivered' }, { stopKey: 'route-rv|id:r3', feeCents: 0, classification: 'failure' }],
+  });
+  const outside = weeklyCommandSchema.parse({ action: 'set_reviews', weekStart: '2026-11-23', sourceUid: 'uid-ana', stopKeys: ['outra|id:x'], status: 'confirmed' });
+  await assert.rejects(applyWeeklyCommand(pairDeps(reviewRoutes, pairContext()), 'gestor', outside), /earnings_invalid_weekly_request/);
+  assert.equal(weeklyCommandSchema.safeParse({ action: 'set_reviews', weekStart: '2026-11-23', sourceUid: 'uid-ana', stopKeys: ['route-rv|id:r3'], status: 'disputed' }).success, false);
+  assert.equal(weeklyCommandSchema.safeParse({ action: 'set_reviews', weekStart: '2026-11-23', sourceUid: 'uid-ana', stopKeys: ['route-rv|id:r3'], status: 'disputed', note: 'Fui ao local' }).success, true);
+  assert.equal(weeklyCommandSchema.safeParse({ action: 'set_reviews', weekStart: '2026-11-23', sourceUid: 'uid-ana', stopKeys: [], status: 'confirmed' }).success, false);
+});
+
+test('fechar a semana exige todos os pedidos conferidos, sem divergência nem valor mudado', async () => {
+  const close = weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-ana', expectedRevision: 0, close: true });
+  const all = await confirmedReviews(reviewRoutes, pairContext(), 'uid-ana');
+  for (const reviews of [[], all.slice(0, 2), [...all.slice(0, 2), { ...all[2], status: 'disputed' as const, note: 'x' }], [{ ...all[0], feeCents: 999 }, ...all.slice(1)]]) {
+    const calls: Call[] = [];
+    await assert.rejects(applyWeeklyCommand(pairDeps(reviewRoutes, pairContext({ reviews }), calls), 'admin', close), /earnings_weekly_review_incomplete/);
+    assert.equal(calls.some(call => call.name === 'rota_earnings_weekly_save'), false);
+  }
+  const calls: Call[] = [];
+  await applyWeeklyCommand(pairDeps(reviewRoutes, pairContext({ reviews: all }), calls), 'admin', close);
+  assert.equal(calls.find(call => call.name === 'rota_earnings_weekly_save')?.body.p_close, true);
+  // Salvar prévia não depende da conferência.
+  const draft = weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-ana', expectedRevision: 0, close: false });
+  await applyWeeklyCommand(pairDeps(reviewRoutes, pairContext()), 'admin', draft);
 });

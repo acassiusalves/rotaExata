@@ -26,7 +26,17 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('void_advance'), weekStart: weekStartSchema, advanceId: uuid, reason }).strict(),
   z.object({ action: z.literal('save'), weekStart: weekStartSchema, sourceUid, expectedRevision: z.number().int().min(0), close: z.boolean() }).strict(),
   z.object({ action: z.literal('reopen'), weekStart: weekStartSchema, sourceUid, expectedRevision: z.number().int().min(1), reason }).strict(),
-]);
+  // Conferência com o entregador: conferir, marcar divergência (com motivo) ou desfazer (pending) um lote de pedidos.
+  z.object({
+    action: z.literal('set_reviews'), weekStart: weekStartSchema, sourceUid,
+    stopKeys: z.array(stopKey).min(1).max(300), status: z.enum(['confirmed', 'disputed', 'pending']),
+    note: z.string().trim().max(600).nullable().default(null),
+  }).strict(),
+]).superRefine((command, context) => {
+  if (command.action === 'set_reviews' && command.status === 'disputed' && !command.note) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'weekly_dispute_needs_note' });
+  }
+});
 export type WeeklyCommand = z.infer<typeof weeklyCommandSchema>;
 
 export type WeeklyMark = {
@@ -38,6 +48,11 @@ export type AddressDistance = {
   travelMode: 'TWO_WHEELER' | 'DRIVE' | 'MANUAL'; cepDivergent: boolean; geocodedCep: string | null; measuredAt: string;
 };
 export type WeeklyAdvanceRow = { id: string; driverId: string; paidOn: string; cents: number; note: string | null; voidedAt: string | null };
+// Conferência gravada de um pedido: a taxa e a situação conferidas valem enquanto a parada não mudar.
+export type WeeklyReviewRow = {
+  driverId: string; stopKey: string; status: 'confirmed' | 'disputed'; feeCents: number | null; classification: string;
+  note: string | null; actorName: string | null; updatedAt: string;
+};
 export type WeeklyClosingRow = {
   id: string; driverId: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement;
   closedAt: string | null; updatedAt: string;
@@ -55,6 +70,8 @@ export type WeeklyContext = {
   // Pedidos pagos em outra semana fechada ou reaberta depois de fechar (antes ou depois desta, até 8 semanas):
   // não pagam de novo nesta.
   paidBefore: string[];
+  // Conferências da semana (sem linha = a conferir). Banco anterior à conferência não manda o campo.
+  reviews?: WeeklyReviewRow[];
 };
 export type WeeklyAddressRow = {
   addressKey: string; stopKeys: string[]; street: string; cep: string; city: string;
@@ -79,6 +96,15 @@ export type WeeklyRouteTrace = {
   measured: { distanceMeters: number | null; status: AddressDistance['status']; travelMode: AddressDistance['travelMode'] } | null;
   failure: string | null;
 };
+// Status de conferência de um pedido na tela. "changed": foi conferido, mas a taxa ou a situação mudaram depois.
+export type WeeklyStopReview = {
+  status: 'pending' | 'confirmed' | 'disputed';
+  changed: boolean;
+  actorName: string | null;
+  updatedAt: string | null;
+  note: string | null;
+};
+export type WeeklyReviewSummary = { total: number; confirmed: number; pending: number; disputed: number };
 export type WeeklyDriverView = {
   sourceUid: string;
   driverId: string | null;
@@ -90,6 +116,8 @@ export type WeeklyDriverView = {
   advances: WeeklyAdvanceRow[];
   addresses: WeeklyAddressRow[];
   stopDetails: Record<string, WeeklyStopDetail>;
+  reviews: Record<string, WeeklyStopReview>;
+  reviewSummary: WeeklyReviewSummary;
 };
 export type WeeklyWeekView = {
   weekStart: string; weekEnd: string; enabled: boolean; firstWeek: string | null;
