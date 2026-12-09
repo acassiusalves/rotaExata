@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_IN_FORCE_V1, WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
-import { weeklyCommandSchema, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
+import { activePayout, weeklyCommandSchema, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
@@ -866,4 +866,42 @@ test('o entregador recebe a regra da semana do extrato junto com ele', async () 
   assert.equal(page.rule.definition.weeklyBonusCents, 20000);
   const old = await readDriverWeekly(async <T,>() => ({ weeks: [], closing: null }) as T, null);
   assert.equal(old.rule.version, 1);
+});
+
+test('contrato: pagar semana exige forma conhecida, data na semana ou depois e identificação curta; desfazer exige motivo', () => {
+  const pay = { action: 'pay_week', weekStart: '2026-11-23', sourceUid: 'uid-rafael', expectedRevision: 2, method: 'pix',
+    paidOn: '2026-11-30', reference: ' E123 ', requestId: '50000000-0000-4000-8000-000000000009' };
+  assert.equal((weeklyCommandSchema.parse(pay) as { reference: string }).reference, 'E123');
+  assert.equal(weeklyCommandSchema.safeParse({ ...pay, method: 'boleto' }).success, false);
+  assert.equal(weeklyCommandSchema.safeParse({ ...pay, paidOn: '2026-11-22' }).success, false);
+  assert.equal(weeklyCommandSchema.safeParse({ ...pay, reference: 'x'.repeat(201) }).success, false);
+  assert.equal(weeklyCommandSchema.safeParse({ ...pay, cents: 100 }).success, false); // o valor nunca vem do cliente
+  assert.equal(weeklyCommandSchema.safeParse({ action: 'void_payout', weekStart: '2026-11-23', payoutId: pay.requestId, reason: ' ' }).success, false);
+  const closing = { id: 'c2', status: 'closed' as const, revision: 2, closedAt: null, updatedAt: '' };
+  const row = (id: string, closingId: string, voidedAt: string | null) => ({ id, driverId: DRIVER_ID, closingId, closingRevision: 2, cents: 100,
+    method: 'pix' as const, reference: null, paidOn: '2026-11-30', actorName: null, createdAt: '', voidedAt, voidReason: voidedAt ? 'x' : null });
+  assert.equal(activePayout({ closing, payouts: [row('p1', 'c2', '2026-12-01'), row('p2', 'c2', null)] })?.id, 'p2');
+  assert.equal(activePayout({ closing, payouts: [row('p3', 'c1', null)] }), null);
+  assert.equal(activePayout({ closing: null, payouts: [] }), null);
+});
+
+test('pagamento: comando vai para a RPC sem valor; desfazer exige admin ou sócio; a semana mostra os pagamentos do entregador', async () => {
+  const calls: { name: string; body: Record<string, unknown> }[] = [];
+  const pay = weeklyCommandSchema.parse({ action: 'pay_week', weekStart: '2026-11-23', sourceUid: 'uid-rafael', expectedRevision: 2,
+    method: 'pix', paidOn: '2026-11-30', reference: null, requestId: '50000000-0000-4000-8000-000000000009' });
+  await applyWeeklyCommand(deps(context(), calls), 'gestor', pay);
+  assert.deepEqual(calls.find(call => call.name === 'rota_earnings_weekly_pay')?.body, {
+    p_driver_id: DRIVER_ID, p_week_start: '2026-11-23', p_expected_revision: 2, p_method: 'pix', p_paid_on: '2026-11-30',
+    p_reference: null, p_request_id: '50000000-0000-4000-8000-000000000009' });
+  const undo = weeklyCommandSchema.parse({ action: 'void_payout', weekStart: '2026-11-23', payoutId: '60000000-0000-4000-8000-000000000001', reason: 'Pix devolvido' });
+  await assert.rejects(applyWeeklyCommand(deps(context()), 'gestor', undo), /earnings_access_denied/);
+  const undone: typeof calls = [];
+  await applyWeeklyCommand(deps(context(), undone), 'socio', undo);
+  assert.deepEqual(undone.find(call => call.name === 'rota_earnings_weekly_void_payout')?.body, { p_payout_id: '60000000-0000-4000-8000-000000000001', p_reason: 'Pix devolvido' });
+  const other = '10000000-0000-4000-8000-000000000099';
+  const row = { id: 'p1', closingId: 'c1', closingRevision: 2, cents: 4400, method: 'pix' as const, reference: null, paidOn: '2026-11-30',
+    actorName: 'Operador', createdAt: '2026-11-30T12:00:00Z', voidedAt: null, voidReason: null };
+  const view = await readWeeklyWeek(deps(context({ payouts: [{ ...row, driverId: DRIVER_ID }, { ...row, id: 'p2', driverId: other }] })), '2026-11-23');
+  assert.deepEqual(view.drivers[0].payouts.map(p => p.id), ['p1']);
+  assert.deepEqual((await readWeeklyWeek(deps(context()), '2026-11-23')).drivers[0].payouts, []); // banco anterior ao SQL 11
 });
