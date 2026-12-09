@@ -1,7 +1,7 @@
 // Contrato compartilhado (tela e servidor) do fechamento semanal.
 import type { WeeklyRuleInForce } from './weekly-rule.ts';
 import { z } from 'zod';
-import { isRouteDate, MAX_MANUAL_FEE_CENTS, mondayOf, type WeeklyStatement } from './weekly.ts';
+import { foldText, isRouteDate, MAX_MANUAL_FEE_CENTS, mondayOf, type WeeklyClassification, type WeeklyStatement, type WeeklyStopResult } from './weekly.ts';
 
 export const weekStartSchema = z.string().refine(value => isRouteDate(value) && mondayOf(value) === value, 'weekly_invalid_week_start');
 const routeDate = z.string().refine(isRouteDate);
@@ -140,13 +140,56 @@ export type WeeklyDriverPage = {
   rule: WeeklyRuleInForce;
 };
 
-export const weeklyClassificationLabel: Record<string, string> = {
-  delivered: 'Entregue',
-  visited_absent: 'Foi até o local (taxa paga)',
-  visited_refused: 'Recusada no local (taxa paga)',
-  failure: 'Falha',
-  paid_elsewhere: 'Taxa paga em outra parada',
-  open: 'Sem resultado',
-  cancelled: 'Cancelada / culpa do cliente',
-  not_order: 'Não é pedido',
+// Motivos de falha gravados pelo app do entregador (src/components/delivery/delivery-confirmation-dialog.tsx).
+const failureReasonLabel: Record<string, string> = {
+  ausente: 'Cliente ausente',
+  recusou: 'Cliente recusou',
+  endereco_incorreto: 'Endereço incorreto',
+  outro: 'Outro motivo',
 };
+
+export type WeeklyStopSituation = {
+  // Resultado da entrega no app: decide a cor, mesmo quando a taxa é paga.
+  outcome: 'delivered' | 'failed' | 'open';
+  label: 'Entregue' | 'Falhou' | 'Sem resultado';
+  // Motivo que o entregador escolheu ao registrar a falha.
+  reason: string | null;
+  // Efeito no pagamento; warn quando ainda falta o financeiro decidir.
+  detail: string | null;
+  warn: boolean;
+};
+
+// Coluna "Situação": o que aconteceu com a entrega e o que isso faz com a taxa, numa célula só.
+export function weeklyStopSituation(
+  stop: Pick<WeeklyStopResult, 'status' | 'failureReason' | 'classification' | 'unknownVisit' | 'paidElsewhereOn'>,
+): WeeklyStopSituation {
+  const outcome = stop.status === 'completed' ? 'delivered' : stop.status === 'failed' ? 'failed' : 'open';
+  const raw = outcome === 'failed' ? stop.failureReason?.trim() : null;
+  const reason = raw ? failureReasonLabel[foldText(raw)] ?? raw : null;
+  const label = outcome === 'delivered' ? 'Entregue' : outcome === 'failed' ? 'Falhou' : 'Sem resultado';
+  const paidOn = stop.paidElsewhereOn ? stop.paidElsewhereOn.slice(8, 10) + '/' + stop.paidElsewhereOn.slice(5, 7) : null;
+  const detail: Record<WeeklyClassification, string | null> = {
+    delivered: null,
+    visited_absent: 'Foi ao local, taxa paga',
+    visited_refused: 'Foi ao local, taxa paga',
+    failure: stop.unknownVisit ? 'Ida ao local a confirmar' : 'Não foi ao local, sem taxa',
+    paid_elsewhere: paidOn ? 'Taxa paga em ' + paidOn : 'Taxa paga em outro fechamento',
+    open: null,
+    cancelled: 'Cancelada, fora da conta',
+    not_order: 'Não é pedido, sem taxa',
+  };
+  return { outcome, label, reason, detail: detail[stop.classification], warn: stop.classification === 'failure' && stop.unknownVisit };
+}
+
+// Contagem do dia pelo resultado no app: falha com ida ao local é paga e conta como realizada na meta, mas falhou.
+export function weeklyOutcomeCounts(stops: Pick<WeeklyStopResult, 'status' | 'classification' | 'wentToLocation'>[]) {
+  const counted = stops.filter(stop => stop.classification !== 'cancelled' && stop.classification !== 'not_order');
+  const failed = counted.filter(stop => stop.status === 'failed');
+  return {
+    delivered: counted.filter(stop => stop.status === 'completed').length,
+    failed: failed.length,
+    visited: failed.filter(stop => stop.wentToLocation === true).length,
+    open: counted.filter(stop => stop.status === 'open').length,
+    cancelled: stops.filter(stop => stop.classification === 'cancelled').length,
+  };
+}

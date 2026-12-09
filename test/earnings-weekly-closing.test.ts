@@ -18,7 +18,7 @@ const routes: WeeklyRouteDoc[] = [
       { id: 's2', orderNumber: 'P4970', cidade: 'Goiânia', bairro: 'Goiânia 2', rua: 'Rua GO-2', numero: '15', cep: '74663-520', deliveryStatus: 'completed' },
       { id: 's3', orderNumber: 'P5004', cidade: 'Goiânia', bairro: 'Setor Bueno', rua: 'Rua T-30', cep: '74215-060', deliveryStatus: 'failed', failureReason: 'ausente', wentToLocation: true },
       { id: 's4', customerName: 'Embalagens Padrão', cidade: 'Goiânia', deliveryStatus: 'completed' },
-      { id: 's5', orderNumber: 'P4999', cidade: 'Goiânia', rua: 'Rua 9', cep: '74000-000', deliveryStatus: 'completed', unlinkedAt: '2026-11-24T10:00:00Z' },
+      { id: 's5', orderNumber: 'P4999', cidade: 'Goiânia', rua: 'Rua 9', cep: '74000-000', deliveryStatus: 'pending', unlinkedAt: '2026-11-24T10:00:00Z' },
     ],
   } },
   { id: 'route-draft', data: { status: 'draft', driverId: 'uid-rafael', plannedDate: tuesday, stops: [{ id: 'x', orderNumber: 'P1', deliveryStatus: 'completed' }] } },
@@ -53,7 +53,7 @@ function deps(ctx: WeeklyContext, calls: { name: string; body: Record<string, un
   };
 }
 
-test('fonte: dia da rota em São Paulo, só rotas em operação da semana, sem paradas desvinculadas', () => {
+test('fonte: dia da rota em São Paulo, só rotas em operação da semana, sem parada desvinculada que não foi tentada', () => {
   assert.equal(routeDayOf(tuesday), '2026-11-24');
   assert.equal(routeDayOf({ seconds: Date.parse('2026-11-24T02:59:00.000Z') / 1000, nanoseconds: 0 }), '2026-11-23');
   assert.equal(routeDayOf('2026-11-25'), '2026-11-25');
@@ -64,6 +64,30 @@ test('fonte: dia da rota em São Paulo, só rotas em operação da semana, sem p
   assert.equal(driver.stops[1].addressKey, 'rua go-2|74663520');
   assert.equal(driver.stops[2].wentToLocation, true);
   assert.equal(driver.stops[3].orderNumber, null);
+});
+
+test('falha tirada da rota depois da tentativa continua no fechamento (P4963 da LNS-0427-A, desvinculada para reentrega)', () => {
+  const lucas: WeeklyRouteDoc = { id: 'route-0427', data: {
+    status: 'completed', driverId: 'uid-lucas', code: 'LNS-0427-A', plannedDate: '2026-11-23', driverInfo: { name: 'Lucas Barreto' },
+    stops: [
+      { id: 'l1', orderNumber: 'P4957', cidade: 'Senador Canedo', deliveryStatus: 'completed' },
+      { id: 'l2', orderNumber: 'P4963', cidade: 'Senador Canedo', deliveryStatus: 'failed', failureReason: 'recusou', wentToLocation: true,
+        unlinkedAt: '2026-11-24T18:20:00Z', unlinkedBy: 'uid-admin' },
+      { id: 'l3', orderNumber: 'P4966', cidade: 'Senador Canedo', deliveryStatus: 'failed', failureReason: 'ausente', wentToLocation: false,
+        unlinkedAt: '2026-11-26T12:36:00Z' },
+      { id: 'l4', orderNumber: 'P4970', cidade: 'Senador Canedo', deliveryStatus: 'pending', unlinkedAt: '2026-11-23T12:00:00Z' },
+    ],
+  } };
+  const [driver] = weeklySourceFromRoutes([lucas], '2026-11-23');
+  assert.deepEqual(driver.stops.map(stop => [stop.orderNumber, stop.status]), [['P4957', 'completed'], ['P4963', 'failed'], ['P4966', 'failed']]);
+  const statement = computeWeeklyStatement({ weekStart: '2026-11-23', stops: applyWeeklyOverrides(driver.stops, [], []), advances: [], paidBefore: [] });
+  const [delivered, visited, missed] = statement.days[0].stops;
+  assert.equal(delivered.feeCents, 2200);
+  assert.equal(visited.classification, 'visited_refused');
+  assert.equal(visited.feeCents, 2200);
+  assert.equal(missed.classification, 'failure');
+  assert.equal(statement.totals.feesCents, 4400);
+  assert.equal(statement.totals.failures, 1);
 });
 
 test('cidade e UF seguem stopAddressFields: addressCity/addressState antes de cidade/uf e city/state', () => {

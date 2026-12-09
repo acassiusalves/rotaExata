@@ -4,6 +4,7 @@ import {
   addressKey, computeWeeklyStatement, mondayOf, routeDayFromInstant, stopFee,
   type WeeklyAdvance, type WeeklyInput, type WeeklyStatement, type WeeklyStopInput,
 } from '../src/lib/earnings/weekly.ts';
+import { weeklyOutcomeCounts, weeklyStopSituation } from '../src/lib/earnings/weekly-contract.ts';
 
 // st: ok = entregue; foi = falhou, foi até o local (ausente); recus = falhou, foi até o local (recusou);
 // falha = falhou, não foi até o local; jun = falhou, foi até o local, pedido pago em outra parada; aberta = pendente.
@@ -457,4 +458,35 @@ test('taxa manual inválida (negativa, quebrada, acima de R$ 1.000,00 ou NaN) é
   assert.equal(week([one({ manualFeeCents: 100000 })]).totals.feesCents, 100000);
   assert.equal(week([one({ manualFeeCents: null })]).totals.feesCents, 700);
   assert.equal(week([one({ manualFeeCents: undefined })]).totals.feesCents, 700);
+});
+
+test('situação mostra que a entrega falhou mesmo quando a taxa é paga por ida ao local', () => {
+  const statement = week([
+    one({}),
+    one({ stopKey: 'r1|1', sequence: 1, orderNumber: 'P5025', status: 'failed', failureReason: 'ausente', wentToLocation: true }),
+    one({ stopKey: 'r1|2', sequence: 2, orderNumber: 'P3', status: 'failed', failureReason: 'endereco_incorreto', wentToLocation: false }),
+    one({ stopKey: 'r1|3', sequence: 3, orderNumber: 'P4', status: 'failed', failureReason: 'Portão fechado', wentToLocation: null }),
+    one({ stopKey: 'r1|4', sequence: 4, orderNumber: 'P5', status: 'failed', failureReason: 'recusou', wentToLocation: false, cancelled: true }),
+  ]);
+  const [delivered, visited, missed, unknown, cancelled] = statement.days[0].stops;
+  assert.deepEqual(weeklyStopSituation(delivered), { outcome: 'delivered', label: 'Entregue', reason: null, detail: null, warn: false });
+  assert.equal(visited.payable, true);
+  assert.deepEqual(weeklyStopSituation(visited), { outcome: 'failed', label: 'Falhou', reason: 'Cliente ausente', detail: 'Foi ao local, taxa paga', warn: false });
+  assert.deepEqual(weeklyStopSituation(missed), { outcome: 'failed', label: 'Falhou', reason: 'Endereço incorreto', detail: 'Não foi ao local, sem taxa', warn: false });
+  assert.deepEqual(weeklyStopSituation(unknown), { outcome: 'failed', label: 'Falhou', reason: 'Portão fechado', detail: 'Ida ao local a confirmar', warn: true });
+  assert.deepEqual(weeklyStopSituation(cancelled), { outcome: 'failed', label: 'Falhou', reason: 'Cliente recusou', detail: 'Cancelada, fora da conta', warn: false });
+  // A meta segue a regra (ida ao local conta como realizada), mas o resumo do dia conta as falhas pelo app.
+  assert.equal(statement.days[0].realized, 2);
+  assert.equal(statement.days[0].failures, 2);
+  assert.deepEqual(weeklyOutcomeCounts(statement.days[0].stops), { delivered: 1, failed: 3, visited: 1, open: 0, cancelled: 1 });
+});
+
+test('situação de pedido pago em outra parada diz o dia em que a taxa foi paga', () => {
+  const statement = week([
+    one({}),
+    one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24', status: 'failed', failureReason: 'ausente', wentToLocation: true }),
+  ]);
+  const later = statement.days[1].stops[0];
+  assert.equal(later.classification, 'paid_elsewhere');
+  assert.deepEqual(weeklyStopSituation(later), { outcome: 'failed', label: 'Falhou', reason: 'Cliente ausente', detail: 'Taxa paga em 23/11', warn: false });
 });

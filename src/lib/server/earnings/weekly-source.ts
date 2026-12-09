@@ -81,12 +81,14 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
     }
     stops.forEach((value, index) => {
       const stop = record(value);
-      if (stop.unlinkedAt) return;
+      const delivery = stop.deliveryStatus === 'completed' || stop.deliveryStatus === 'failed' ? stop.deliveryStatus : 'open';
+      // Parada tirada da rota depois da tentativa (ex.: falha devolvida para reentrega) continua contando: o entregador fez a
+      // viagem. Só a parada desvinculada sem resultado fica de fora.
+      if (stop.unlinkedAt && delivery === 'open') return;
       // Parada sem id, pointCode nem placeId: o pedido único na rota identifica a parada mesmo se a ordem mudar;
       // só sem pedido (ou com pedido repetido na rota) a chave cai para a posição.
       const order = orderKeyOf(text(stop.orderNumber, 60));
       const fallbackKey = order && orderCounts.get(order) === 1 ? 'order:' + order : 'index:' + index;
-      const delivery = stop.deliveryStatus === 'completed' || stop.deliveryStatus === 'failed' ? stop.deliveryStatus : 'open';
       const street = text(stop.rua) ?? text(stop.street);
       const cep = text(stop.cep, 20) ?? text(stop.zipCode, 20);
       driver.stops.push({
