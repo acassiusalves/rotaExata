@@ -48,24 +48,16 @@ export function routeDayOf(plannedDate: unknown): string | null {
   return iso ? routeDayFromInstant(iso) : null;
 }
 
-// Dia em que a parada foi feita: a hora em que o entregador a concluiu (entregue ou falha), no fuso de São Paulo.
-// É esse dia que recebe a taxa e a ajuda de custo, porque muita rota é montada num dia e entregue no outro.
-// Parada ainda aberta, ou concluída sem hora gravada, fica no dia planejado da rota.
-export function stopDayOf(stop: Record<string, unknown>, status: 'completed' | 'failed' | 'open', plannedDay: string): string {
-  if (status === 'open') return plannedDay;
-  const iso = timestampIso(stop.completedAt);
-  return iso ? routeDayFromInstant(iso) : plannedDay;
-}
-
-// Rota planejada até 14 dias antes da semana ainda pode ter parada feita nela (montada na sexta e entregue na
-// segunda, ou reaberta depois). A janela tem um dia de folga em cada ponta para o plannedDate gravado como instante.
-export const WEEKLY_ROUTE_LOOKBACK_DAYS = 14;
+// A semana e o dia de cada entrega seguem a data planejada da rota (o dia escolhido ao montá-la), no fuso de São Paulo,
+// mesmo que o entregador conclua a parada em outro dia. A janela tem um dia de folga em cada ponta para o plannedDate
+// gravado como instante ou como texto com hora; o filtro exato da semana fica em weeklySourceFromRoutes.
 export function weeklyRouteWindow(weekStart: string) {
   return {
-    fromMs: Date.parse(addDays(weekStart, -(WEEKLY_ROUTE_LOOKBACK_DAYS + 1)) + 'T00:00:00.000Z'),
+    fromMs: Date.parse(addDays(weekStart, -1) + 'T00:00:00.000Z'),
     toMs: Date.parse(addDays(weekStart, 8) + 'T00:00:00.000Z'),
-    fromDay: addDays(weekStart, -WEEKLY_ROUTE_LOOKBACK_DAYS),
-    toDay: addDays(weekStart, 6),
+    fromDay: addDays(weekStart, -1),
+    // Exclusivo: '2026-11-29T10:00:00Z' < '2026-12-01', então texto com hora no domingo também entra.
+    toDay: addDays(weekStart, 8),
   };
 }
 
@@ -78,10 +70,9 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
     const driverUid = text(data.driverId, 128);
     const plannedDay = routeDayOf(data.plannedDate);
     if (!status || !(WEEKLY_ROUTE_STATUSES as readonly string[]).includes(status) || !driverUid || !plannedDay) continue;
-    // A rota entra se foi planejada na semana ou se alguma parada dela foi feita na semana.
-    const plannedInWeek = plannedDay >= weekStart && plannedDay <= weekEnd;
+    // Só rota planejada na semana; todas as paradas dela contam no dia planejado.
+    if (plannedDay < weekStart || plannedDay > weekEnd) continue;
     const driver = drivers.get(driverUid) ?? { sourceUid: driverUid, name: text(record(data.driverInfo).name, 200) ?? 'Entregador sem nome', stops: [] };
-    const before = driver.stops.length;
     const stops = Array.isArray(data.stops) ? data.stops : [];
     const orderCounts = new Map<string, number>();
     for (const value of stops) {
@@ -96,15 +87,13 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
       const order = orderKeyOf(text(stop.orderNumber, 60));
       const fallbackKey = order && orderCounts.get(order) === 1 ? 'order:' + order : 'index:' + index;
       const delivery = stop.deliveryStatus === 'completed' || stop.deliveryStatus === 'failed' ? stop.deliveryStatus : 'open';
-      const day = stopDayOf(stop, delivery, plannedDay);
-      if (day < weekStart || day > weekEnd) return;
       const street = text(stop.rua) ?? text(stop.street);
       const cep = text(stop.cep, 20) ?? text(stop.zipCode, 20);
       driver.stops.push({
         stopKey: route.id + '|' + (sourceStopKey(stop) ?? fallbackKey),
         routeId: route.id,
         routeCode: text(data.code, 40),
-        routeDate: day,
+        routeDate: plannedDay,
         sequence: index,
         orderNumber: text(stop.orderNumber, 60),
         city: shownCity(stop),
@@ -128,7 +117,7 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
           : [],
       });
     });
-    if (plannedInWeek || driver.stops.length > before) drivers.set(driverUid, driver);
+    drivers.set(driverUid, driver);
   }
   return [...drivers.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 }

@@ -14,11 +14,11 @@ export function weeklyClosingEnabled() {
 
 export async function readWeeklyRoutes(weekStart: string): Promise<WeeklyRouteDoc[]> {
   if (!adminDb) throw new EarningsError(503, 'earnings_unavailable');
-  // Janela larga, com rotas planejadas até duas semanas antes; o dia de cada parada é decidido em weeklySourceFromRoutes.
+  // Rotas planejadas na semana, com um dia de folga em cada ponta; o filtro exato fica em weeklySourceFromRoutes.
   const window = weeklyRouteWindow(weekStart);
   const [stamped, textual] = await Promise.all([
     adminDb.collection('routes').where('plannedDate', '>=', Timestamp.fromMillis(window.fromMs)).where('plannedDate', '<', Timestamp.fromMillis(window.toMs)).get(),
-    adminDb.collection('routes').where('plannedDate', '>=', window.fromDay).where('plannedDate', '<=', window.toDay).get(),
+    adminDb.collection('routes').where('plannedDate', '>=', window.fromDay).where('plannedDate', '<', window.toDay).get(),
   ]);
   const routes = new Map<string, WeeklyRouteDoc>();
   for (const doc of [...stamped.docs, ...textual.docs]) routes.set(doc.id, { id: doc.id, data: doc.data() });
