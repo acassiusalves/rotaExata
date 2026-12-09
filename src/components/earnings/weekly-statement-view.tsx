@@ -79,7 +79,7 @@ export function WeeklyRules({ rule = WEEKLY_RULE_V1 }: { rule?: WeeklyRuleDefini
       <ul className="flex list-disc flex-col gap-1 pl-5">
         {distanceNames.length > 0 && <li>Distância medida no Google Maps, modo moto, da loja até o ponto do cliente usado na rota (rota mais curta). As faixas por distância valem para {cityList(distanceNames)}.</li>}
         <li>Entrega em cidade fora da tabela fica sem taxa até o financeiro definir.</li>
-        <li>Cada entrega conta no dia em que o entregador a concluiu, mesmo que a rota tenha sido montada em outro dia.</li>
+        <li>Cada entrega conta no dia planejado da rota, mesmo que o entregador a conclua em outro dia.</li>
         <li>Ajuda de custo de {displayCents(rule.allowancePerDayCents)} por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
         <li>Bônus de {bonus} por semana quando {Math.round(rule.bonusTargetBasisPoints / 100)}% ou mais das entregas são realizadas. Com menos de {rule.bonusBaseDays} dias trabalhados, o bônus é proporcional ({bonus} ÷ {rule.bonusBaseDays} × dias).</li>
         <li>Se o entregador foi até o local, a taxa é paga mesmo com cliente ausente ou recusa, e não conta como falha. Falha é a entrega não realizada em que o entregador não foi até o local. Canceladas ou por culpa do cliente ou do vendedor ficam fora da conta.</li>
