@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { weeklyCommandSchema, type WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
-import { applyWeeklyOverrides, routeDayOf, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
-import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
+import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDayOf, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
+import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
 // 2026-11-24 00:00 em São Paulo = 03:00Z
@@ -523,4 +523,154 @@ test('parada sem id usa o pedido único da rota como chave; pedido repetido ou a
     ['route-k|order:P501', 'route-k|order:P502', 'route-k|index:2', 'route-k|index:3', 'route-k|index:4']);
   const reordered = stops([b, a]);
   assert.deepEqual(reordered.map(stop => [stop.orderNumber, stop.stopKey]), [['P502', 'route-k|order:P502'], ['p 501', 'route-k|order:P501']]);
+});
+
+// ---- Cada entrega conta no dia em que foi feita, não no dia planejado da rota ----
+const instant = (iso: string) => ({ seconds: Date.parse(iso) / 1000, nanoseconds: 0 });
+
+test('dia da parada: hora de conclusão em São Paulo; aberta ou sem hora fica no dia planejado', () => {
+  assert.equal(stopDayOf({ completedAt: instant('2026-11-24T13:07:00.000Z') }, 'completed', '2026-11-23'), '2026-11-24');
+  // 25/11 02:30Z = 24/11 23:30 em São Paulo
+  assert.equal(stopDayOf({ completedAt: '2026-11-25T02:30:00.000Z' }, 'failed', '2026-11-23'), '2026-11-24');
+  assert.equal(stopDayOf({ completedAt: instant('2026-11-24T13:07:00.000Z') }, 'open', '2026-11-23'), '2026-11-23');
+  assert.equal(stopDayOf({}, 'completed', '2026-11-23'), '2026-11-23');
+  assert.equal(stopDayOf({ completedAt: 'ontem' }, 'completed', '2026-11-23'), '2026-11-23');
+});
+
+test('janela de leitura pega rotas planejadas até duas semanas antes da semana', () => {
+  assert.deepEqual(weeklyRouteWindow('2026-11-23'), {
+    fromMs: Date.parse('2026-11-08T00:00:00.000Z'), toMs: Date.parse('2026-12-01T00:00:00.000Z'),
+    fromDay: '2026-11-09', toDay: '2026-11-29',
+  });
+});
+
+// Semana real do Lucas (Firestore, 23 a 27/11/2026): rotas montadas num dia e entregues no seguinte.
+function doneStop(order: string, completedAt: string, deliveryStatus = 'completed'): RawStop {
+  return { id: order.toLowerCase(), orderNumber: order, cidade: 'Senador Canedo', rua: 'Rua ' + order, cep: '75250-000', deliveryStatus, completedAt: instant(completedAt) };
+}
+const lucasRoutes: WeeklyRouteDoc[] = [
+  driverRoute('lns-0427-a', 'uid-lucas', 'Lucas Barreto', '2026-11-23', [doneStop('P4957', '2026-11-24T13:07:00.000Z'), doneStop('P4953', '2026-11-24T13:20:00.000Z', 'failed')]),
+  driverRoute('lns-0428-b', 'uid-lucas', 'Lucas Barreto', '2026-11-24', [doneStop('P4968', '2026-11-24T20:52:00.000Z')]),
+  driverRoute('lns-0429-a', 'uid-lucas', 'Lucas Barreto', '2026-11-25', [doneStop('P4981', '2026-11-26T16:18:00.000Z')]),
+  driverRoute('lns-0430-b', 'uid-lucas', 'Lucas Barreto', '2026-11-26', [doneStop('P4991', '2026-11-27T17:48:00.000Z')]),
+  driverRoute('lns-0431-b', 'uid-lucas', 'Lucas Barreto', '2026-11-27', [doneStop('P5001', '2026-11-30T14:05:00.000Z'), { id: 'p5002', orderNumber: 'P5002', cidade: 'Senador Canedo', deliveryStatus: 'open' }]),
+  // Rota antiga de outro entregador, sem parada feita nesta semana: ele não aparece.
+  driverRoute('lns-0400-a', 'uid-ana', 'Ana Lima', '2026-11-16', [doneStop('P4000', '2026-11-17T14:00:00.000Z')]),
+];
+
+test('ajuda de custo só nos dias em que o entregador fez entrega', () => {
+  const drivers = weeklySourceFromRoutes(lucasRoutes, '2026-11-23');
+  assert.deepEqual(drivers.map(driver => driver.sourceUid), ['uid-lucas']);
+  const statement = computeWeeklyStatement({ weekStart: '2026-11-23', stops: applyWeeklyOverrides(drivers[0].stops, [], []), advances: [], paidBefore: [] });
+  // Planejadas em 23, 24, 25, 26 e 27/11, mas feitas em 24, 26 e 27/11: três dias de ajuda, não cinco.
+  // Em 27/11 aparece também a LNS-0431-B, pela parada que ainda está aberta no dia planejado.
+  assert.deepEqual(statement.days.map(day => [day.date, day.allowanceCents, day.routeCodes]), [
+    ['2026-11-24', 3000, ['LNS-0427-A', 'LNS-0428-B']],
+    ['2026-11-26', 3000, ['LNS-0429-A']],
+    ['2026-11-27', 3000, ['LNS-0430-B', 'LNS-0431-B']],
+  ]);
+  assert.equal(statement.totals.allowanceCents, 9000);
+  assert.equal(statement.totals.daysWorked, 3);
+  // A rota de sexta entregue na segunda e a parada ainda aberta dela ficam fora desta semana... 
+  assert.equal(drivers[0].stops.some(stop => stop.routeId === 'lns-0431-b' && stop.status === 'completed'), false);
+  // ...mas a parada aberta continua no dia planejado (27/11), sem ajuda.
+  assert.deepEqual(drivers[0].stops.filter(stop => stop.routeId === 'lns-0431-b').map(stop => [stop.orderNumber, stop.routeDate]), [['P5002', '2026-11-27']]);
+});
+
+test('entrega feita na segunda de rota montada na sexta conta na semana seguinte', () => {
+  const [lucas, ...rest] = weeklySourceFromRoutes(lucasRoutes, '2026-11-30');
+  assert.equal(rest.length, 0);
+  assert.deepEqual(lucas.stops.map(stop => [stop.orderNumber, stop.routeDate, stop.routeCode]), [['P5001', '2026-11-30', 'LNS-0431-B']]);
+  const statement = computeWeeklyStatement({ weekStart: '2026-11-30', stops: applyWeeklyOverrides(lucas.stops, [], []), advances: [], paidBefore: [] });
+  assert.deepEqual(statement.days.map(day => [day.date, day.feesCents, day.allowanceCents]), [['2026-11-30', 2200, 3000]]);
+});
+
+// ---- Card do financeiro: cliente, endereço completo e observação do entregador, fora do extrato gravado ----
+const cardStops: RawStop[] = [
+  { id: 'c1', orderNumber: 'P5004', customerName: 'Maria Souza', rua: 'Rua T-30', numero: '1250', complemento: 'apto 402', bairro: 'Setor Bueno',
+    cidade: 'Goiânia', uf: 'GO', cep: '74215060', deliveryStatus: 'completed', notes: 'ATÉ AS 09H', driverNotes: 'Deixei com o porteiro' },
+  { id: 'c2', orderNumber: 'P5005', cidade: 'Senador Canedo', rua: 'Rua 1', cep: '75250-000', deliveryStatus: 'completed', notes: 'TROCA' },
+];
+
+test('endereço completo da parada numa linha', () => {
+  const base = { street: 'Rua T-30', number: '1250', complement: 'apto 402', neighborhood: 'Setor Bueno', city: 'Goiânia', state: 'GO', cep: '74215-060' };
+  assert.equal(stopAddressLine(base), 'Rua T-30, 1250, apto 402 · Setor Bueno · Goiânia - GO · CEP 74215-060');
+  assert.equal(stopAddressLine({ ...base, street: null, number: null }), 'apto 402 · Setor Bueno · Goiânia - GO · CEP 74215-060');
+  assert.equal(stopAddressLine({ ...base, complement: null, state: null, cep: '742' }), 'Rua T-30, 1250 · Setor Bueno · Goiânia');
+  assert.equal(stopAddressLine({ street: null, number: null, complement: null, neighborhood: null, city: null, state: null, cep: null }), null);
+});
+
+test('card do financeiro mostra cliente, endereço e só a observação que o entregador digitou', async () => {
+  const routeDocs = [driverRoute('route-card', 'uid-ana', 'Ana Lima', '2026-11-24', cardStops)];
+  const [driver] = weeklySourceFromRoutes(routeDocs, '2026-11-23');
+  const expected = {
+    'route-card|id:c1': { customerName: 'Maria Souza', address: 'Rua T-30, 1250, apto 402 · Setor Bueno · Goiânia - GO · CEP 74215-060', driverNotes: 'Deixei com o porteiro' },
+    'route-card|id:c2': { customerName: null, address: 'Rua 1 · Senador Canedo · CEP 75250-000', driverNotes: null },
+  };
+  assert.deepEqual(stopDetailsOf(driver.stops), expected);
+  const view = await readWeeklyWeek(pairDeps(routeDocs, pairContext()), '2026-11-23');
+  assert.deepEqual(view.drivers[0].stopDetails, expected);
+});
+
+test('nome, endereço e observação não entram no extrato que o fechamento grava', async () => {
+  const routeDocs = [driverRoute('route-card', 'uid-ana', 'Ana Lima', '2026-11-24', cardStops)];
+  const [driver] = weeklySourceFromRoutes(routeDocs, '2026-11-23');
+  const leaked = (value: unknown) => ['Maria', 'porteiro', 'apto 402', 'ATÉ AS 09H'].filter(word => JSON.stringify(value).includes(word));
+  assert.deepEqual(leaked(applyWeeklyOverrides(driver.stops, [], [])), []);
+  const calls: Call[] = [];
+  await applyWeeklyCommand(pairDeps(routeDocs, pairContext(), calls), 'admin',
+    weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-ana', expectedRevision: 0, close: false }));
+  const save = calls.find(call => call.name === 'rota_earnings_weekly_save');
+  assert.ok(save);
+  assert.deepEqual(leaked(save.body.p_statement), []);
+});
+
+// ---- Distância medida a partir do ponto que a rota usou ----
+test('ponto da rota por endereço: primeiro pino válido; conferir com alerta da rota ou pinos divergentes', () => {
+  const pin = (id: string, lat: unknown, lng: unknown, extra: RawStop = {}): RawStop =>
+    ({ id, orderNumber: 'P' + id, cidade: 'Goiânia', rua: 'Rua 9', cep: '74000-000', deliveryStatus: 'completed', lat, lng, ...extra });
+  const source = (stops: RawStop[]) => weeklySourceFromRoutes([driverRoute('route-pin', 'uid-ana', 'Ana Lima', '2026-11-24', stops)], '2026-11-23')[0].stops;
+  assert.deepEqual(routePointFor(source([pin('1', 0, 0), pin('2', -16.7301, -49.2489), pin('3', -16.7302, -49.2490)]), 'rua 9|74000000'),
+    { point: { lat: -16.7301, lng: -49.2489 }, review: false });
+  // A 1 km de distância entre si: um dos pinos pode estar errado.
+  assert.equal(routePointFor(source([pin('1', -16.7301, -49.2489), pin('2', -16.7391, -49.2489)]), 'rua 9|74000000').review, true);
+  assert.equal(routePointFor(source([pin('1', -16.7301, -49.2489, { addressSeverity: 'grave' })]), 'rua 9|74000000').review, true);
+  assert.equal(routePointFor(source([pin('1', -16.7301, -49.2489, { hasValidationIssues: true })]), 'rua 9|74000000').review, true);
+  assert.deepEqual(routePointFor(source([pin('1', 'x', null)]), 'rua 9|74000000'), { point: null, review: false });
+});
+
+test('medir usa o ponto da rota e marca para conferir quando a rota tinha alerta no endereço', async () => {
+  const stops: RawStop[] = [
+    { id: 'g1', orderNumber: 'P901', cidade: 'Goiânia', rua: 'Rua 9', cep: '74000-000', deliveryStatus: 'completed', lat: -16.7301, lng: -49.2489 },
+    { id: 'g2', orderNumber: 'P902', cidade: 'Goiânia', rua: 'Rua 10', cep: '74000-010', deliveryStatus: 'completed', lat: -16.74, lng: -49.26, addressSeverity: 'conferir' },
+  ];
+  const calls: Call[] = [];
+  const measured: unknown[] = [];
+  const base = pairDeps([driverRoute('route-pin', 'uid-ana', 'Ana Lima', '2026-11-24', stops)], pairContext(), calls);
+  await applyWeeklyCommand({ ...base, measure: async address => { measured.push(address.point); return base.measure(address); } }, 'admin',
+    weeklyCommandSchema.parse({ action: 'measure_distances', weekStart: '2026-11-23', limit: 25 }));
+  assert.deepEqual(measured, [{ lat: -16.7301, lng: -49.2489 }, { lat: -16.74, lng: -49.26 }]);
+  const saves = calls.filter(call => call.name === 'rota_earnings_weekly_save_distance').map(call => [call.body.p_address_key, call.body.p_cep_divergent]);
+  assert.deepEqual(saves, [['rua 9|74000000', false], ['rua 10|74000010', true]]);
+});
+
+// ---- "Ver no mapa": trajeto até a parada com o mesmo destino da medição ----
+test('trajeto da parada usa o ponto da rota, aponta a mais curta e mostra a distância gravada', async () => {
+  const stops: RawStop[] = [{ id: 't1', orderNumber: 'P4994', cidade: 'Goiânia', rua: 'Avenida Mangabeiras', complemento: 'Qd.03 Lt.25', bairro: 'Residencial Forteville',
+    cep: '74370-723', deliveryStatus: 'completed', lat: -16.737835, lng: -49.3706847 }];
+  const ctx = pairContext({ distances: [{ addressKey: 'avenida mangabeiras|74370723', distanceMeters: 14800, status: 'measured', travelMode: 'TWO_WHEELER', cepDivergent: false, geocodedCep: null, measuredAt: '2026-12-08T22:30:00Z' }] });
+  const traced: unknown[] = [];
+  const deps = { ...pairDeps([driverRoute('lns-0431-b', 'uid-ana', 'Ana Lima', '2026-11-24', stops)], ctx),
+    trace: async (address: { point?: unknown }) => { traced.push(address.point); return { status: 'traced' as const, travelMode: 'TWO_WHEELER' as const,
+      destination: { lat: -16.737835, lng: -49.3706847 }, destinationSource: 'route_point' as const, failure: null,
+      routes: [{ distanceMeters: 15300, durationSeconds: 1560, encodedPolyline: 'abc' }, { distanceMeters: 14800, durationSeconds: 1710, encodedPolyline: 'def' }] }; } };
+  const trace = await traceWeeklyStop(deps, '2026-11-23', 'lns-0431-b|id:t1');
+  assert.deepEqual(traced, [{ lat: -16.737835, lng: -49.3706847 }]);
+  assert.equal(trace.shortestIndex, 1);
+  assert.equal(trace.orderNumber, 'P4994');
+  assert.equal(trace.address, 'Avenida Mangabeiras, Qd.03 Lt.25 · Residencial Forteville · Goiânia · CEP 74370-723');
+  assert.deepEqual(trace.measured, { distanceMeters: 14800, status: 'measured', travelMode: 'TWO_WHEELER' });
+  await assert.rejects(traceWeeklyStop(deps, '2026-11-23', 'outra|id:x'), /earnings_weekly_stop_not_found/);
+  const down = { ...deps, trace: async () => ({ status: 'failed' as const, travelMode: 'TWO_WHEELER' as const, destination: null, destinationSource: 'route_point' as const, routes: [], failure: 'maps_unavailable' }) };
+  await assert.rejects(traceWeeklyStop(down, '2026-11-23', 'lns-0431-b|id:t1'), /earnings_weekly_maps_paused/);
 });

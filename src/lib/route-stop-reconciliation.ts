@@ -16,6 +16,7 @@ const EXECUTION_FIELDS = [
   'failureReason',
   'wentToLocation',
   'attemptPhotoUrl',
+  'driverNotes',
   'payments',
   'deliveredItemIds',
   'reconciled',

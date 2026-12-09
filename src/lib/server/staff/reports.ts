@@ -58,10 +58,10 @@ export async function readStaffReport(db:Firestore,selection:ReportSelection) {
           const {customerName,phone,address,addressString,complemento,orderNumber,notes,deliveryStatus}=stop;
           return {customerName,phone,address,addressString,complemento,orderNumber,notes,deliveryStatus};
         }
-        const {id,customerName,phone,address,addressString,street,rua,city,cidade,orderNumber,notes,
+        const {id,customerName,phone,address,addressString,street,rua,city,cidade,orderNumber,notes,driverNotes,
           deliveryStatus,completedAt,arrivedAt,failureReason,wentToLocation,photoUrl,signatureUrl,
           attemptPhotoUrl,payments,reconciled,reconciledAt,reconciledBy,reconciledMethod,aiExtractedValue,expectedValue}=stop;
-        return {id,customerName,phone,address,addressString,street,rua,city,cidade,orderNumber,notes,
+        return {id,customerName,phone,address,addressString,street,rua,city,cidade,orderNumber,notes,driverNotes,
           deliveryStatus,completedAt,arrivedAt,failureReason,wentToLocation,photoUrl,signatureUrl,
           attemptPhotoUrl,payments,reconciled,reconciledAt,reconciledBy,reconciledMethod,aiExtractedValue,expectedValue};
       }),

@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
+import { MapPin, MessageSquare } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
-import { weeklyClassificationLabel } from '@/lib/earnings/weekly-contract';
+import { foldText, WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { weeklyClassificationLabel, type WeeklyStopDetail } from '@/lib/earnings/weekly-contract';
 
 const tone: Record<WeeklyStopResult['classification'], string> = {
   delivered: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
@@ -54,11 +55,21 @@ function StopNotes({ stop }: { stop: WeeklyStopResult }) {
   </>;
 }
 
-export function WeeklyStatementView({ statement, title, frozen, stopActions, footer }: {
+// Só parada de cidade cobrada por distância (Goiânia e Aparecida) tem trajeto a conferir.
+export function stopOnDistanceMap(stop: WeeklyStopResult) {
+  return !!stop.city && (WEEKLY_POLICY_V1.distanceCities as readonly string[]).includes(foldText(stop.city));
+}
+
+export function WeeklyStatementView({ statement, title, frozen, stopActions, stopDetails, onShowMap, footer }: {
   statement: WeeklyStatement;
   title: string;
   frozen: boolean;
+  // Menu de ações da parada (três pontos), na última coluna da linha.
   stopActions?: (stop: WeeklyStopResult) => ReactNode;
+  // Cliente, endereço completo e observação do entregador: só a tela do financeiro passa.
+  stopDetails?: Record<string, WeeklyStopDetail>;
+  // Botão "Ver no mapa" (trajeto da loja até a parada): só a tela do financeiro passa.
+  onShowMap?: (stop: WeeklyStopResult) => void;
   footer?: ReactNode;
 }) {
   const t = statement.totals;
@@ -107,19 +118,34 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, foo
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-sm">
           <thead><tr className="text-left text-xs text-muted-foreground">
-            <th className="border-b py-2 pl-4 pr-2 font-medium">Pedido</th><th className="border-b px-2 py-2 font-medium">Local</th>
-            <th className="border-b px-2 py-2 text-right font-medium">Distância</th><th className="border-b py-2 pl-2 pr-4 text-right font-medium">Taxa</th>
+            <th className="border-b py-2 pl-4 pr-2 font-medium">Pedido Lunna</th><th className="border-b px-2 py-2 font-medium">{stopDetails ? 'Cliente e local' : 'Local'}</th>
+            <th className="border-b px-2 py-2 text-right font-medium">Distância</th><th className={'border-b py-2 pl-2 text-right font-medium ' + (stopActions ? 'pr-2' : 'pr-4')}>Taxa</th>
+            {stopActions && <th className="border-b py-2 pr-2"><span className="sr-only">Ações</span></th>}
           </tr></thead>
-          <tbody>{day.stops.map(stop => <tr key={stop.stopKey} className="align-top">
-            <td className="whitespace-nowrap border-b py-2 pl-4 pr-2 font-mono text-xs">{stop.orderNumber ?? '–'}</td>
-            <td className="border-b px-2 py-2">
-              <span className="block">{[stop.neighborhood, stop.city].filter(Boolean).join(', ') || 'Endereço sem cidade'}</span>
-              <StopNotes stop={stop} />
-              {stopActions?.(stop)}
-            </td>
-            <td className="whitespace-nowrap border-b px-2 py-2 text-right font-mono tabular-nums">{km(stop.distanceMeters)}</td>
-            <td className="whitespace-nowrap border-b py-2 pl-2 pr-4 text-right font-mono tabular-nums">{stop.payable && stop.feeCents === null ? 'a confirmar' : displayCents(stop.feeCents ?? 0)}</td>
-          </tr>)}</tbody>
+          <tbody>{day.stops.map(stop => {
+            const detail = stopDetails?.[stop.stopKey];
+            const place = [stop.neighborhood, stop.city].filter(Boolean).join(', ') || 'Endereço sem cidade';
+            return <tr key={stop.stopKey} className="align-top">
+              <td className="whitespace-nowrap border-b py-2 pl-4 pr-2 font-mono text-xs">{stop.orderNumber ?? '–'}</td>
+              <td className="border-b px-2 py-2">
+                {detail?.customerName && <span className="block font-medium">{detail.customerName}</span>}
+                <span className={'block ' + (detail ? 'text-xs text-muted-foreground' : '')}>{detail?.address ?? place}</span>
+                {onShowMap && stopOnDistanceMap(stop) && <button type="button" onClick={() => onShowMap(stop)}
+                  className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-2 hover:underline"
+                  aria-label={'Ver no mapa o trajeto até ' + (stop.orderNumber ?? 'a parada')}>
+                  <MapPin className="size-3.5" aria-hidden="true" /> Ver no mapa
+                </button>}
+                {detail?.driverNotes && <p className="mt-1.5 flex gap-1.5 rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground">
+                  <MessageSquare className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="whitespace-pre-wrap"><span className="text-foreground">Observação do entregador:</span> {detail.driverNotes}</span>
+                </p>}
+                <StopNotes stop={stop} />
+              </td>
+              <td className="whitespace-nowrap border-b px-2 py-2 text-right font-mono tabular-nums">{km(stop.distanceMeters)}</td>
+              <td className={'whitespace-nowrap border-b py-2 pl-2 text-right font-mono tabular-nums ' + (stopActions ? 'pr-2' : 'pr-4')}>{stop.payable && stop.feeCents === null ? 'a confirmar' : displayCents(stop.feeCents ?? 0)}</td>
+              {stopActions && <td className="w-10 border-b py-1 pr-2 text-right">{stopActions(stop)}</td>}
+            </tr>;
+          })}</tbody>
         </table>
       </div>
       <div className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 rounded-b-xl bg-muted px-4 py-3 text-sm">
@@ -137,8 +163,9 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, foo
           <div key={label} className="flex justify-between gap-2 rounded-lg bg-muted px-3 py-1.5"><span>{label}</span><b className="font-mono">{displayCents(Number(cents))}</b></div>)}
       </div>
       <ul className="flex list-disc flex-col gap-1 pl-5">
-        <li>Distância medida no Google Maps, modo moto, da loja até o endereço do cliente (rota mais curta). Faixas de R$ 7, 12 e 15 valem para Goiânia e Aparecida de Goiânia.</li>
-        <li>Ajuda de custo de R$ 30 por dia com ao menos uma entrega paga, independente do número de rotas.</li>
+        <li>Distância medida no Google Maps, modo moto, da loja até o ponto do cliente usado na rota (rota mais curta). Faixas de R$ 7, 12 e 15 valem para Goiânia e Aparecida de Goiânia.</li>
+        <li>Cada entrega conta no dia em que o entregador a concluiu, mesmo que a rota tenha sido montada em outro dia.</li>
+        <li>Ajuda de custo de R$ 30 por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
         <li>Bônus de R$ 150 por semana quando 95% ou mais das entregas são realizadas. Com menos de 5 dias trabalhados, o bônus é proporcional (R$ 150 ÷ 5 × dias).</li>
         <li>Se o entregador foi até o local, a taxa é paga mesmo com cliente ausente ou recusa, e não conta como falha. Falha é a entrega não realizada em que o entregador não foi até o local. Canceladas ou por culpa do cliente ou do vendedor ficam fora da conta.</li>
         <li>Um pedido só gera taxa uma vez, mesmo que volte para outra rota.</li>

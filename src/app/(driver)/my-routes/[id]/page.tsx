@@ -321,7 +321,7 @@ export default function RouteDetailsPage() {
       const resolvedAttemptPhotoUrl=await resolvePhoto(data.attemptPhoto,selectedStop.attemptPhotoUrl,'attempt');
       const deliveryPatch: Record<string, unknown> = {
         deliveryStatus: data.status,
-        notes: data.notes || null,
+        driverNotes: data.notes || null,
         failureReason: data.status === 'failed' ? data.failureReason || null : null,
         wentToLocation: data.status === 'failed' ? Boolean(data.wentToLocation) : null,
         payments: data.status === 'completed' ? data.payments || [] : null,
@@ -675,7 +675,7 @@ export default function RouteDetailsPage() {
             selectedStop.deliveryStatus
               ? {
                   photoUrl: selectedStop.photoUrl,
-                  notes: selectedStop.notes,
+                  notes: selectedStop.driverNotes ?? undefined,
                   deliveryStatus: selectedStop.deliveryStatus as 'completed' | 'failed' | undefined,
                   failureReason: selectedStop.failureReason,
                   wentToLocation: selectedStop.wentToLocation,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cepDigits, formatDestination, measureAddressDistance, shortestRouteMeters, type DistanceAddress } from '../src/lib/server/earnings/distance.ts';
+import { cepDigits, formatDestination, measureAddressDistance, routeOptions, shortestRouteMeters, traceRoute, type DistanceAddress } from '../src/lib/server/earnings/distance.ts';
 
 const address: DistanceAddress = {
   street: 'Rua 1027', number: '45', neighborhood: 'Setor Pedro Ludovico', city: 'Goiânia', state: 'GO', cep: '74823-120',
@@ -119,4 +119,52 @@ test('Routes 400 por chave inválida é indisponibilidade, não "sem rota"', asy
   const fake = fakeFetch([geocodeOk('74823-120'), { status: 400, body }]);
   assert.equal((await measureAddressDistance(address, 'k', fake.impl)).failure, 'maps_unavailable');
   assert.equal(fake.calls.length, 2);
+});
+
+test('com o ponto da rota mede direto até ele, sem geocodificar o texto do endereço', async () => {
+  const fake = fakeFetch([{ body: { routes: [{ distanceMeters: 5200 }, { distanceMeters: 4800 }] } }]);
+  const result = await measureAddressDistance({ ...address, point: { lat: -16.7301, lng: -49.2489 } }, 'test-key', fake.impl);
+  assert.deepEqual(result, { status: 'measured', distanceMeters: 4800, travelMode: 'TWO_WHEELER', geocodedCep: null, cepDivergent: false, failure: null });
+  assert.equal(fake.calls.length, 1);
+  assert.match(fake.calls[0].url, /^https:\/\/routes\.googleapis\.com\//);
+  const body = JSON.parse(String(fake.calls[0].init?.body));
+  assert.deepEqual(body.destination, { location: { latLng: { latitude: -16.7301, longitude: -49.2489 } } });
+});
+
+test('ponto da rota inválido (0,0) volta para a geocodificação do endereço', async () => {
+  const fake = fakeFetch([geocodeOk('74823-120'), { body: { routes: [{ distanceMeters: 6900 }] } }]);
+  const result = await measureAddressDistance({ ...address, point: { lat: 0, lng: 0 } }, 'test-key', fake.impl);
+  assert.equal(result.geocodedCep, '74823120');
+  assert.match(fake.calls[0].url, /geocode/);
+});
+
+test('com o ponto da rota, moto sem rota cai para carro e erro do Maps continua indisponibilidade', async () => {
+  const drive = fakeFetch([{ ok: false, body: {} }, { body: { routes: [{ distanceMeters: 8100 }] } }]);
+  assert.deepEqual(await measureAddressDistance({ ...address, point: { lat: -16.73, lng: -49.25 } }, 'test-key', drive.impl),
+    { status: 'measured', distanceMeters: 8100, travelMode: 'DRIVE', geocodedCep: null, cepDivergent: false, failure: null });
+  const down = fakeFetch([{ status: 403, body: {} }]);
+  assert.equal((await measureAddressDistance({ ...address, point: { lat: -16.73, lng: -49.25 } }, 'test-key', down.impl)).failure, 'maps_unavailable');
+});
+
+test('trajeto: rotas na ordem do Google, com tempo e desenho, sem geocodificar quando há ponto da rota', async () => {
+  const fake = fakeFetch([{ body: { routes: [
+    { distanceMeters: 15300, duration: '1560s', polyline: { encodedPolyline: 'abc' } },
+    { distanceMeters: 14800, duration: '1710.4s', polyline: { encodedPolyline: 'def' } },
+  ] } }]);
+  const trace = await traceRoute({ ...address, point: { lat: -16.7378, lng: -49.3707 } }, 'test-key', fake.impl);
+  assert.deepEqual(trace, { status: 'traced', travelMode: 'TWO_WHEELER', destination: { lat: -16.7378, lng: -49.3707 }, destinationSource: 'route_point',
+    routes: [{ distanceMeters: 15300, durationSeconds: 1560, encodedPolyline: 'abc' }, { distanceMeters: 14800, durationSeconds: 1710, encodedPolyline: 'def' }], failure: null });
+  assert.equal(fake.calls.length, 1);
+  assert.equal((fake.calls[0].init?.headers as Record<string, string>)['X-Goog-FieldMask'], 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline');
+});
+
+test('trajeto: sem ponto geocodifica; moto sem rota cai para carro; Maps fora do ar é indisponibilidade', async () => {
+  const drive = fakeFetch([geocodeOk('74823-120'), { ok: false, body: {} }, { body: { routes: [{ distanceMeters: 8100, duration: '900s' }] } }]);
+  const trace = await traceRoute(address, 'test-key', drive.impl);
+  assert.equal(trace.destinationSource, 'address');
+  assert.equal(trace.travelMode, 'DRIVE');
+  assert.deepEqual(trace.routes, [{ distanceMeters: 8100, durationSeconds: 900, encodedPolyline: null }]);
+  const down = fakeFetch([{ status: 429, body: {} }]);
+  assert.equal((await traceRoute({ ...address, point: { lat: -16.73, lng: -49.25 } }, 'test-key', down.impl)).failure, 'maps_unavailable');
+  assert.deepEqual(routeOptions({ routes: [{ distanceMeters: -5 }, { distanceMeters: 1200, duration: 'x' }] }), [{ distanceMeters: 1200, durationSeconds: null, encodedPolyline: null }]);
 });

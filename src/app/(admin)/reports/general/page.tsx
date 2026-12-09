@@ -151,6 +151,7 @@ type DeliveryReport = {
   attemptPhotoUrl?: string;
   phone?: string;
   notes?: string;
+  driverNotes?: string | null;
   plannedDate: Date;
   payments?: Payment[];
   photoUrl?: string;
@@ -415,7 +416,7 @@ export default function ReportsPage() {
         deliveryStatus:stop.deliveryStatus==='completed' || stop.deliveryStatus==='failed' ? stop.deliveryStatus:undefined,
         completedAt:reportDate(stop.completedAt),arrivedAt:reportDate(stop.arrivedAt),
         failureReason:stop.failureReason,wentToLocation:stop.wentToLocation,attemptPhotoUrl:stop.attemptPhotoUrl,
-        phone:stop.phone,notes:stop.notes,plannedDate,payments:stop.payments,
+        phone:stop.phone,notes:stop.notes,driverNotes:stop.driverNotes,plannedDate,payments:stop.payments,
         photoUrl:stop.photoUrl,signatureUrl:stop.signatureUrl,
         reconciled:stop.reconciled || false,reconciledAt:reportDate(stop.reconciledAt),
         reconciledBy:stop.reconciledBy,reconciledMethod:stop.reconciledMethod,aiExtractedValue:stop.aiExtractedValue,
@@ -1929,6 +1930,12 @@ export default function ReportsPage() {
                     <div className="col-span-2">
                       <label className="text-sm font-medium text-muted-foreground">Observações</label>
                       <p className="text-sm">{selectedDelivery.notes}</p>
+                    </div>
+                  )}
+                  {selectedDelivery.driverNotes && (
+                    <div className="col-span-2">
+                      <label className="text-sm font-medium text-muted-foreground">Observação do entregador</label>
+                      <p className="text-sm whitespace-pre-wrap">{selectedDelivery.driverNotes}</p>
                     </div>
                   )}
 

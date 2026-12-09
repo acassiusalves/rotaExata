@@ -2,10 +2,12 @@
 import { addDays, computeWeeklyStatement, mondayOf, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import type {
-  WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyWeekView,
+  WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyRouteTrace, WeeklyWeekView,
 } from '../../earnings/weekly-contract.ts';
-import type { DistanceAddress, DistanceMeasurement } from './distance.ts';
-import { applyWeeklyOverrides, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver } from './weekly-source.ts';
+import type { DistanceAddress, DistanceMeasurement, RouteTrace } from './distance.ts';
+import {
+  applyWeeklyOverrides, routePointFor, stopAddressLine, stopDetailsOf, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver,
+} from './weekly-source.ts';
 import { EarningsError } from './transport.ts';
 
 export type WeeklyRpc = <T>(name: string, body: Record<string, unknown>) => Promise<T>;
@@ -13,6 +15,8 @@ export type WeeklyDeps = {
   readRoutes: (weekStart: string) => Promise<WeeklyRouteDoc[]>;
   rpc: WeeklyRpc;
   measure: (address: DistanceAddress) => Promise<DistanceMeasurement>;
+  // Trajeto com as rotas alternativas, para o diálogo "Ver no mapa".
+  trace?: (address: DistanceAddress) => Promise<RouteTrace>;
   now?: () => number;
 };
 type LoadedWeek = { weekStart: string; source: WeeklySourceDriver[]; context: WeeklyContext };
@@ -165,6 +169,7 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
       marks: context.marks.filter(mark => driver.stops.some(stop => stop.stopKey === mark.stopKey)),
       advances: context.advances.filter(advance => advance.driverId === driverId),
       addresses: frozen ? [] : addressRows(driver, live.get(driver.sourceUid), context),
+      stopDetails: stopDetailsOf(driver.stops),
     };
   });
   const missing = new Set(drivers.flatMap(driver => driver.addresses.filter(row => row.status === 'missing').map(row => row.addressKey)));
@@ -176,6 +181,37 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
 
 export async function readWeeklyWeek(deps: WeeklyDeps, weekStart: string): Promise<WeeklyWeekView> {
   return weekView(await loadWeek(deps, weekStart));
+}
+
+// Trajeto da loja até uma parada da semana, com o mesmo destino da medição: o ponto da rota do endereço (primeiro pino
+// válido das paradas com a mesma rua + CEP) e, sem ponto, a geocodificação do texto. Não grava nada.
+export async function traceWeeklyStop(deps: WeeklyDeps, weekStart: string, stopKey: string): Promise<WeeklyRouteTrace> {
+  const loaded = await loadWeek(deps, weekStart);
+  if (!loaded.context.enabled) throw new EarningsError(503, 'earnings_weekly_paused');
+  const weekStops = loaded.source.flatMap(driver => driver.stops);
+  const stop = weekStops.find(item => item.stopKey === stopKey);
+  if (!stop) throw new EarningsError(404, 'earnings_weekly_stop_not_found');
+  if (!deps.trace) throw new EarningsError(503, 'earnings_weekly_maps_paused');
+  const point = stop.addressKey ? routePointFor(weekStops, stop.addressKey).point
+    : stop.lat !== null && stop.lng !== null ? { lat: stop.lat, lng: stop.lng } : null;
+  if (!point && (!stop.street || !stop.city)) {
+    return { stopKey, orderNumber: stop.orderNumber, address: stopAddressLine(stop), city: stop.city, status: 'failed', travelMode: 'TWO_WHEELER',
+      destination: null, destinationSource: 'address', routes: [], shortestIndex: null, measured: null, failure: 'address_incomplete' };
+  }
+  const trace = await deps.trace({
+    street: stop.street ?? '', number: stop.number, neighborhood: stop.neighborhood, city: stop.city ?? '', state: stop.state, cep: stop.cep ?? '', point,
+  });
+  if (trace.failure === 'maps_unavailable') throw new EarningsError(503, 'earnings_weekly_maps_paused');
+  const shortest = trace.routes.reduce<number | null>((best, route, index) =>
+    best === null || route.distanceMeters < trace.routes[best].distanceMeters ? index : best, null);
+  const distance = stop.addressKey ? loaded.context.distances.find(item => item.addressKey === stop.addressKey) : undefined;
+  return {
+    stopKey, orderNumber: stop.orderNumber, address: stopAddressLine(stop), city: stop.city,
+    status: trace.status, travelMode: trace.travelMode, destination: trace.destination, destinationSource: trace.destinationSource,
+    routes: trace.routes, shortestIndex: shortest,
+    measured: distance ? { distanceMeters: distance.distanceMeters, status: distance.status, travelMode: distance.travelMode } : null,
+    failure: trace.failure,
+  };
 }
 
 function driverOf(loaded: LoadedWeek, sourceUid: string) {
@@ -206,19 +242,24 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
       }
       let saved = 0;
       let mapsDown = false;
+      const weekStops = loaded.source.flatMap(driver => driver.stops);
       for (const row of [...pending.values()].slice(0, command.limit)) {
-        // Cada medição leva até 24 s (geocodificação e duas rotas de 8 s): depois do orçamento não começa outra, para a
-        // resposta sair dentro do maxDuration da rota (60 s). O que sobrar continua pendente para o próximo clique.
+        // Cada medição leva até 24 s (geocodificação, só sem ponto da rota, e duas rotas de 8 s): depois do orçamento não
+        // começa outra, para a resposta sair dentro do maxDuration da rota (60 s). O resto fica para o próximo clique.
         if (saved > 0 && now() - started >= MEASURE_BUDGET_MS) break;
+        const route = routePointFor(weekStops, row.addressKey);
         const measured = await deps.measure({
           street: row.street, number: row.stop.number, neighborhood: row.stop.neighborhood, city: row.city, state: row.stop.state, cep: row.cep,
+          point: route.point,
         });
         // Erro do Maps (chave, cota, rede) não diz nada sobre o endereço: não grava e para; o botão "Medir" continua valendo.
         if (measured.failure === 'maps_unavailable') { mapsDown = true; break; }
+        // "Distância a conferir" (cep_divergent) também quando a rota marcou alerta no endereço ou os pinos divergem.
         await deps.rpc('rota_earnings_weekly_save_distance', {
           p_address_key: row.addressKey, p_street: row.street, p_cep: row.cep.replace(/\D/g, ''), p_city: row.city,
           p_distance_meters: measured.distanceMeters, p_travel_mode: measured.travelMode, p_geocoded_cep: measured.geocodedCep,
-          p_cep_divergent: measured.cepDivergent, p_status: measured.status, p_failure: measured.failure, p_reason: null,
+          p_cep_divergent: measured.cepDivergent || (measured.status === 'measured' && route.review),
+          p_status: measured.status, p_failure: measured.failure, p_reason: null,
         });
         saved++;
       }

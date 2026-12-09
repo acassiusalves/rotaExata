@@ -138,3 +138,23 @@ test('comando que o servidor não reconhece é recusado e registrado',async t=>{
   await expectResponse(await send('driver-qualquer',{action:'pausar',routeId:'route-x'}),400,'route_invalid_request');
   assert.match(logged(warn)[0],/"httpStatus":400.*"code":"route_invalid_request"/);
 });
+
+test('observação digitada na finalização vai para driverNotes e não apaga a observação do pedido',async t=>{
+  const f=await fixture(t,{status:'in_progress',startedAt:Timestamp.now(),
+    stops:[{...stop('a'),notes:'ATÉ AS 09H'},{...stop('b'),notes:'TROCA'},{...stop('c'),notes:'CONFIRMAR ENDEREÇO'}]});
+  const legacy={canonical:true};
+  const confirm=(id,extra)=>send(f.driver.id,{action:'confirm',routeId:f.ref.id,targetStop:{id},patch:{
+    deliveryStatus:'completed',failureReason:null,wentToLocation:null,payments:[],deliveredItemIds:[],
+    photoUrl:'https://cdn.example.test/'+id+'.jpg',attemptPhotoUrl:null,...extra}},legacy);
+  await expectResponse(await confirm('a',{driverNotes:'Deixei com o porteiro'}),200);
+  // App antigo, ainda em cache no aparelho, manda a observação em notes: vai para o mesmo campo novo.
+  await expectResponse(await confirm('b',{notes:'Cliente pediu para trocar'}),200);
+  await expectResponse(await confirm('c',{notes:null}),200);
+  const saved=Object.fromEntries((await f.ref.get()).get('stops').map(item=>[item.id,item]));
+  assert.equal(saved.a.notes,'ATÉ AS 09H');
+  assert.equal(saved.a.driverNotes,'Deixei com o porteiro');
+  assert.equal(saved.b.notes,'TROCA');
+  assert.equal(saved.b.driverNotes,'Cliente pediu para trocar');
+  assert.equal(saved.c.notes,'CONFIRMAR ENDEREÇO');
+  assert.equal(saved.c.driverNotes,null);
+});
