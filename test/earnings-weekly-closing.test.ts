@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
+import { WEEKLY_RULE_IN_FORCE_V1, WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 import { weeklyCommandSchema, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDayOf, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
@@ -166,7 +167,7 @@ test('marcação recusa parada de outro entregador e adiantamento fora da semana
 test('extrato do entregador valida a semana e chama a RPC própria', async () => {
   const calls: { name: string; body: Record<string, unknown> }[] = [];
   const rpc = async <T>(name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return { weeks: [], closing: null } as T; };
-  assert.deepEqual(await readDriverWeekly(rpc, null), { weeks: [], closing: null });
+  assert.deepEqual(await readDriverWeekly(rpc, null), { weeks: [], closing: null, rule: WEEKLY_RULE_IN_FORCE_V1 });
   await readDriverWeekly(rpc, '2026-11-23');
   assert.deepEqual(calls.map(call => call.body), [{ p_week_start: null }, { p_week_start: '2026-11-23' }]);
   await assert.rejects(readDriverWeekly(rpc, '2026-11-25'), /earnings_invalid_weekly_request/);
@@ -786,4 +787,45 @@ test('cada endereço a revisar traz o motivo e os avisos da rota; distância dig
   assert.deepEqual(rows['rua e|74000005'].reasons, []);
   assert.deepEqual(rows['rua f|74000006'].reasons, ['not_measured', 'pins_apart']);
   assert.deepEqual(rows['rua g|74000007'].reasons, ['maps_failed']);
+});
+
+// ---- Regra da semana publicada na página Regras de ganhos ----
+test('a semana calcula com a regra publicada para ela; sem regra, vale a versão 1; regra quebrada não calcula', async () => {
+  const stops: RawStop[] = [
+    { id: 'n1', orderNumber: 'P801', cidade: 'Nerópolis', rua: 'Rua A', cep: '75460-000', deliveryStatus: 'completed' },
+    { id: 'c1', orderNumber: 'P802', cidade: 'Senador Canedo', rua: 'Rua B', cep: '75250-000', deliveryStatus: 'completed' },
+  ];
+  const route = [driverRoute('route-rule', 'uid-ana', 'Ana Lima', '2026-11-24', stops)];
+  const definition = structuredClone(WEEKLY_RULE_V1);
+  definition.fixedCityFees[0].cents = 2500;
+  definition.fixedCityFees[0].cities.push({ code: '5214507', name: 'Nerópolis', uf: 'GO' });
+  definition.allowancePerDayCents = 4000;
+
+  const published = await readWeeklyWeek(pairDeps(route, pairContext({ rule: { version: 3, effectiveWeek: '2026-11-23', definition } })), '2026-11-23');
+  const ana = published.drivers.find(driver => driver.sourceUid === 'uid-ana')!;
+  assert.equal(published.rule.version, 3);
+  assert.equal(ana.statement.policyVersion, 3);
+  assert.deepEqual(ana.statement.days.flatMap(day => day.stops).map(stop => [stop.orderNumber, stop.feeCents]), [['P801', 2500], ['P802', 2500]]);
+  assert.equal(ana.statement.totals.allowanceCents, 4000);
+  assert.equal(ana.statement.rules?.allowancePerDayCents, 4000);
+
+  const initial = await readWeeklyWeek(pairDeps(route, pairContext({ rule: null })), '2026-11-23');
+  const anaInitial = initial.drivers.find(driver => driver.sourceUid === 'uid-ana')!;
+  assert.equal(initial.rule.version, 1);
+  assert.deepEqual(initial.rule.definition, WEEKLY_RULE_V1);
+  assert.deepEqual(anaInitial.statement.days.flatMap(day => day.stops).map(stop => [stop.orderNumber, stop.feeCents, stop.feeReason]),
+    [['P801', null, 'city_not_in_policy'], ['P802', 2200, 'fixed_city']]);
+
+  await assert.rejects(readWeeklyWeek(pairDeps(route, pairContext({ rule: { version: 2, effectiveWeek: '2026-11-23', definition: { distanceBands: [] } } })), '2026-11-23'),
+    (error: unknown) => (error as { status?: number; code?: string }).status === 503 && (error as { code?: string }).code === 'earnings_weekly_rule_invalid');
+});
+
+test('o entregador recebe a regra da semana do extrato junto com ele', async () => {
+  const definition = structuredClone(WEEKLY_RULE_V1);
+  definition.weeklyBonusCents = 20000;
+  const page = await readDriverWeekly(async <T,>() => ({ weeks: [], closing: null, rule: { version: 2, effectiveWeek: '2026-11-23', definition } }) as T, '2026-11-23');
+  assert.equal(page.rule.version, 2);
+  assert.equal(page.rule.definition.weeklyBonusCents, 20000);
+  const old = await readDriverWeekly(async <T,>() => ({ weeks: [], closing: null }) as T, null);
+  assert.equal(old.rule.version, 1);
 });

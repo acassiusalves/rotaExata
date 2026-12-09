@@ -5,7 +5,7 @@ import { Loader } from '@googlemaps/js-api-loader';
 import { ExternalLink } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { displayCents } from '@/lib/driver-statement';
-import { stopFee, WEEKLY_POLICY_V1 } from '@/lib/earnings/weekly';
+import { stopFee, WEEKLY_POLICY_V1, type WeeklyPolicy } from '@/lib/earnings/weekly';
 import type { WeeklyRouteTrace } from '@/lib/earnings/weekly-contract';
 
 function km(meters: number) {
@@ -67,8 +67,10 @@ function TraceMap({ trace, highlight }: { trace: WeeklyRouteTrace; highlight: nu
   </div>;
 }
 
-export function WeeklyRouteDialog({ open, onOpenChange, requestKey, title, load, formatError }: {
+export function WeeklyRouteDialog({ open, onOpenChange, requestKey, title, load, formatError, policy = WEEKLY_POLICY_V1 }: {
   open: boolean;
+  // Regra da semana: a taxa mostrada no diálogo sai dela.
+  policy?: WeeklyPolicy;
   onOpenChange: (open: boolean) => void;
   // Muda a cada parada aberta: o diálogo busca o trajeto de novo.
   requestKey: string;
@@ -92,7 +94,7 @@ export function WeeklyRouteDialog({ open, onOpenChange, requestKey, title, load,
   }, [open, requestKey, formatError]);
 
   const used = trace && trace.shortestIndex !== null ? trace.routes[trace.shortestIndex] : null;
-  const fee = used && trace ? stopFee({ city: trace.city, distanceMeters: used.distanceMeters }) : null;
+  const fee = used && trace ? stopFee({ city: trace.city, distanceMeters: used.distanceMeters }, policy) : null;
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-w-2xl">
       <DialogHeader>

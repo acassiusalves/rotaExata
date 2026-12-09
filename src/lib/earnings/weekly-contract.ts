@@ -1,4 +1,5 @@
 // Contrato compartilhado (tela e servidor) do fechamento semanal.
+import type { WeeklyRuleInForce } from './weekly-rule.ts';
 import { z } from 'zod';
 import { isRouteDate, MAX_MANUAL_FEE_CENTS, mondayOf, type WeeklyStatement } from './weekly.ts';
 
@@ -72,6 +73,8 @@ export type WeeklyContext = {
   paidBefore: string[];
   // Conferências da semana (sem linha = a conferir). Banco anterior à conferência não manda o campo.
   reviews?: WeeklyReviewRow[];
+  // Regra em vigor na semana (definição ainda não validada). Nula sem versão publicada; banco anterior às regras não manda.
+  rule?: { version: number; effectiveWeek: string; definition: unknown } | null;
 };
 // Por que um endereço está em "Endereços a revisar" (vazio: está resolvido).
 export type WeeklyAddressReason = 'not_measured' | 'maps_failed' | 'route_alert' | 'pins_apart' | 'cep_divergent' | 'measured_by_car';
@@ -128,10 +131,13 @@ export type WeeklyDriverView = {
 export type WeeklyWeekView = {
   weekStart: string; weekEnd: string; enabled: boolean; firstWeek: string | null;
   drivers: WeeklyDriverView[]; missingDistances: number;
+  // Regra usada nesta semana (extratos fechados guardam a versão com que foram calculados).
+  rule: WeeklyRuleInForce;
 };
 export type WeeklyDriverPage = {
   weeks: { weekStart: string; status: 'draft' | 'closed'; balanceCents: number; provisional: boolean; revision: number }[];
   closing: { weekStart: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement; updatedAt: string; closedAt: string | null } | null;
+  rule: WeeklyRuleInForce;
 };
 
 export const weeklyClassificationLabel: Record<string, string> = {

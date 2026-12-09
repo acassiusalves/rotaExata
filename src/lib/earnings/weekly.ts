@@ -1,7 +1,22 @@
 // Fechamento semanal dos entregadores (Sol de Maria). Funções puras, sem I/O.
 // Todos os valores em centavos (inteiros). Datas de rota em 'AAAA-MM-DD' no fuso America/Sao_Paulo.
 
-export const WEEKLY_POLICY_V1 = {
+// Forma da regra que o cálculo usa: cidades já normalizadas por foldText. A regra publicada na página Regras de ganhos
+// vira esta forma em policyFromRule (weekly-rule.ts); sem regra publicada para a semana, vale a versão 1 abaixo.
+export type WeeklyPolicy = {
+  version: number;
+  timeZone: string;
+  originAddress: string;
+  fixedCityFees: readonly { cities: readonly string[]; cents: number }[];
+  distanceCities: readonly string[];
+  distanceBands: readonly { maxMeters: number | null; cents: number }[];
+  allowancePerDayCents: number;
+  weeklyBonusCents: number;
+  bonusBaseDays: number;
+  bonusTargetBasisPoints: number;
+};
+
+export const WEEKLY_POLICY_V1: WeeklyPolicy = {
   version: 1,
   timeZone: 'America/Sao_Paulo',
   originAddress: 'Av. Circular, 1028, Setor Pedro Ludovico, Goiânia - GO, 74823-020',
@@ -19,9 +34,10 @@ export const WEEKLY_POLICY_V1 = {
   weeklyBonusCents: 15000,
   bonusBaseDays: 5,
   bonusTargetBasisPoints: 9500,
-} as const;
+};
 
-export type WeeklyPolicy = typeof WEEKLY_POLICY_V1;
+// Valores de ajuda e bônus guardados no extrato, para a tela explicar a conta mesmo depois de a regra mudar.
+export type WeeklyStatementRules = Pick<WeeklyPolicy, 'allowancePerDayCents' | 'weeklyBonusCents' | 'bonusBaseDays' | 'bonusTargetBasisPoints'>;
 
 export type WeeklyStopInput = {
   stopKey: string;
@@ -110,6 +126,8 @@ export type WeeklyIssue = { code: 'stop_outside_week' | 'duplicate_stop' | 'unkn
 
 export type WeeklyStatement = {
   policyVersion: number;
+  // Ausente nos extratos salvos antes das regras com versão: eram todos da versão 1 (statementRules).
+  rules?: WeeklyStatementRules;
   weekStart: string;
   weekEnd: string;
   days: WeeklyDay[];
@@ -123,6 +141,13 @@ export type WeeklyStatement = {
 const WEEKDAYS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'] as const;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STOP_STATUSES: readonly string[] = ['completed', 'failed', 'open'];
+
+export function statementRules(statement: Pick<WeeklyStatement, 'rules'>): WeeklyStatementRules {
+  return statement.rules ?? {
+    allowancePerDayCents: WEEKLY_POLICY_V1.allowancePerDayCents, weeklyBonusCents: WEEKLY_POLICY_V1.weeklyBonusCents,
+    bonusBaseDays: WEEKLY_POLICY_V1.bonusBaseDays, bonusTargetBasisPoints: WEEKLY_POLICY_V1.bonusTargetBasisPoints,
+  };
+}
 
 export function foldText(value: string): string {
   return value.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -315,6 +340,10 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
 
   return {
     policyVersion: policy.version,
+    rules: {
+      allowancePerDayCents: policy.allowancePerDayCents, weeklyBonusCents: policy.weeklyBonusCents,
+      bonusBaseDays: policy.bonusBaseDays, bonusTargetBasisPoints: policy.bonusTargetBasisPoints,
+    },
     weekStart: input.weekStart,
     weekEnd,
     days,

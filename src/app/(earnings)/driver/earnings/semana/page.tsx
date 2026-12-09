@@ -60,6 +60,6 @@ function DriverWeeklyStatementScreen() {
     </div>}
     {!error && loading && <p role="status" className="text-sm text-muted-foreground">Carregando extrato…</p>}
     {!loading && page && !page.closing && <p className="rounded-lg border p-5 text-sm text-muted-foreground">Nenhum extrato semanal publicado ainda.</p>}
-    {!loading && page?.closing && <WeeklyStatementView statement={page.closing.statement} title="Seu extrato semanal" frozen={page.closing.status === 'closed'} />}
+    {!loading && page?.closing && <WeeklyStatementView statement={page.closing.statement} title="Seu extrato semanal" frozen={page.closing.status === 'closed'} rule={page.rule.definition} />}
   </section>;
 }

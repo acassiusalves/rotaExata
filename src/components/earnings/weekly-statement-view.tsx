@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import { MapPin, MessageSquare } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { foldText, WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { foldText, statementRules, WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { WEEKLY_RULE_V1, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
+import { weeklyBandLabel } from '@/lib/earnings/weekly-rule-diff';
 import { weeklyClassificationLabel, type WeeklyStopDetail } from '@/lib/earnings/weekly-contract';
 
 const tone: Record<WeeklyStopResult['classification'], string> = {
@@ -55,31 +57,47 @@ export function StopNotes({ stop }: { stop: WeeklyStopResult }) {
   </>;
 }
 
+// Nomes de cidades em lista corrida: "A, B e C".
+export function cityList(names: string[]) {
+  return names.length > 1 ? names.slice(0, -1).join(', ') + ' e ' + names[names.length - 1] : names[0] ?? '';
+}
+
+
 // Tabela de taxas e regras do cálculo, usada no extrato do entregador e na aba "Regras" do financeiro.
-export function WeeklyRules() {
+export function WeeklyRules({ rule = WEEKLY_RULE_V1 }: { rule?: WeeklyRuleDefinition }) {
+  const distanceNames = rule.distanceCities.map(city => city.name);
+  const bonus = displayCents(rule.weeklyBonusCents);
+  const rows: [string, number][] = [
+    ...(distanceNames.length ? rule.distanceBands.map((band, index) => [weeklyBandLabel(rule.distanceBands, index), band.cents] as [string, number]) : []),
+    ...rule.fixedCityFees.map(group => [cityList(group.cities.map(city => city.name)), group.cents] as [string, number]),
+  ];
   return <div className="flex flex-col gap-3">
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {[['Até 7 km', 700], ['Mais de 7 até 15 km', 1200], ['Acima de 15 km', 1500], ['Sen. Canedo, Trindade, Goianira', 2200], ['Abadia de Goiás', 3000]].map(([label, cents]) =>
-          <div key={label} className="flex justify-between gap-2 rounded-lg bg-muted px-3 py-1.5"><span>{label}</span><b className="font-mono">{displayCents(Number(cents))}</b></div>)}
+        {rows.map(([label, cents]) =>
+          <div key={label} className="flex justify-between gap-2 rounded-lg bg-muted px-3 py-1.5"><span>{label}</span><b className="font-mono">{displayCents(cents)}</b></div>)}
       </div>
       <ul className="flex list-disc flex-col gap-1 pl-5">
-        <li>Distância medida no Google Maps, modo moto, da loja até o ponto do cliente usado na rota (rota mais curta). Faixas de R$ 7, 12 e 15 valem para Goiânia e Aparecida de Goiânia.</li>
+        {distanceNames.length > 0 && <li>Distância medida no Google Maps, modo moto, da loja até o ponto do cliente usado na rota (rota mais curta). As faixas por distância valem para {cityList(distanceNames)}.</li>}
+        <li>Entrega em cidade fora da tabela fica sem taxa até o financeiro definir.</li>
         <li>Cada entrega conta no dia em que o entregador a concluiu, mesmo que a rota tenha sido montada em outro dia.</li>
-        <li>Ajuda de custo de R$ 30 por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
-        <li>Bônus de R$ 150 por semana quando 95% ou mais das entregas são realizadas. Com menos de 5 dias trabalhados, o bônus é proporcional (R$ 150 ÷ 5 × dias).</li>
+        <li>Ajuda de custo de {displayCents(rule.allowancePerDayCents)} por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
+        <li>Bônus de {bonus} por semana quando {Math.round(rule.bonusTargetBasisPoints / 100)}% ou mais das entregas são realizadas. Com menos de {rule.bonusBaseDays} dias trabalhados, o bônus é proporcional ({bonus} ÷ {rule.bonusBaseDays} × dias).</li>
         <li>Se o entregador foi até o local, a taxa é paga mesmo com cliente ausente ou recusa, e não conta como falha. Falha é a entrega não realizada em que o entregador não foi até o local. Canceladas ou por culpa do cliente ou do vendedor ficam fora da conta.</li>
         <li>Um pedido só gera taxa uma vez, mesmo que volte para outra rota.</li>
       </ul>
   </div>;
 }
 
-// Só parada de cidade cobrada por distância (Goiânia e Aparecida) tem trajeto a conferir.
-export function stopOnDistanceMap(stop: WeeklyStopResult) {
-  return !!stop.city && (WEEKLY_POLICY_V1.distanceCities as readonly string[]).includes(foldText(stop.city));
+// Só parada de cidade cobrada por distância (na regra da semana) tem trajeto a conferir.
+export function stopOnDistanceMap(stop: WeeklyStopResult, rule: WeeklyRuleDefinition = WEEKLY_RULE_V1) {
+  const city = stop.city ? foldText(stop.city) : '';
+  return !!city && rule.distanceCities.some(item => foldText(item.name) === city);
 }
 
-export function WeeklyStatementView({ statement, title, frozen, stopActions, stopDetails, onShowMap, footer }: {
+export function WeeklyStatementView({ statement, title, frozen, stopActions, stopDetails, onShowMap, footer, rule }: {
   statement: WeeklyStatement;
+  // Regra da semana para a seção "Como o valor é calculado" (sem ela, a versão 1).
+  rule?: WeeklyRuleDefinition;
   title: string;
   frozen: boolean;
   // Menu de ações da parada (três pontos), na última coluna da linha.
@@ -91,7 +109,7 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
   footer?: ReactNode;
 }) {
   const t = statement.totals;
-  const policy = WEEKLY_POLICY_V1;
+  const policy = statementRules(statement);
   const target = Math.round(policy.bonusTargetBasisPoints / 100);
   const banner = statement.provisional
     ? `Extrato provisório: ${t.pendingFees} entrega(s) sem taxa definida e ${t.unknownVisits} falha(s) sem confirmar se o entregador foi até o local. O saldo muda quando forem fechadas.`
@@ -101,7 +119,7 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
     <header className="flex flex-col gap-1">
       <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Sol de Maria · Extrato semanal de entregas</span>
       <h1 className="text-2xl font-semibold">{title}</h1>
-      <p className="text-sm text-muted-foreground">Semana de {weeklyDayLabel(statement.weekStart)} a {weeklyDayLabel(statement.weekEnd)} · {t.daysWorked} dia(s) trabalhado(s) · origem: {policy.originAddress}</p>
+      <p className="text-sm text-muted-foreground">Semana de {weeklyDayLabel(statement.weekStart)} a {weeklyDayLabel(statement.weekEnd)} · {t.daysWorked} dia(s) trabalhado(s) · origem: {WEEKLY_POLICY_V1.originAddress}</p>
     </header>
     <p role="status" className={'rounded-lg px-3 py-2 text-sm ' + (statement.provisional ? warn : 'bg-muted text-muted-foreground')}>{banner}</p>
 
@@ -148,7 +166,7 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
               <td className="border-b px-2 py-2">
                 {detail?.customerName && <span className="block font-medium">{detail.customerName}</span>}
                 <span className={'block ' + (detail ? 'text-xs text-muted-foreground' : '')}>{detail?.address ?? place}</span>
-                {onShowMap && stopOnDistanceMap(stop) && <button type="button" onClick={() => onShowMap(stop)}
+                {onShowMap && stopOnDistanceMap(stop, rule) && <button type="button" onClick={() => onShowMap(stop)}
                   className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-2 hover:underline"
                   aria-label={'Ver no mapa o trajeto até ' + (stop.orderNumber ?? 'a parada')}>
                   <MapPin className="size-3.5" aria-hidden="true" /> Ver no mapa
@@ -176,7 +194,7 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
 
     <section aria-labelledby="weekly-rules" className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm">
       <h2 id="weekly-rules" className="font-semibold">Como o valor é calculado</h2>
-      <WeeklyRules />
+      <WeeklyRules rule={rule} />
     </section>
     {footer}
     <footer className="text-xs text-muted-foreground">Pedidos identificados só pelo número. Valores em reais.</footer>
