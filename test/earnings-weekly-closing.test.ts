@@ -747,3 +747,43 @@ test('fechar a semana exige todos os pedidos conferidos, sem divergência nem va
   const draft = weeklyCommandSchema.parse({ action: 'save', weekStart: '2026-11-23', sourceUid: 'uid-ana', expectedRevision: 0, close: false });
   await applyWeeklyCommand(pairDeps(reviewRoutes, pairContext()), 'admin', draft);
 });
+
+// ---- "Endereços a revisar" diz o motivo de cada endereço ----
+test('cada endereço a revisar traz o motivo e os avisos da rota; distância digitada resolve', async () => {
+  const g = (id: string, rua: string, cep: string, extra: RawStop = {}): RawStop =>
+    ({ id, orderNumber: 'P' + id, cidade: 'Goiânia', rua, cep, deliveryStatus: 'completed', ...extra });
+  const stops: RawStop[] = [
+    g('1', 'Rua A', '74000-001', { addressSeverity: 'grave', hasValidationIssues: true, validationIssues: ['Número não informado', 'Quadra e lote sem rua'] }),
+    g('2', 'Rua B', '74000-002'),
+    g('3', 'Rua C', '74000-003'),
+    g('4', 'Rua D', '74000-004', { addressSeverity: 'conferir', hasValidationIssues: true }),
+    g('5', 'Rua E', '74000-005'),
+    g('6', 'Rua F', '74000-006', { lat: -16.7301, lng: -49.2489 }),
+    g('7', 'Rua F', '74000-006', { lat: -16.7391, lng: -49.2489 }),
+    g('8', 'Rua G', '74000-007'),
+  ];
+  const measured = (key: string, extra: Partial<WeeklyContext['distances'][number]> = {}) => ({
+    addressKey: key, distanceMeters: 5000, status: 'measured' as const, travelMode: 'TWO_WHEELER' as const, cepDivergent: false,
+    geocodedCep: null, measuredAt: '2026-12-08T22:30:00Z', ...extra,
+  });
+  const distances = [
+    measured('rua b|74000002', { cepDivergent: true }),
+    measured('rua c|74000003', { travelMode: 'DRIVE' }),
+    measured('rua d|74000004', { status: 'manual', travelMode: 'MANUAL' }),
+    measured('rua e|74000005'),
+    measured('rua g|74000007', { status: 'failed', distanceMeters: null }),
+  ];
+  const view = await readWeeklyWeek(pairDeps([driverRoute('route-ad', 'uid-ana', 'Ana Lima', '2026-11-24', stops)], pairContext({ distances })), '2026-11-23');
+  const rows = Object.fromEntries(view.drivers[0].addresses.map(row => [row.addressKey, row]));
+  assert.deepEqual(rows['rua a|74000001'].reasons, ['not_measured', 'route_alert']);
+  assert.equal(rows['rua a|74000001'].routeAlert, 'grave');
+  assert.deepEqual(rows['rua a|74000001'].routeIssues, ['Número não informado', 'Quadra e lote sem rua']);
+  assert.deepEqual(rows['rua b|74000002'].reasons, ['cep_divergent']);
+  assert.deepEqual(rows['rua c|74000003'].reasons, ['measured_by_car']);
+  // Distância digitada pelo financeiro resolve, mesmo com aviso da rota.
+  assert.deepEqual(rows['rua d|74000004'].reasons, []);
+  assert.equal(rows['rua d|74000004'].routeAlert, 'conferir');
+  assert.deepEqual(rows['rua e|74000005'].reasons, []);
+  assert.deepEqual(rows['rua f|74000006'].reasons, ['not_measured', 'pins_apart']);
+  assert.deepEqual(rows['rua g|74000007'].reasons, ['maps_failed']);
+});

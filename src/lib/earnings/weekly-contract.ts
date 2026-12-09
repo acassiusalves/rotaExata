@@ -73,10 +73,16 @@ export type WeeklyContext = {
   // Conferências da semana (sem linha = a conferir). Banco anterior à conferência não manda o campo.
   reviews?: WeeklyReviewRow[];
 };
+// Por que um endereço está em "Endereços a revisar" (vazio: está resolvido).
+export type WeeklyAddressReason = 'not_measured' | 'maps_failed' | 'route_alert' | 'pins_apart' | 'cep_divergent' | 'measured_by_car';
 export type WeeklyAddressRow = {
   addressKey: string; stopKeys: string[]; street: string; cep: string; city: string;
   distanceMeters: number | null; status: AddressDistance['status'] | 'missing';
   travelMode: AddressDistance['travelMode'] | null; cepDivergent: boolean;
+  reasons: WeeklyAddressReason[];
+  // Alerta que a rota registrou para o endereço quando foi montada, com os textos dele.
+  routeAlert: 'grave' | 'conferir' | null;
+  routeIssues: string[];
 };
 // Dados da parada lidos da rota na hora, só para a tela do financeiro: não entram no extrato gravado nem na tela do entregador.
 export type WeeklyStopDetail = { customerName: string | null; address: string | null; driverNotes: string | null };
