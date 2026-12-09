@@ -1,5 +1,6 @@
 // Orquestra a semana: rotas do Firestore + marcações, distâncias, adiantamentos e fechamentos do Supabase.
-import { addDays, computeWeeklyStatement, mondayOf, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
+import { addDays, computeWeeklyStatement, mondayOf, type WeeklyPolicy, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
+import { policyFromRule, WEEKLY_RULE_IN_FORCE_V1, weeklyRuleDefinitionSchema, type WeeklyRuleInForce } from '../../earnings/weekly-rule.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import type {
   WeeklyAddressReason, WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyReviewSummary, WeeklyRouteTrace,
@@ -20,7 +21,16 @@ export type WeeklyDeps = {
   trace?: (address: DistanceAddress) => Promise<RouteTrace>;
   now?: () => number;
 };
-type LoadedWeek = { weekStart: string; source: WeeklySourceDriver[]; context: WeeklyContext };
+type LoadedWeek = { weekStart: string; source: WeeklySourceDriver[]; context: WeeklyContext; rule: WeeklyRuleInForce; policy: WeeklyPolicy };
+
+// Regra da semana vinda do banco. Sem versão publicada (ou banco anterior às regras), vale a versão 1. Uma definição
+// gravada que não passa na validação para a tela em vez de calcular pagamento com regra quebrada.
+export function ruleInForce(raw: WeeklyContext['rule']): WeeklyRuleInForce {
+  if (!raw) return WEEKLY_RULE_IN_FORCE_V1;
+  const definition = weeklyRuleDefinitionSchema.safeParse(raw.definition);
+  if (!definition.success || !Number.isInteger(raw.version) || raw.version < 1) throw new EarningsError(503, 'earnings_weekly_rule_invalid');
+  return { version: raw.version, effectiveWeek: raw.effectiveWeek, definition: definition.data };
+}
 
 // Só parada que paga pela faixa de distância (Goiânia e Aparecida) e não tem taxa manual precisa do Maps. Cidade de
 // taxa fixa, cidade fora da tabela e parada que não paga não gastam chamada nem aparecem em "Endereços para revisar".
@@ -76,7 +86,8 @@ export async function loadWeek(deps: WeeklyDeps, weekStart: string): Promise<Loa
   const context = await deps.rpc<WeeklyContext>('rota_earnings_weekly_context', {
     p_week_start: weekStart, p_source_uids: source.map(driver => driver.sourceUid), p_stop_keys: stopKeys, p_address_keys: addressKeys,
   });
-  return { weekStart, source, context };
+  const rule = ruleInForce(context.rule);
+  return { weekStart, source, context, rule, policy: policyFromRule(rule.version, rule.definition) };
 }
 
 function statementFor(loaded: LoadedWeek, driver: WeeklySourceDriver, lostOrders: Iterable<string>): WeeklyStatement {
@@ -89,7 +100,7 @@ function statementFor(loaded: LoadedWeek, driver: WeeklySourceDriver, lostOrders
     stops: applyWeeklyOverrides(driver.stops, loaded.context.marks, loaded.context.distances),
     advances: driverId ? advances : [],
     paidBefore: [...loaded.context.paidBefore, ...lostOrders],
-  });
+  }, loaded.policy);
 }
 
 type OrderClaim = { delivered: boolean; routeDate: string; sequence: number; sourceUid: string };
@@ -220,7 +231,7 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
   const missing = new Set(drivers.flatMap(driver => driver.addresses.filter(row => row.status === 'missing').map(row => row.addressKey)));
   return {
     weekStart: loaded.weekStart, weekEnd: addDays(loaded.weekStart, 6), enabled: context.enabled, firstWeek: context.firstWeek,
-    drivers: context.enabled ? drivers : [], missingDistances: context.enabled ? missing.size : 0,
+    drivers: context.enabled ? drivers : [], missingDistances: context.enabled ? missing.size : 0, rule: loaded.rule,
   };
 }
 
@@ -384,5 +395,6 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
 
 export async function readDriverWeekly(rpc: WeeklyRpc, weekStart: string | null): Promise<WeeklyDriverPage> {
   if (weekStart !== null && !weekStartSchema.safeParse(weekStart).success) throw new EarningsError(422, 'earnings_invalid_weekly_request');
-  return rpc<WeeklyDriverPage>('rota_earnings_weekly_driver_read', { p_week_start: weekStart });
+  const page = await rpc<Omit<WeeklyDriverPage, 'rule'> & { rule?: WeeklyContext['rule'] }>('rota_earnings_weekly_driver_read', { p_week_start: weekStart });
+  return { ...page, rule: ruleInForce(page.rule) };
 }

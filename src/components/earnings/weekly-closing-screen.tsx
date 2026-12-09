@@ -11,19 +11,19 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { ptBR } from 'date-fns/locale';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { earningsMessage } from '@/components/earnings/earnings-shell';
 import { WeeklyRouteDialog } from '@/components/earnings/weekly-route-dialog';
+import { today, weekLabel, WeekPicker } from '@/components/earnings/week-picker';
 import { WeeklyOrdersTable, reviewStamp } from '@/components/earnings/weekly-orders-table';
 import { percent, stopOnDistanceMap, weeklyDayLabel, WeeklyRules } from '@/components/earnings/weekly-statement-view';
 import { displayCents } from '@/lib/driver-statement';
 import { defaultBrlInput, parseBrlInput } from '@/lib/earnings/currency-input';
-import { addDays, foldText, MAX_MANUAL_FEE_CENTS, mondayOf, WEEKLY_POLICY_V1, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { addDays, foldText, MAX_MANUAL_FEE_CENTS, mondayOf, statementRules, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { policyFromRule, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import type { WeeklyAddressReason, WeeklyAddressRow, WeeklyCommand, WeeklyDriverView, WeeklyRouteTrace, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
 import { parseKmToMeters, parseReaisToCents } from '@/lib/earnings/weekly-money';
 
@@ -40,14 +40,13 @@ const weeklyMessages: Record<string, string> = {
   earnings_weekly_maps_paused: 'O Google Maps não respondeu (chave não configurada, sem permissão ou limite de uso). Nada foi gravado; tente medir de novo em alguns minutos.',
   earnings_weekly_stop_not_found: 'Esta parada saiu da semana. Atualize a tela.',
   earnings_weekly_review_incomplete: 'Ainda há pedidos a conferir ou com divergência. Confira todos com o entregador antes de fechar.',
+  earnings_weekly_rule_changed_conflict: 'As regras de ganhos mudaram para esta semana. Atualize a tela e confira os valores antes de fechar.',
+  earnings_weekly_rule_invalid: 'As regras de ganhos desta semana estão com um problema. Confira a página Regras de ganhos.',
   earnings_weekly_paid_order_conflict: 'Um pedido deste extrato já foi pago em outro fechamento (outro entregador ou outra semana). Atualize a tela e confira o extrato antes de fechar.',
 };
 function message(error: unknown) {
   const code = (error as { code?: string } | null)?.code;
   return code && weeklyMessages[code] ? weeklyMessages[code] : earningsMessage(error);
-}
-function today() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
 
 // A RPC grava a marcação inteira da parada: todo envio parte dos valores atuais da marcação e troca só o que mudou.
@@ -165,8 +164,8 @@ function ManualFeeForm({ stop, driver, send, busy, onDone }: StopFormProps) {
 }
 
 // Ações do pedido no menu de três pontos da linha: cada opção abre um diálogo com o formulário.
-function StopActionsMenu({ stop, driver, send, busy, readOnly, onShowMap, onDispute, onUndo }: Omit<StopFormProps, 'onDone'> & {
-  readOnly: boolean; onShowMap: () => void; onDispute: () => void; onUndo: () => void;
+function StopActionsMenu({ stop, driver, rule, send, busy, readOnly, onShowMap, onDispute, onUndo }: Omit<StopFormProps, 'onDone'> & {
+  rule: WeeklyRuleDefinition; readOnly: boolean; onShowMap: () => void; onDispute: () => void; onUndo: () => void;
 }) {
   const [open, setOpen] = useState<'mark' | 'fee' | 'distance' | null>(null);
   const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
@@ -174,7 +173,7 @@ function StopActionsMenu({ stop, driver, send, busy, readOnly, onShowMap, onDisp
   const address = driver.addresses.find(row => row.stopKeys.includes(stop.stopKey));
   const order = stop.orderNumber ?? 'sem pedido';
   const close = () => setOpen(null);
-  const onMap = stopOnDistanceMap(stop);
+  const onMap = stopOnDistanceMap(stop, rule);
   if (readOnly && !onMap) return null;
   return <>
     <DropdownMenu modal={false}>
@@ -365,41 +364,6 @@ function AddressesPanel({ driver, send, frozen, busy, onShowMap }: {
   </div>;
 }
 
-function dayOf(value: string) {
-  const [year, month, day] = value.split('-').map(Number);
-  return new Date(year, month - 1, day);
-}
-function dayText(date: Date) {
-  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
-}
-
-// Escolha da semana: o calendário do sistema num popover. Clicar em qualquer dia escolhe a semana dele (segunda a domingo).
-function WeekPicker({ week, disabled, onChange }: { week: string; disabled: boolean; onChange: (week: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const current = mondayOf(today());
-  const choose = (value: string) => { onChange(mondayOf(value)); setOpen(false); };
-  const presets: [string, string][] = [['Esta semana', current], ['Semana passada', addDays(current, -7)], ['Semana retrasada', addDays(current, -14)]];
-  return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger asChild>
-      <Button type="button" variant="ghost" className="h-10 gap-2 rounded-none px-4 font-medium" disabled={disabled} aria-label={'Semana de ' + weekLabel(week) + '. Escolher outra semana'}>
-        <CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />{weekLabel(week)}
-      </Button>
-    </PopoverTrigger>
-    <PopoverContent align="end" className="w-auto p-0">
-      <div className="flex flex-col sm:flex-row">
-        <div className="space-y-0.5 border-b bg-muted/30 p-2 sm:w-40 sm:border-b-0 sm:border-r">
-          {presets.map(([label, value]) => <Button key={label} type="button" variant={value === week ? 'secondary' : 'ghost'} size="sm"
-            className="h-8 w-full justify-start px-2 text-xs font-normal" onClick={() => choose(value)}>{label}</Button>)}
-        </div>
-        <Calendar mode="single" locale={ptBR} weekStartsOn={1} selected={dayOf(week)} defaultMonth={dayOf(week)}
-          onSelect={date => date && choose(dayText(date))}
-          modifiers={{ semana: { from: dayOf(week), to: dayOf(addDays(week, 6)) } }}
-          modifiersClassNames={{ semana: 'bg-primary/15 text-foreground rounded-none' }} />
-      </div>
-      <p className="border-t px-3 py-2 text-xs text-muted-foreground">Clique em qualquer dia para ver a semana dele, de segunda a domingo.</p>
-    </PopoverContent>
-  </Popover>;
-}
 
 function StatCard({ title, icon, value, hint, tone }: { title: string; icon: ReactNode; value: ReactNode; hint: ReactNode; tone?: string }) {
   return <div className="rounded-lg border bg-card p-5 shadow-sm">
@@ -507,9 +471,6 @@ function HistoryPanel({ driver }: { driver: WeeklyDriverView }) {
   </div>;
 }
 
-function weekLabel(weekStart: string) {
-  return weeklyDayLabel(weekStart) + ' a ' + weeklyDayLabel(addDays(weekStart, 6)) + '/' + addDays(weekStart, 6).slice(0, 4);
-}
 
 export type WeeklyRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
 
@@ -564,7 +525,10 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
   const blockers = useMemo(() => driver ? closeBlockers(driver) : [], [driver]);
   const totals = driver?.statement.totals;
   const summary = driver?.reviewSummary;
-  const target = Math.round(WEEKLY_POLICY_V1.bonusTargetBasisPoints / 100);
+  const rules = driver ? statementRules(driver.statement) : null;
+  const target = rules ? Math.round(rules.bonusTargetBasisPoints / 100) : 0;
+  const weekRule = view?.rule;
+  const weekPolicy = useMemo(() => weekRule ? policyFromRule(weekRule.version, weekRule.definition) : undefined, [weekRule]);
   const toReview = driver ? addressesToReview(driver).length : 0;
 
   return <div className="flex flex-col gap-6">
@@ -649,7 +613,7 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
           <StatCard title="Taxas de entrega" icon={<Package className="size-4 text-muted-foreground" aria-hidden="true" />} value={displayCents(totals.feesCents)}
             hint={`${totals.realized - totals.pendingFees} de ${totals.realized} entrega(s) com taxa`} />
           <StatCard title="Ajuda de custo" icon={<CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />} value={displayCents(totals.allowanceCents)}
-            hint={`${totals.daysWorked} dia(s) × ${displayCents(WEEKLY_POLICY_V1.allowancePerDayCents)}`} />
+            hint={`${totals.daysWorked} dia(s) × ${displayCents(rules?.allowancePerDayCents ?? 0)}`} />
           <StatCard title="Bônus" icon={<Award className="size-4 text-muted-foreground" aria-hidden="true" />} value={displayCents(totals.bonusCents)}
             hint={<><span className={totals.targetMet ? 'font-medium text-emerald-600' : 'font-medium text-red-600'}>{percent(totals.realizedBasisPoints)}</span> realizadas · meta {target}%</>} />
           <div className="rounded-lg border border-emerald-200 bg-card p-5 shadow-sm dark:border-emerald-900">
@@ -671,10 +635,10 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
             </TabsList>
           </div>
           <TabsContent value="orders" className="mt-0">
-            <WeeklyOrdersTable key={driver.sourceUid + '|' + driver.statement.weekStart} driver={driver} readOnly={readOnly} busy={busy}
+            <WeeklyOrdersTable key={driver.sourceUid + '|' + driver.statement.weekStart} driver={driver} rule={view.rule.definition} readOnly={readOnly} busy={busy}
               onReview={(keys, status) => review(keys, status)} onDispute={keys => setDispute(keys)}
               onShowMap={stop => setMapStop({ weekStart: view.weekStart, stop })}
-              rowMenu={stop => <StopActionsMenu stop={stop} driver={driver} send={send} busy={busy} readOnly={readOnly}
+              rowMenu={stop => <StopActionsMenu stop={stop} driver={driver} rule={view.rule.definition} send={send} busy={busy} readOnly={readOnly}
                 onShowMap={() => setMapStop({ weekStart: view.weekStart, stop })} onDispute={() => setDispute([stop.stopKey])}
                 onUndo={() => void review([stop.stopKey], 'pending')} />} />
           </TabsContent>
@@ -685,7 +649,10 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
               : <p className="text-sm text-muted-foreground">Vincule a conta do entregador no financeiro para lançar adiantamentos.</p>}
           </TabsContent>
           <TabsContent value="history" className="mt-0"><HistoryPanel driver={driver} /></TabsContent>
-          <TabsContent value="rules" className="mt-0 p-4 text-sm"><WeeklyRules /></TabsContent>
+          <TabsContent value="rules" className="mt-0 space-y-3 p-4 text-sm">
+            <p className="text-muted-foreground">Versão {view.rule.version} das regras{view.rule.effectiveWeek ? ', em vigor desde a semana de ' + weeklyDayLabel(view.rule.effectiveWeek) : ''}. Para mudar, use Regras de ganhos.</p>
+            <WeeklyRules rule={view.rule.definition} />
+          </TabsContent>
         </Tabs>
       </section>}
     </>}
@@ -693,7 +660,7 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
     <WeeklyRouteDialog open={!!mapStop} onOpenChange={open => { if (!open) setMapStop(null); }}
       requestKey={mapStop ? mapStop.weekStart + '|' + mapStop.stop.stopKey : ''}
       title={'Trajeto até ' + (mapStop?.stop.orderNumber ? 'o pedido ' + mapStop.stop.orderNumber : 'a parada')}
-      load={loadTrace} formatError={message} />
+      load={loadTrace} formatError={message} policy={weekPolicy} />
     <ReasonDialog open={!!dispute} onOpenChange={open => { if (!open) setDispute(null); }} busy={busy}
       title={dispute && dispute.length > 1 ? `Marcar divergência em ${dispute.length} pedidos` : 'Marcar divergência'}
       description="Registre o que o entregador contestou. O pedido fica com divergência até ser ajustado e conferido de novo, e a semana não fecha enquanto isso."

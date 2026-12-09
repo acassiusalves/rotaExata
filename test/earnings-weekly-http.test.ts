@@ -1,3 +1,4 @@
+import { WEEKLY_RULE_IN_FORCE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -167,7 +168,7 @@ test('entregador lê só a RPC própria: sem semana pega a última, com semana p
   const latest = await weeklyDriverGet(driverGet(''), http);
   assert.equal(latest.status, 200);
   assert.equal(latest.headers.get('cache-control'), 'no-store, private');
-  assert.deepEqual(await latest.json(), { weeks: [], closing: null });
+  assert.deepEqual(await latest.json(), { weeks: [], closing: null, rule: WEEKLY_RULE_IN_FORCE_V1 });
   await weeklyDriverGet(driverGet('?week=2026-11-23'), http);
   assert.deepEqual(log.rpc, [
     { name: 'rota_earnings_weekly_driver_read', body: { p_week_start: null } },
@@ -185,7 +186,10 @@ test('as rotas do Next ligam os handlers testados às dependências reais', () =
   const driverRoute = readFileSync('src/app/api/driver/earnings/semanal/route.ts', 'utf8');
   assert.match(driverRoute, /weeklyDriverGet\(request, http\)/);
   assert.match(driverRoute, /requireEarningsActor\(request, 'statement'\)/);
-  assert.doesNotMatch(driverRoute, /weeklyDeps|readWeeklyRoutes|measure/);
+  assert.doesNotMatch(driverRoute, /weeklyDeps|readWeeklyRoutes|measure/);  const rulesRoute = readFileSync('src/app/api/financeiro/regras/semanal/route.ts', 'utf8');
+  assert.match(rulesRoute, /weeklyRulesGet\(request, http\)/);
+  assert.match(rulesRoute, /weeklyRulesPost\(request, http\)/);
+  assert.match(rulesRoute, /enabled: weeklyClosingEnabled,\s+actor: requireStaffEarningsActor,/);
 });
 
 test('trajeto: chave desligada é 404 sem autenticar; parada ou semana inválida é 422; lê com permissão de leitura', async () => {

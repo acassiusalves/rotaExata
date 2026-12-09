@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { displayCents } from '@/lib/driver-statement';
 import { foldText, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import type { WeeklyDriverView, WeeklyStopReview } from '@/lib/earnings/weekly-contract';
+import type { WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import { km, StopNotes, stopOnDistanceMap, weeklyDayLabel } from './weekly-statement-view';
 
 export type ReviewFilter = 'all' | 'pending' | 'confirmed' | 'disputed';
@@ -37,8 +38,9 @@ function ReviewCell({ review, readOnly, busy, onConfirm }: { review: WeeklyStopR
   </div>;
 }
 
-export function WeeklyOrdersTable({ driver, readOnly, busy, onReview, onDispute, onShowMap, rowMenu }: {
+export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDispute, onShowMap, rowMenu }: {
   driver: WeeklyDriverView;
+  rule: WeeklyRuleDefinition;
   readOnly: boolean;
   busy: boolean;
   onReview: (stopKeys: string[], status: 'confirmed' | 'pending') => Promise<boolean>;
@@ -167,7 +169,7 @@ export function WeeklyOrdersTable({ driver, readOnly, busy, onReview, onDispute,
                   <td className="px-3 py-3"><StopNotes stop={stop} /></td>
                   <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
                     {km(stop.distanceMeters)}
-                    {stopOnDistanceMap(stop) && <button type="button" onClick={() => onShowMap(stop)} className="ml-1.5 inline-flex align-middle text-primary"
+                    {stopOnDistanceMap(stop, rule) && <button type="button" onClick={() => onShowMap(stop)} className="ml-1.5 inline-flex align-middle text-primary"
                       aria-label={'Ver no mapa o trajeto até ' + (stop.orderNumber ?? 'a parada')} title="Ver no mapa"><MapPin className="size-4" aria-hidden="true" /></button>}
                   </td>
                   <td className="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums">
