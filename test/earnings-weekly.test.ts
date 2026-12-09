@@ -4,7 +4,7 @@ import {
   addressKey, computeWeeklyStatement, mondayOf, routeDayFromInstant, stopFee,
   type WeeklyAdvance, type WeeklyInput, type WeeklyStatement, type WeeklyStopInput,
 } from '../src/lib/earnings/weekly.ts';
-import { weeklyOutcomeCounts, weeklyStopSituation } from '../src/lib/earnings/weekly-contract.ts';
+import { weeklyOutcomeCounts, weeklyStopFacts, weeklyStopSituation } from '../src/lib/earnings/weekly-contract.ts';
 
 // st: ok = entregue; foi = falhou, foi até o local (ausente); recus = falhou, foi até o local (recusou);
 // falha = falhou, não foi até o local; jun = falhou, foi até o local, pedido pago em outra parada; aberta = pendente.
@@ -489,4 +489,41 @@ test('situação de pedido pago em outra parada diz o dia em que a taxa foi paga
   const later = statement.days[1].stops[0];
   assert.equal(later.classification, 'paid_elsewhere');
   assert.deepEqual(weeklyStopSituation(later), { outcome: 'failed', label: 'Falhou', reason: 'Cliente ausente', detail: 'Taxa paga em 23/11', warn: false });
+});
+
+test('caixa de detalhes: ida ao local com a origem, taxa e meta do bônus de cada caso', () => {
+  const statement = week([
+    one({}),
+    one({ stopKey: 'r1|1', sequence: 1, orderNumber: 'P5025', status: 'failed', failureReason: 'ausente', wentToLocation: true }),
+    one({ stopKey: 'r1|2', sequence: 2, orderNumber: 'P3', status: 'failed', failureReason: 'recusou', wentToLocation: false }),
+    one({ stopKey: 'r1|3', sequence: 3, orderNumber: 'P4', status: 'failed', failureReason: 'ausente', wentToLocation: null }),
+    one({ stopKey: 'r1|4', sequence: 4, orderNumber: 'P5', city: 'Hidrolândia' }),
+    one({ stopKey: 'r1|5', sequence: 5, orderNumber: 'P6', manualFeeCents: 1500 }),
+  ]);
+  const [delivered, visited, missed, unknown, pending, manual] = statement.days[0].stops;
+  assert.deepEqual(weeklyStopFacts(delivered, null), { visit: null, fee: { cents: 700, note: 'pela distância' }, goal: 'Conta como realizada' });
+  assert.deepEqual(weeklyStopFacts(visited, null), {
+    visit: { answer: 'Sim', source: 'Informado pelo entregador no app' }, fee: { cents: 700, note: 'pela distância' }, goal: 'Conta como realizada',
+  });
+  // Ajuste do financeiro: a resposta vem da marca, e a origem diz isso.
+  assert.deepEqual(weeklyStopFacts(missed, { wentToLocation: false }), {
+    visit: { answer: 'Não', source: 'Ajustado pelo financeiro' }, fee: { cents: null, note: 'Sem taxa: o entregador não foi até o local' }, goal: 'Conta como falha',
+  });
+  assert.deepEqual(weeklyStopFacts(unknown, null), {
+    visit: { answer: 'Não informado', source: 'O entregador não informou no app' },
+    fee: { cents: null, note: 'Sem taxa até confirmar a ida ao local' }, goal: 'Conta como falha até confirmar a ida ao local',
+  });
+  assert.deepEqual(weeklyStopFacts(pending, null).fee, { cents: null, note: 'A confirmar: cidade fora da tabela' });
+  assert.deepEqual(weeklyStopFacts(manual, null).fee, { cents: 1500, note: 'taxa manual' });
+});
+
+test('caixa de detalhes: pedido pago em outra parada não conta de novo na meta', () => {
+  const statement = week([
+    one({}),
+    one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24', status: 'failed', failureReason: 'ausente', wentToLocation: true }),
+  ]);
+  assert.deepEqual(weeklyStopFacts(statement.days[1].stops[0], null), {
+    visit: { answer: 'Sim', source: 'Informado pelo entregador no app' },
+    fee: { cents: null, note: 'Paga na outra parada do mesmo pedido, em 23/11' }, goal: 'Não conta: o pedido já conta na outra parada',
+  });
 });

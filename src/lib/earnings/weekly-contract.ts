@@ -88,7 +88,11 @@ export type WeeklyAddressRow = {
   routeIssues: string[];
 };
 // Dados da parada lidos da rota na hora, só para a tela do financeiro: não entram no extrato gravado nem na tela do entregador.
-export type WeeklyStopDetail = { customerName: string | null; address: string | null; driverNotes: string | null };
+export type WeeklyStopDetail = {
+  customerName: string | null; address: string | null; driverNotes: string | null;
+  // Hora em que o entregador registrou a entrega ou a falha, fotos do app e saída da rota depois da tentativa (ISO).
+  recordedAt: string | null; deliveryPhotoUrl: string | null; attemptPhotoUrl: string | null; removedFromRouteAt: string | null;
+};
 // Trajeto da loja até a parada, para o diálogo "Ver no mapa" (mesmo destino e mesma consulta ao Google da medição).
 export type WeeklyRouteTrace = {
   stopKey: string;
@@ -179,6 +183,44 @@ export function weeklyStopSituation(
     not_order: 'Não é pedido, sem taxa',
   };
   return { outcome, label, reason, detail: detail[stop.classification], warn: stop.classification === 'failure' && stop.unknownVisit };
+}
+
+// Caixa de detalhes da parada: ida ao local (só falha), efeito na taxa e na meta do bônus.
+export type WeeklyStopFacts = {
+  visit: { answer: 'Sim' | 'Não' | 'Não informado'; source: string } | null;
+  fee: { cents: number | null; note: string };
+  goal: string;
+};
+const pendingFeeNote: Record<string, string> = { missing_distance: 'distância a medir', city_not_in_policy: 'cidade fora da tabela' };
+
+export function weeklyStopFacts(
+  stop: Pick<WeeklyStopResult, 'status' | 'wentToLocation' | 'classification' | 'payable' | 'feeCents' | 'feeReason' | 'paidElsewhereOn' | 'unknownVisit'>,
+  mark: Pick<WeeklyMark, 'wentToLocation'> | null,
+): WeeklyStopFacts {
+  const visit = stop.status !== 'failed' ? null : {
+    answer: stop.wentToLocation === true ? 'Sim' as const : stop.wentToLocation === false ? 'Não' as const : 'Não informado' as const,
+    source: mark && mark.wentToLocation !== null ? 'Ajustado pelo financeiro'
+      : stop.wentToLocation !== null ? 'Informado pelo entregador no app' : 'O entregador não informou no app',
+  };
+  const paidOn = stop.paidElsewhereOn ? stop.paidElsewhereOn.slice(8, 10) + '/' + stop.paidElsewhereOn.slice(5, 7) : null;
+  const fee = stop.payable
+    ? stop.feeCents === null
+      ? { cents: null, note: 'A confirmar: ' + (pendingFeeNote[stop.feeReason ?? ''] ?? 'taxa sem valor definido') }
+      : { cents: stop.feeCents, note: stop.feeReason === 'manual' ? 'taxa manual' : stop.feeReason === 'fixed_city' ? 'taxa fixa da cidade' : 'pela distância' }
+    : {
+      cents: null,
+      note: {
+        paid_elsewhere: paidOn ? 'Paga na outra parada do mesmo pedido, em ' + paidOn : 'Paga em outro fechamento',
+        failure: stop.unknownVisit ? 'Sem taxa até confirmar a ida ao local' : 'Sem taxa: o entregador não foi até o local',
+        cancelled: 'Sem taxa: cancelada ou culpa do cliente',
+        not_order: 'Sem taxa: não é pedido',
+        open: 'Sem taxa: entrega sem resultado',
+      }[stop.classification as string] ?? 'Sem taxa',
+    };
+  const goal = stop.payable ? 'Conta como realizada'
+    : stop.classification === 'failure' ? (stop.unknownVisit ? 'Conta como falha até confirmar a ida ao local' : 'Conta como falha')
+      : stop.classification === 'paid_elsewhere' ? 'Não conta: o pedido já conta na outra parada' : 'Não conta';
+  return { visit, fee, goal };
 }
 
 // Contagem do dia pelo resultado no app: falha com ida ao local é paga e conta como realizada na meta, mas falhou.

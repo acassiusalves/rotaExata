@@ -23,6 +23,11 @@ export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 
   // Gravidade e textos do alerta de endereço que a rota registrou ao ser montada (src/components/maps/RouteMap.tsx).
   addressSeverity: 'grave' | 'conferir' | null;
   addressIssues: string[];
+  // Registro da tentativa no app (hora e fotos) e saída da rota depois dela: só para a caixa de detalhes do financeiro.
+  recordedAt: string | null;
+  deliveryPhotoUrl: string | null;
+  attemptPhotoUrl: string | null;
+  removedFromRouteAt: string | null;
 };
 export type WeeklySourceDriver = { sourceUid: string; name: string; stops: WeeklySourceStop[] };
 
@@ -31,6 +36,10 @@ function record(value: unknown): Record<string, unknown> {
 }
 function text(value: unknown, max = 300): string | null {
   return typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null;
+}
+function httpsUrl(value: unknown): string | null {
+  const url = text(value, 2000);
+  return url && url.startsWith('https://') ? url : null;
 }
 
 // Mesma precedência de stopAddressFields (src/lib/stop-address.ts): o campo do endereço exibido, quando
@@ -117,6 +126,10 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
         addressIssues: Array.isArray(stop.validationIssues)
           ? stop.validationIssues.filter((item): item is string => typeof item === 'string' && !!item.trim()).slice(0, 5).map(item => item.trim().slice(0, 200))
           : [],
+        recordedAt: delivery === 'open' ? null : timestampIso(stop.completedAt),
+        deliveryPhotoUrl: delivery === 'completed' ? httpsUrl(stop.photoUrl) : null,
+        attemptPhotoUrl: delivery === 'failed' ? httpsUrl(stop.attemptPhotoUrl) : null,
+        removedFromRouteAt: stop.unlinkedAt ? timestampIso(stop.unlinkedAt) : null,
       });
     });
     drivers.set(driverUid, driver);
@@ -165,10 +178,12 @@ export function stopAddressLine(
   return parts.length ? parts.join(' · ') : null;
 }
 
-// Nome do cliente, endereço e observação do entregador por parada, para o card do financeiro.
+// Nome do cliente, endereço, observação do entregador e registro da tentativa por parada, para a tela do financeiro.
 export function stopDetailsOf(stops: WeeklySourceStop[]): Record<string, WeeklyStopDetail> {
   return Object.fromEntries(stops.map(stop => [stop.stopKey, {
     customerName: stop.customerName, address: stopAddressLine(stop), driverNotes: stop.driverNotes,
+    recordedAt: stop.recordedAt, deliveryPhotoUrl: stop.deliveryPhotoUrl, attemptPhotoUrl: stop.attemptPhotoUrl,
+    removedFromRouteAt: stop.removedFromRouteAt,
   }]));
 }
 
@@ -183,7 +198,8 @@ export function applyWeeklyOverrides(
     const {
       addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
       customerName: _customer, complement: _complement, driverNotes: _driverNotes,
-      lat: _lat, lng: _lng, addressAlert: _alert, addressSeverity: _severity, addressIssues: _issues, ...base
+      lat: _lat, lng: _lng, addressAlert: _alert, addressSeverity: _severity, addressIssues: _issues,
+      recordedAt: _recorded, deliveryPhotoUrl: _deliveryPhoto, attemptPhotoUrl: _attemptPhoto, removedFromRouteAt: _removed, ...base
     } = stop;
     return {
       ...base,
