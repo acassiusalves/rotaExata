@@ -1,22 +1,19 @@
 import type { ReactNode } from 'react';
-import { MapPin, MessageSquare } from 'lucide-react';
+import { CircleCheck, CircleDashed, CircleX, MapPin, MessageSquare } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
 import { foldText, statementRules, WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { WEEKLY_RULE_V1, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import { weeklyBandLabel } from '@/lib/earnings/weekly-rule-diff';
-import { weeklyClassificationLabel, type WeeklyStopDetail } from '@/lib/earnings/weekly-contract';
+import { weeklyStopSituation, type WeeklyStopDetail, type WeeklyStopSituation } from '@/lib/earnings/weekly-contract';
 
-const tone: Record<WeeklyStopResult['classification'], string> = {
+const outcomeTone: Record<WeeklyStopSituation['outcome'], string> = {
   delivered: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
-  visited_absent: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
-  visited_refused: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
-  failure: 'bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-200',
-  paid_elsewhere: 'bg-muted text-muted-foreground',
+  failed: 'bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-200',
   open: 'bg-muted text-muted-foreground',
-  cancelled: 'bg-muted text-muted-foreground',
-  not_order: 'bg-muted text-muted-foreground',
 };
+const outcomeIcon = { delivered: CircleCheck, failed: CircleX, open: CircleDashed } as const;
 const warn = 'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-200';
+const warnText = 'font-medium text-amber-700 dark:text-amber-300';
 const feeReasonText: Record<string, string> = {
   missing_distance: 'Distância a medir',
   city_not_in_policy: 'Cidade fora da tabela',
@@ -32,9 +29,6 @@ export function km(meters: number | null) {
 export function percent(basisPoints: number | null) {
   return basisPoints === null ? '–' : (basisPoints / 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
 }
-function Pill({ className, children }: { className: string; children: ReactNode }) {
-  return <span className={'mr-1 mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ' + className}>{children}</span>;
-}
 function Row({ label, hint, value, strong, minus }: { label: string; hint?: string; value: string; strong?: boolean; minus?: boolean }) {
   return <div className={'flex justify-between gap-3 py-2 ' + (strong ? 'border-t-2 border-foreground font-semibold' : 'border-t first:border-t-0')}>
     <div className="flex min-w-0 flex-col"><span>{label}</span>{hint && <small className="text-xs text-muted-foreground">{hint}</small>}</div>
@@ -42,19 +36,22 @@ function Row({ label, hint, value, strong, minus }: { label: string; hint?: stri
   </div>;
 }
 
+// Situação da parada numa célula: resultado da entrega no app (cor), motivo da falha e o efeito na taxa.
 export function StopNotes({ stop }: { stop: WeeklyStopResult }) {
-  return <>
-    <Pill className={tone[stop.classification]}>
-      {stop.classification === 'paid_elsewhere'
-        ? (stop.paidElsewhereOn ? 'Taxa paga em ' + weeklyDayLabel(stop.paidElsewhereOn) : 'Taxa paga em outro fechamento')
-        : weeklyClassificationLabel[stop.classification]}
-    </Pill>
-    {stop.classification === 'failure' && <Pill className={stop.unknownVisit ? warn : 'bg-muted text-muted-foreground'}>
-      {stop.unknownVisit ? 'Ir ao local: a confirmar' : 'Não foi até o local'}</Pill>}
-    {stop.payable && stop.feeReason && (stop.feeCents === null || stop.feeReason === 'manual') &&
-      <Pill className={stop.feeCents === null ? warn : 'bg-muted text-muted-foreground'}>{feeReasonText[stop.feeReason] ?? 'Taxa a confirmar'}</Pill>}
-    {stop.distanceNeedsReview && <Pill className={warn}>Distância a conferir</Pill>}
-  </>;
+  const situation = weeklyStopSituation(stop);
+  const Icon = outcomeIcon[situation.outcome];
+  const pendingFee = stop.payable && stop.feeReason && (stop.feeCents === null || stop.feeReason === 'manual')
+    ? { text: feeReasonText[stop.feeReason] ?? 'Taxa a confirmar', warn: stop.feeCents === null } : null;
+  return <div className="flex flex-col items-start gap-0.5">
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+      <span className={'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ' + outcomeTone[situation.outcome]}>
+        <Icon className="size-3" aria-hidden="true" />{situation.label}</span>
+      {situation.reason && <span className="text-xs font-medium text-red-800 dark:text-red-200">{situation.reason}</span>}
+    </div>
+    {situation.detail && <span className={'text-[11px] ' + (situation.warn ? warnText : 'text-muted-foreground')}>{situation.detail}</span>}
+    {pendingFee && <span className={'text-[11px] ' + (pendingFee.warn ? warnText : 'text-muted-foreground')}>{pendingFee.text}</span>}
+    {stop.distanceNeedsReview && <span className={'text-[11px] ' + warnText}>Distância a conferir</span>}
+  </div>;
 }
 
 // Nomes de cidades em lista corrida: "A, B e C".

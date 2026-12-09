@@ -8,7 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { displayCents } from '@/lib/driver-statement';
 import { foldText, type WeeklyStopResult } from '@/lib/earnings/weekly';
-import type { WeeklyDriverView, WeeklyStopReview } from '@/lib/earnings/weekly-contract';
+import { weeklyOutcomeCounts, type WeeklyDriverView, type WeeklyStopReview } from '@/lib/earnings/weekly-contract';
 import type { WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import { km, StopNotes, stopOnDistanceMap, weeklyDayLabel } from './weekly-statement-view';
 
@@ -18,6 +18,16 @@ const stamp = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', 
 export function reviewStamp(review: Pick<WeeklyStopReview, 'actorName' | 'updatedAt'>) {
   const when = review.updatedAt ? stamp.format(new Date(review.updatedAt)).replace(',', '') : null;
   return [review.actorName, when].filter(Boolean).join(' · ');
+}
+
+// Resumo do dia pelo resultado no app; falha com ida ao local continua sendo falha aqui, mesmo com a taxa paga.
+function outcomeLine(counts: ReturnType<typeof weeklyOutcomeCounts>) {
+  return [
+    counts.delivered + ' entregue(s)',
+    counts.failed ? counts.failed + ' falha(s)' + (counts.visited ? ', ' + counts.visited + ' com ida ao local' : '') : null,
+    counts.open ? counts.open + ' sem resultado' : null,
+    counts.cancelled ? counts.cancelled + ' cancelada(s)' : null,
+  ].filter(Boolean).join(' · ');
 }
 
 function ReviewCell({ review, readOnly, busy, onConfirm }: { review: WeeklyStopReview; readOnly: boolean; busy: boolean; onConfirm: () => void }) {
@@ -115,7 +125,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
               onCheckedChange={on => setSelected(on ? new Set(visible) : new Set())} />}</th>
             <th className="h-11 w-28 whitespace-nowrap px-2 font-medium">Pedido Lunna</th>
             <th className="h-11 px-3 font-medium">Cliente e endereço</th>
-            <th className="h-11 w-44 px-3 font-medium">Situação</th>
+            <th className="h-11 w-48 px-3 font-medium">Situação</th>
             <th className="h-11 w-28 px-3 text-right font-medium">Distância</th>
             <th className="h-11 w-24 px-3 text-right font-medium">Taxa</th>
             <th className="h-11 w-56 px-3 font-medium">Conferência</th>
@@ -139,7 +149,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
                       <span className="text-xs text-muted-foreground">{done} de {all.length} conferido(s)</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground tabular-nums">
-                      <span>{day.realized} realizada(s){day.failures ? ` · ${day.failures} falha(s)` : ''}{day.cancelled ? ` · ${day.cancelled} cancelada(s)` : ''}</span>
+                      <span>{outcomeLine(weeklyOutcomeCounts(day.stops))}</span>
                       <span>Ajuda <b className="text-foreground">{displayCents(day.allowanceCents)}</b></span>
                       <span>Taxas <b className="text-foreground">{displayCents(day.feesCents)}</b>{day.pendingFees ? ` (${day.pendingFees} a confirmar)` : ''}</span>
                       {readOnly ? null : open.length
