@@ -10,7 +10,8 @@ import { displayCents } from '@/lib/driver-statement';
 import { foldText, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { weeklyOutcomeCounts, type WeeklyDriverView, type WeeklyStopReview } from '@/lib/earnings/weekly-contract';
 import type { WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
-import { km, StopNotes, stopOnDistanceMap, weeklyDayLabel } from './weekly-statement-view';
+import { km, stopOnDistanceMap, weeklyDayLabel } from './weekly-statement-view';
+import { WeeklyStopSituation } from './weekly-stop-situation';
 
 export type ReviewFilter = 'all' | 'pending' | 'confirmed' | 'disputed';
 const stamp = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -62,6 +63,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const summary = driver.reviewSummary;
+  const markOf = useMemo(() => new Map(driver.marks.map(mark => [mark.stopKey, mark])), [driver.marks]);
   const reviewOf = (stop: WeeklyStopResult) => driver.reviews[stop.stopKey] ?? { status: 'pending', changed: false, actorName: null, updatedAt: null, note: null };
   const needle = foldText(query);
   const days = useMemo(() => driver.statement.days.map(day => ({
@@ -125,7 +127,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
               onCheckedChange={on => setSelected(on ? new Set(visible) : new Set())} />}</th>
             <th className="h-11 w-28 whitespace-nowrap px-2 font-medium">Pedido Lunna</th>
             <th className="h-11 px-3 font-medium">Cliente e endereço</th>
-            <th className="h-11 w-48 px-3 font-medium">Situação</th>
+            <th className="h-11 w-44 px-3 font-medium">Situação</th>
             <th className="h-11 w-28 px-3 text-right font-medium">Distância</th>
             <th className="h-11 w-24 px-3 text-right font-medium">Taxa</th>
             <th className="h-11 w-56 px-3 font-medium">Conferência</th>
@@ -176,7 +178,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
                       <span className="whitespace-pre-wrap"><span className="text-foreground">Observação do entregador:</span> {detail.driverNotes}</span>
                     </p>}
                   </td>
-                  <td className="px-3 py-3"><StopNotes stop={stop} /></td>
+                  <td className="px-3 py-3"><WeeklyStopSituation stop={stop} detail={detail} mark={markOf.get(stop.stopKey) ?? null} readOnly={readOnly} /></td>
                   <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
                     {km(stop.distanceMeters)}
                     {stopOnDistanceMap(stop, rule) && <button type="button" onClick={() => onShowMap(stop)} className="ml-1.5 inline-flex align-middle text-primary"

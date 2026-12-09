@@ -616,8 +616,13 @@ test('data planejada gravada como instante ou texto com hora vale o dia em São 
 // ---- Card do financeiro: cliente, endereço completo e observação do entregador, fora do extrato gravado ----
 const cardStops: RawStop[] = [
   { id: 'c1', orderNumber: 'P5004', customerName: 'Maria Souza', rua: 'Rua T-30', numero: '1250', complemento: 'apto 402', bairro: 'Setor Bueno',
-    cidade: 'Goiânia', uf: 'GO', cep: '74215060', deliveryStatus: 'completed', notes: 'ATÉ AS 09H', driverNotes: 'Deixei com o porteiro' },
-  { id: 'c2', orderNumber: 'P5005', cidade: 'Senador Canedo', rua: 'Rua 1', cep: '75250-000', deliveryStatus: 'completed', notes: 'TROCA' },
+    cidade: 'Goiânia', uf: 'GO', cep: '74215060', deliveryStatus: 'completed', notes: 'ATÉ AS 09H', driverNotes: 'Deixei com o porteiro',
+    completedAt: instant('2026-11-24T13:05:00.000Z'), photoUrl: 'https://firebasestorage.googleapis.com/v0/b/x/o/entrega-c1.jpg?token=t1' },
+  { id: 'c2', orderNumber: 'P5005', cidade: 'Senador Canedo', rua: 'Rua 1', cep: '75250-000', deliveryStatus: 'completed', notes: 'TROCA',
+    photoUrl: 'http://inseguro.example/foto.jpg' },
+  { id: 'c3', orderNumber: 'P5006', cidade: 'Senador Canedo', rua: 'Rua 2', cep: '75250-000', deliveryStatus: 'failed', failureReason: 'ausente',
+    wentToLocation: true, completedAt: '2026-11-24T14:00:00.000Z', attemptPhotoUrl: 'https://firebasestorage.googleapis.com/v0/b/x/o/tentativa-c3.jpg?token=t3',
+    photoUrl: 'https://firebasestorage.googleapis.com/v0/b/x/o/sobra.jpg', unlinkedAt: instant('2026-11-24T18:20:00.000Z') },
 ];
 
 test('endereço completo da parada numa linha', () => {
@@ -632,8 +637,15 @@ test('card do financeiro mostra cliente, endereço e só a observação que o en
   const routeDocs = [driverRoute('route-card', 'uid-ana', 'Ana Lima', '2026-11-24', cardStops)];
   const [driver] = weeklySourceFromRoutes(routeDocs, '2026-11-23');
   const expected = {
-    'route-card|id:c1': { customerName: 'Maria Souza', address: 'Rua T-30, 1250, apto 402 · Setor Bueno · Goiânia - GO · CEP 74215-060', driverNotes: 'Deixei com o porteiro' },
-    'route-card|id:c2': { customerName: null, address: 'Rua 1 · Senador Canedo · CEP 75250-000', driverNotes: null },
+    'route-card|id:c1': { customerName: 'Maria Souza', address: 'Rua T-30, 1250, apto 402 · Setor Bueno · Goiânia - GO · CEP 74215-060', driverNotes: 'Deixei com o porteiro',
+      recordedAt: '2026-11-24T13:05:00.000Z', deliveryPhotoUrl: 'https://firebasestorage.googleapis.com/v0/b/x/o/entrega-c1.jpg?token=t1', attemptPhotoUrl: null, removedFromRouteAt: null },
+    // Foto sem https não é exibida.
+    'route-card|id:c2': { customerName: null, address: 'Rua 1 · Senador Canedo · CEP 75250-000', driverNotes: null,
+      recordedAt: null, deliveryPhotoUrl: null, attemptPhotoUrl: null, removedFromRouteAt: null },
+    // Falha tirada da rota: hora da tentativa, foto da tentativa (a de entrega não vale para falha) e quando saiu da rota.
+    'route-card|id:c3': { customerName: null, address: 'Rua 2 · Senador Canedo · CEP 75250-000', driverNotes: null,
+      recordedAt: '2026-11-24T14:00:00.000Z', deliveryPhotoUrl: null, attemptPhotoUrl: 'https://firebasestorage.googleapis.com/v0/b/x/o/tentativa-c3.jpg?token=t3',
+      removedFromRouteAt: '2026-11-24T18:20:00.000Z' },
   };
   assert.deepEqual(stopDetailsOf(driver.stops), expected);
   const view = await readWeeklyWeek(pairDeps(routeDocs, pairContext()), '2026-11-23');
@@ -643,7 +655,8 @@ test('card do financeiro mostra cliente, endereço e só a observação que o en
 test('nome, endereço e observação não entram no extrato que o fechamento grava', async () => {
   const routeDocs = [driverRoute('route-card', 'uid-ana', 'Ana Lima', '2026-11-24', cardStops)];
   const [driver] = weeklySourceFromRoutes(routeDocs, '2026-11-23');
-  const leaked = (value: unknown) => ['Maria', 'porteiro', 'apto 402', 'ATÉ AS 09H'].filter(word => JSON.stringify(value).includes(word));
+  const leaked = (value: unknown) => ['Maria', 'porteiro', 'apto 402', 'ATÉ AS 09H', 'firebasestorage', 'recordedAt', 'removedFromRouteAt']
+    .filter(word => JSON.stringify(value).includes(word));
   assert.deepEqual(leaked(applyWeeklyOverrides(driver.stops, [], [])), []);
   const calls: Call[] = [];
   await applyWeeklyCommand(pairDeps(routeDocs, pairContext(), calls), 'admin',
