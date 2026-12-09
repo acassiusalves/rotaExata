@@ -74,10 +74,12 @@ async function keyRejected(response: Response): Promise<boolean> {
   return Array.isArray(details) && details.some(detail => detail?.reason === 'API_KEY_INVALID');
 }
 
-async function routeMeters(destination: { lat: number; lng: number }, travelMode: 'TWO_WHEELER' | 'DRIVE', apiKey: string, fetchImpl: FetchLike) {
+// Corpo da resposta do Routes API, ou null quando o modo não serve para o destino (400 que não é chave inválida).
+async function computeRoutes(destination: { lat: number; lng: number }, travelMode: 'TWO_WHEELER' | 'DRIVE', apiKey: string,
+  fetchImpl: FetchLike, fieldMask: string): Promise<unknown> {
   const response = await fetchImpl(ROUTES_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey, 'X-Goog-FieldMask': 'routes.distanceMeters' },
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey, 'X-Goog-FieldMask': fieldMask },
     body: JSON.stringify({
       origin: { address: WEEKLY_POLICY_V1.originAddress },
       destination: { location: { latLng: { latitude: destination.lat, longitude: destination.lng } } },
@@ -95,7 +97,36 @@ async function routeMeters(destination: { lat: number; lng: number }, travelMode
     if (response.status === 400 && !(await keyRejected(response))) return null;
     throw new MapsUnavailable();
   }
-  return shortestRouteMeters(await response.json());
+  return response.json();
+}
+
+async function routeMeters(destination: { lat: number; lng: number }, travelMode: 'TWO_WHEELER' | 'DRIVE', apiKey: string, fetchImpl: FetchLike) {
+  const body = await computeRoutes(destination, travelMode, apiKey, fetchImpl, 'routes.distanceMeters');
+  return body === null ? null : shortestRouteMeters(body);
+}
+
+export type RouteOption = { distanceMeters: number; durationSeconds: number | null; encodedPolyline: string | null };
+export type RouteTrace = {
+  status: 'traced' | 'failed';
+  travelMode: 'TWO_WHEELER' | 'DRIVE';
+  destination: { lat: number; lng: number } | null;
+  destinationSource: 'route_point' | 'address';
+  // Na ordem do Google: a primeira é a que ele sugere ao abrir o Maps.
+  routes: RouteOption[];
+  failure: string | null;
+};
+
+export function routeOptions(body: unknown): RouteOption[] {
+  const routes = (body as { routes?: { distanceMeters?: unknown; duration?: unknown; polyline?: { encodedPolyline?: unknown } }[] } | null)?.routes;
+  if (!Array.isArray(routes)) return [];
+  return routes.flatMap(route => {
+    const meters = route?.distanceMeters;
+    if (typeof meters !== 'number' || !Number.isInteger(meters) || meters < 0 || meters > 1000000) return [];
+    const seconds = typeof route.duration === 'string' && /^\d+(\.\d+)?s$/.test(route.duration) ? Math.round(parseFloat(route.duration)) : null;
+    const polyline = typeof route.polyline?.encodedPolyline === 'string' && route.polyline.encodedPolyline.length <= 100000
+      ? route.polyline.encodedPolyline : null;
+    return [{ distanceMeters: meters, durationSeconds: seconds, encodedPolyline: polyline }];
+  });
 }
 
 function validPoint(point: { lat: number; lng: number }) {
@@ -123,6 +154,28 @@ export async function measureAddressDistance(address: DistanceAddress, apiKey: s
       return { status: 'measured', distanceMeters: drive, travelMode: 'DRIVE', geocodedCep: place.cep, cepDivergent, failure: null };
     }
     return failed('route_not_found', place.cep);
+  } catch {
+    return failed('maps_unavailable');
+  }
+}
+
+// Trajeto para o botão "Ver no mapa": mesmo destino e mesma consulta da medição, com as rotas alternativas, tempo e
+// desenho de cada uma. A taxa continua vindo da medição gravada; isto só mostra de onde ela saiu.
+export async function traceRoute(address: DistanceAddress, apiKey: string, fetchImpl: FetchLike = fetch): Promise<RouteTrace> {
+  const routePoint = address.point && validPoint(address.point) ? address.point : null;
+  const destinationSource = routePoint ? 'route_point' as const : 'address' as const;
+  const failed = (failure: string, destination: { lat: number; lng: number } | null = null): RouteTrace =>
+    ({ status: 'failed', travelMode: 'TWO_WHEELER', destination, destinationSource, routes: [], failure });
+  try {
+    const place = routePoint ?? await geocode(address, apiKey, fetchImpl);
+    if (!place) return failed('geocode_not_found');
+    const destination = { lat: place.lat, lng: place.lng };
+    const mask = 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline';
+    for (const travelMode of ['TWO_WHEELER', 'DRIVE'] as const) {
+      const routes = routeOptions(await computeRoutes(destination, travelMode, apiKey, fetchImpl, mask));
+      if (routes.length) return { status: 'traced', travelMode, destination, destinationSource, routes, failure: null };
+    }
+    return failed('route_not_found', destination);
   } catch {
     return failed('maps_unavailable');
   }

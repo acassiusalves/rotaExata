@@ -2,7 +2,7 @@
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb, getGoogleMapsApiKey } from '@/lib/firebase/admin';
 import type { EarningsActor } from './actor';
-import { measureAddressDistance } from './distance';
+import { measureAddressDistance, traceRoute } from './distance';
 import { actorRpc } from './store';
 import { EarningsError } from './transport';
 import type { WeeklyDeps } from './weekly-closing';
@@ -25,14 +25,17 @@ export async function readWeeklyRoutes(weekStart: string): Promise<WeeklyRouteDo
   return [...routes.values()];
 }
 
+async function mapsKey() {
+  const key = await getGoogleMapsApiKey() || process.env.GMAPS_SERVER_KEY;
+  if (!key) throw new EarningsError(503, 'earnings_weekly_maps_paused');
+  return key;
+}
+
 export function weeklyDeps(actor: EarningsActor): WeeklyDeps {
   return {
     readRoutes: readWeeklyRoutes,
     rpc: <T>(name: string, body: Record<string, unknown>) => actorRpc<T>(actor, name, body),
-    measure: async address => {
-      const key = await getGoogleMapsApiKey() || process.env.GMAPS_SERVER_KEY;
-      if (!key) throw new EarningsError(503, 'earnings_weekly_maps_paused');
-      return measureAddressDistance(address, key);
-    },
+    measure: async address => measureAddressDistance(address, await mapsKey()),
+    trace: async address => traceRoute(address, await mapsKey()),
   };
 }

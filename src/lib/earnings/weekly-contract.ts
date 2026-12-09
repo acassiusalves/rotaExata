@@ -63,6 +63,22 @@ export type WeeklyAddressRow = {
 };
 // Dados da parada lidos da rota na hora, só para a tela do financeiro: não entram no extrato gravado nem na tela do entregador.
 export type WeeklyStopDetail = { customerName: string | null; address: string | null; driverNotes: string | null };
+// Trajeto da loja até a parada, para o diálogo "Ver no mapa" (mesmo destino e mesma consulta ao Google da medição).
+export type WeeklyRouteTrace = {
+  stopKey: string;
+  orderNumber: string | null;
+  address: string | null;
+  city: string | null;
+  status: 'traced' | 'failed';
+  travelMode: 'TWO_WHEELER' | 'DRIVE';
+  destination: { lat: number; lng: number } | null;
+  destinationSource: 'route_point' | 'address';
+  // Na ordem do Google: a primeira é a que ele sugere ao abrir o Maps; shortestIndex é a usada na taxa.
+  routes: { distanceMeters: number; durationSeconds: number | null; encodedPolyline: string | null }[];
+  shortestIndex: number | null;
+  measured: { distanceMeters: number | null; status: AddressDistance['status']; travelMode: AddressDistance['travelMode'] } | null;
+  failure: string | null;
+};
 export type WeeklyDriverView = {
   sourceUid: string;
   driverId: string | null;

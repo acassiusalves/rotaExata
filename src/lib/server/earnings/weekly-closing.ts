@@ -2,10 +2,12 @@
 import { addDays, computeWeeklyStatement, mondayOf, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import type {
-  WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyWeekView,
+  WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyRouteTrace, WeeklyWeekView,
 } from '../../earnings/weekly-contract.ts';
-import type { DistanceAddress, DistanceMeasurement } from './distance.ts';
-import { applyWeeklyOverrides, routePointFor, stopDetailsOf, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver } from './weekly-source.ts';
+import type { DistanceAddress, DistanceMeasurement, RouteTrace } from './distance.ts';
+import {
+  applyWeeklyOverrides, routePointFor, stopAddressLine, stopDetailsOf, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver,
+} from './weekly-source.ts';
 import { EarningsError } from './transport.ts';
 
 export type WeeklyRpc = <T>(name: string, body: Record<string, unknown>) => Promise<T>;
@@ -13,6 +15,8 @@ export type WeeklyDeps = {
   readRoutes: (weekStart: string) => Promise<WeeklyRouteDoc[]>;
   rpc: WeeklyRpc;
   measure: (address: DistanceAddress) => Promise<DistanceMeasurement>;
+  // Trajeto com as rotas alternativas, para o diálogo "Ver no mapa".
+  trace?: (address: DistanceAddress) => Promise<RouteTrace>;
   now?: () => number;
 };
 type LoadedWeek = { weekStart: string; source: WeeklySourceDriver[]; context: WeeklyContext };
@@ -177,6 +181,37 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
 
 export async function readWeeklyWeek(deps: WeeklyDeps, weekStart: string): Promise<WeeklyWeekView> {
   return weekView(await loadWeek(deps, weekStart));
+}
+
+// Trajeto da loja até uma parada da semana, com o mesmo destino da medição: o ponto da rota do endereço (primeiro pino
+// válido das paradas com a mesma rua + CEP) e, sem ponto, a geocodificação do texto. Não grava nada.
+export async function traceWeeklyStop(deps: WeeklyDeps, weekStart: string, stopKey: string): Promise<WeeklyRouteTrace> {
+  const loaded = await loadWeek(deps, weekStart);
+  if (!loaded.context.enabled) throw new EarningsError(503, 'earnings_weekly_paused');
+  const weekStops = loaded.source.flatMap(driver => driver.stops);
+  const stop = weekStops.find(item => item.stopKey === stopKey);
+  if (!stop) throw new EarningsError(404, 'earnings_weekly_stop_not_found');
+  if (!deps.trace) throw new EarningsError(503, 'earnings_weekly_maps_paused');
+  const point = stop.addressKey ? routePointFor(weekStops, stop.addressKey).point
+    : stop.lat !== null && stop.lng !== null ? { lat: stop.lat, lng: stop.lng } : null;
+  if (!point && (!stop.street || !stop.city)) {
+    return { stopKey, orderNumber: stop.orderNumber, address: stopAddressLine(stop), city: stop.city, status: 'failed', travelMode: 'TWO_WHEELER',
+      destination: null, destinationSource: 'address', routes: [], shortestIndex: null, measured: null, failure: 'address_incomplete' };
+  }
+  const trace = await deps.trace({
+    street: stop.street ?? '', number: stop.number, neighborhood: stop.neighborhood, city: stop.city ?? '', state: stop.state, cep: stop.cep ?? '', point,
+  });
+  if (trace.failure === 'maps_unavailable') throw new EarningsError(503, 'earnings_weekly_maps_paused');
+  const shortest = trace.routes.reduce<number | null>((best, route, index) =>
+    best === null || route.distanceMeters < trace.routes[best].distanceMeters ? index : best, null);
+  const distance = stop.addressKey ? loaded.context.distances.find(item => item.addressKey === stop.addressKey) : undefined;
+  return {
+    stopKey, orderNumber: stop.orderNumber, address: stopAddressLine(stop), city: stop.city,
+    status: trace.status, travelMode: trace.travelMode, destination: trace.destination, destinationSource: trace.destinationSource,
+    routes: trace.routes, shortestIndex: shortest,
+    measured: distance ? { distanceMeters: distance.distanceMeters, status: distance.status, travelMode: distance.travelMode } : null,
+    failure: trace.failure,
+  };
 }
 
 function driverOf(loaded: LoadedWeek, sourceUid: string) {
