@@ -35,7 +35,9 @@ export function WeeklyPayoutDialog({ driver, busy, send }: {
     setProblem('');
     const accepted = await send({ action: 'pay_week', weekStart, sourceUid: driver.sourceUid, expectedRevision: closing.revision,
       method, paidOn, reference: reference.trim() || null, requestId });
-    if (accepted) { setRequestId(crypto.randomUUID()); setOpen(false); reset(); }
+    // Fecha também na recusa, como o ActionDialog: o erro aparece no aviso da tela. Os valores e o requestId ficam, e reenviar é um retry idempotente.
+    if (accepted) { setRequestId(crypto.randomUUID()); reset(); }
+    setOpen(false);
   }
 
   return <Dialog open={open} onOpenChange={next => { if (!busy) { setOpen(next); if (next) setProblem(''); } }}>
@@ -74,7 +76,7 @@ export function WeeklyPayoutDialog({ driver, busy, send }: {
           <Label htmlFor={ids + 'ref'}>Identificação do Pix ou observação</Label>
           <Input id={ids + 'ref'} maxLength={200} value={reference} onChange={event => setReference(event.target.value)} disabled={busy} />
         </div>
-        <p className="text-xs text-muted-foreground">O valor é sempre o saldo da semana fechada. O entregador passa a ver “Pago em DD/MM · forma” no app. Para reabrir uma semana paga, desfaça o pagamento antes.</p>
+        <p className="text-xs text-muted-foreground">O valor é sempre o saldo da semana fechada. Para reabrir uma semana paga, desfaça o pagamento antes.</p>
         {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
         <DialogFooter>
           <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>

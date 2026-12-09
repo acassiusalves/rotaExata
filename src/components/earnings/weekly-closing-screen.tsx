@@ -51,6 +51,7 @@ const weeklyMessages: Record<string, string> = {
   earnings_weekly_not_closed_conflict: 'Só dá para registrar pagamento de semana fechada.',
   earnings_invalid_weekly_payout_balance: 'O saldo desta semana é zero ou negativo: não há o que pagar.',
   earnings_invalid_weekly_payout_date: 'A data do pagamento precisa estar entre a segunda-feira da semana e hoje.',
+  earnings_weekly_request_conflict: 'Este envio já foi usado em outro registro. Atualize a tela e tente de novo.',
   earnings_weekly_payout_not_found: 'Este pagamento não existe mais. Atualize a tela.',
 };
 function message(error: unknown) {
@@ -391,9 +392,11 @@ function ProgressBar({ value, total }: { value: number; total: number }) {
 
 function driverState(driver: WeeklyDriverView): { label: string; className: string } {
   const summary = driver.reviewSummary;
-  if (driver.frozen) return activePayout(driver)
-    ? { label: 'Paga', className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' }
-    : { label: 'Fechada · a pagar', className: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-100' };
+  if (driver.frozen) {
+    if (activePayout(driver)) return { label: 'Paga', className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' };
+    if (driver.statement.totals.balanceCents <= 0) return { label: 'Fechada · nada a pagar', className: 'bg-muted text-muted-foreground' };
+    return { label: 'Fechada · a pagar', className: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-100' };
+  }
   if (summary.total > 0 && summary.confirmed === summary.total && !driver.statement.provisional) return { label: 'Pronta para fechar', className: 'bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200' };
   if (summary.confirmed + summary.disputed > 0) return { label: 'Em conferência', className: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200' };
   return { label: 'A conferir', className: 'bg-muted text-muted-foreground' };
@@ -614,7 +617,7 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
                   + displayCents(totals.balanceCents) + '. O servidor recalcula na hora de fechar e recusa se algo tiver mudado.'}
                 trigger={<Button type="button" className="h-10 gap-2" disabled={busy || blockers.length > 0}><Lock className="size-4" aria-hidden="true" />Fechar semana</Button>}
                 onConfirm={() => send({ action: 'save', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing?.revision ?? 0, close: true })} />}
-              {driver.frozen && !payout && totals.balanceCents > 0 && <WeeklyPayoutDialog driver={driver} busy={busy} send={send} />}
+              {driver.frozen && !payout && totals.balanceCents > 0 && <WeeklyPayoutDialog key={driver.sourceUid + '|' + driver.statement.weekStart + '|' + (driver.closing?.revision ?? 0)} driver={driver} busy={busy} send={send} />}
               {payout && <>
                 <span className="inline-flex h-10 items-center gap-2 rounded-md bg-emerald-100 px-3 text-sm font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
                   <BadgeDollarSign className="size-4" aria-hidden="true" />
