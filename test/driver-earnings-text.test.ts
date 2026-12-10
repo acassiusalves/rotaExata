@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  bonusGoal, dayLongLabel, homeWeekState, plural, validWeekDay, driverEarningsMessage, dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, monthLabel, weekRangeLabel, weekStateChip, weekTitle, pendingFeesNote, liveUpdatedLabel, liveWeekNote,
+  bonusGoal, dayLongLabel, homeWeekState, plural, validWeekDay, driverEarningsMessage, dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, monthLabel, weekRangeLabel, weekStateChip, weekTitle, pendingFeesNote, liveUpdatedLabel, liveWeekNote, livePending,
 } from '../src/lib/earnings/driver-earnings-text.ts';
 import { currentWeekStart, driverWeekUrl, liveWeekOf, withLiveWeek } from '../src/lib/earnings/driver-live-week.ts';
 import { liveWeekPage, page as savedPage } from './support/driver-earnings-fixtures.ts';
@@ -174,4 +174,15 @@ test('textos da prévia', () => {
   assert.equal(pendingFeesNote(2), '+ 2 pedidos a confirmar');
   assert.equal(liveUpdatedLabel('2026-12-09T17:32:00.000Z'), 'Prévia atualizada às 14:32');
   assert.equal(liveWeekNote, 'Prévia da semana em andamento: os valores mudam com as entregas e só valem depois do fechamento.');
+});
+
+test('livePending: só parada aberta que ainda pode pagar, na prévia', () => {
+  const open = stopOf({ status: 'open' });
+  assert.equal(open.classification, 'open');
+  assert.equal(livePending(open, true), true);
+  assert.equal(livePending(open, false), false);
+  const notOrder = stopOf({ status: 'open', orderNumber: null });
+  assert.equal(notOrder.classification, 'not_order');
+  assert.equal(livePending(notOrder, true), false);
+  assert.equal(livePending({ ...open, cancelled: true }, true), false);
 });

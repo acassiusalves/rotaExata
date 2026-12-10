@@ -124,6 +124,17 @@ export function bonusGoal(statement: WeeklyStatement, status: 'draft' | 'closed'
   };
 }
 
+export const livePendingLabel = 'Pendente';
+export const livePendingFee = 'A entregar';
+export const livePendingExplanation = 'A taxa entra quando você registrar a entrega';
+export const livePendingGoalNote = 'Conta na meta quando você registrar o resultado.';
+export const liveBonusNote = 'O bônus é da semana e entra no fechamento.';
+
+// Na prévia, parada aberta que ainda pode pagar: não é "não é pedido" nem cancelada pelo financeiro.
+export function livePending(stop: Pick<WeeklyStopResult, 'classification' | 'cancelled'>, live: boolean): boolean {
+  return live && stop.classification === 'open' && !stop.cancelled;
+}
+
 export const liveWeekNote = 'Prévia da semana em andamento: os valores mudam com as entregas e só valem depois do fechamento.';
 
 export function pendingFeesNote(count: number): string | null {

@@ -1,5 +1,6 @@
-// Prévia da semana atual do entregador: cálculo puro (sem E/S, sem Google). Sem imports de '@/' para os testes
-// de nó importarem este arquivo direto.
+// Prévia da semana atual do entregador: calcula a prévia e também a lê, com cache em memória e E/S injetada
+// (Firestore e RPC chegam por deps, sem Google direto). Sem imports de '@/' para os testes de nó importarem este
+// arquivo direto.
 import { computeWeeklyStatement, mondayOf, orderKeyOf, routeDayFromInstant, type WeeklyStatement } from '../../earnings/weekly.ts';
 import { policyFromRule, type WeeklyRuleInForce } from '../../earnings/weekly-rule.ts';
 import type { WeeklyDriverPage, WeeklyDriverWeek, WeeklyLiveContext } from '../../earnings/weekly-contract.ts';
@@ -113,6 +114,7 @@ export async function readDriverLiveWeek(
   if (page.closing && page.closing.weekStart === weekStart && page.closing.status === 'closed') {
     result = { ...page, live: null };
   } else if (!live) {
+    deps.log?.('earnings_driver_live_context_missing', null);
     return saved();
   } else if (live.firstWeek !== null && live.firstWeek > weekStart) {
     return saved();

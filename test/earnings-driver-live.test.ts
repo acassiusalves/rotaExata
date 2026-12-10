@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
+import { computeWeeklyStatement, orderKeyOf } from '../src/lib/earnings/weekly.ts';
 import { policyFromRule, WEEKLY_RULE_IN_FORCE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 import type { WeeklyDriverPage, WeeklyDriverWeek, WeeklyLiveContext } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
@@ -203,9 +203,18 @@ test('conta do entregador: lê as rotas dele e chama a RPC própria com as chave
   assert.equal(call.body.p_week_start, WEEK);
   assert.equal((call.body.p_stop_keys as string[]).length, 3);
   assert.deepEqual(call.body.p_address_keys, ['rua a|74000000', 'rua c|74000000']);
-  assert.deepEqual(call.body.p_order_keys, ['P1', 'P2'].map(order => (call.body.p_order_keys as string[]).find(key => key.includes(order.slice(1)))!));
+  assert.deepEqual(call.body.p_order_keys, [orderKeyOf('P1'), orderKeyOf('P2')]);
   assert.equal((call.body.p_order_keys as string[]).length, 2);
   assert.ok(!('p_source_uid' in call.body));
+});
+
+test('RPC sem contexto da prévia: registra o log e devolve a leitura salva', async () => {
+  clearDriverLiveCache();
+  const { state, rpc, deps } = liveRig({ page: { live: undefined } });
+  const page = await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.deepEqual(state.logs, ['earnings_driver_live_context_missing']);
+  assert.deepEqual(state.calls.map(call => call.name), ['rota_earnings_weekly_driver_live', 'rota_earnings_weekly_driver_read']);
+  assert.equal(page.live, undefined);
 });
 
 test('rota de outro driverId que chegue na leitura fica de fora', async () => {

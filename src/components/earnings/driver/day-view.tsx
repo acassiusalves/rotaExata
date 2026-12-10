@@ -1,6 +1,6 @@
 import { ChevronRight, CircleCheck, CircleX } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { dayLongLabel, liveWeekNote, plural } from '@/lib/earnings/driver-earnings-text';
+import { dayLongLabel, liveBonusNote, livePending, livePendingFee, livePendingLabel, liveWeekNote, plural } from '@/lib/earnings/driver-earnings-text';
 import { km } from '@/lib/earnings/weekly-format';
 import { weeklyStopSituation } from '@/lib/earnings/weekly-contract';
 import type { WeeklyDay, WeeklyStopResult } from '@/lib/earnings/weekly';
@@ -19,9 +19,9 @@ function feeLabel(stop: WeeklyStopResult): { text: string; muted: boolean } {
 function StopItem({ stop, weekStart, date, live, Link }: { stop: WeeklyStopResult; weekStart: string; date: string; live: boolean; Link: LinkLike }) {
   const base = weeklyStopSituation(stop);
   // Na prévia, parada sem resultado ainda vai ser entregue: o texto vivo fica só aqui, a regra compartilhada não muda.
-  const pending = live && base.outcome === 'open';
-  const situation = pending ? { ...base, label: 'Pendente' } : base;
-  const fee = pending ? { text: 'A entregar', muted: true } : feeLabel(stop);
+  const pending = livePending(stop, live);
+  const situation = pending ? { ...base, label: livePendingLabel } : base;
+  const fee = pending ? { text: livePendingFee, muted: true } : feeLabel(stop);
   const why = situation.outcome === 'failed' && situation.reason
     ? situation.reason + (stop.wentToLocation === true ? ' · foi ao local' : stop.wentToLocation === false ? ' · não foi ao local' : '')
     : situation.detail;
@@ -77,7 +77,7 @@ export function DayView({ day, weekStart, status, filter, onFilter, live = false
       <MoneyRow label="Ajuda de custo do dia" value={displayCents(day.allowanceCents)} />
       <MoneyRow label="Total do dia" value={displayCents(day.totalCents)} strong />
     </div>
-    <p className="mt-2 text-xs text-muted-foreground">O bônus é da semana e entra no total semanal.</p>
+    <p className="mt-2 text-xs text-muted-foreground">{live ? liveBonusNote : 'O bônus é da semana e entra no total semanal.'}</p>
     <div className="mt-4 flex flex-wrap gap-2 text-sm">
       {filters.map(([value, label, count]) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => onFilter(value)}
         className={'inline-flex items-center gap-1 rounded-full border px-3 py-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary '
