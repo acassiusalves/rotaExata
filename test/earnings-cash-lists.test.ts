@@ -33,7 +33,7 @@ function routesFor(week: string): WeeklyRouteDoc[] {
 
 // Retornos no formato das RPCs da Task 1 (Lunna).
 const collections = {
-  total: 3, counts: { open: 2, settled: 1, all: 3 }, openCents: 10550, settledCents: 8990, collectedCents: 25550, deliveries: 3, drivers: 1,
+  total: 3, counts: { open: 2, settled: 1, all: 3, partial: 1 }, openCents: 10550, settledCents: 8990, collectedCents: 25550, deliveries: 3, drivers: 1,
   rows: [
     { stopKey: 'RA|id:s3', driverId: DRIVER_ID, driverName: 'Rafael', routeDay: '2026-12-09', routeCode: 'LNS-1', orderNumber: 'P-103',
       customerName: 'Ana Cliente', deliveredAt: '2026-12-09T15:00:00+00:00', cents: 4500, coveredCents: 0, settledOn: null },
@@ -157,7 +157,7 @@ test('período todo antes do início ou depois de hoje devolve a página vazia, 
     assert.deepEqual(fake.names(), ['rota_earnings_cash_overview'], de);
     assert.deepEqual(reads, [], de);
     assert.deepEqual(page, {
-      total: 0, counts: { open: 0, settled: 0, all: 0 }, openCents: 0, settledCents: 0, collectedCents: 0, deliveries: 0, drivers: 0, rows: [],
+      total: 0, counts: { open: 0, settled: 0, all: 0, partial: 0 }, openCents: 0, settledCents: 0, collectedCents: 0, deliveries: 0, drivers: 0, rows: [],
       page: 1, pageSize: 50, stale: false, from: de < START_DAY ? START_DAY : de, to: ate > TODAY ? TODAY : ate, startDay: START_DAY,
     });
     const other = fakeRpc();

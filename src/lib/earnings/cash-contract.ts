@@ -159,10 +159,11 @@ export type CashListDelivery = CashCollection & { driverId: string; driverName: 
 
 // Resposta de GET /api/financeiro/caixa?lista=entregas. total conta as linhas com o filtro de situação (é a base da
 // paginação); counts e os totais em centavos seguem período, entregador e busca, mas ignoram a situação. openCents soma o
-// que falta das abertas; settledCents, o valor das repassadas.
+// que falta das abertas; settledCents, o valor das repassadas. counts.partial conta as abertas com parte repassada
+// (0 < coveredCents < cents): collectedCents = openCents + settledCents + o que já foi repassado dessas entregas.
 export type CashDeliveriesPage = CashListPageInfo & {
   total: number;
-  counts: { open: number; settled: number; all: number };
+  counts: { open: number; settled: number; all: number; partial: number };
   openCents: number;
   settledCents: number;
   collectedCents: number;

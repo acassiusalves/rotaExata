@@ -14,7 +14,9 @@ import type { CashDeliveriesPage, CashListDelivery, CashOverview } from '@/lib/e
 import {
   cashListQuery, cashListWindow, emptyCashDeliveries, type CashListFilters, type CashPeriod, type CashSituation,
 } from '@/lib/earnings/cash-period';
-import { cashByDay, cashCount, cashDayLabel, cashListTexts, cashPeriodProblems, collectionState, type CashDay } from '@/lib/earnings/cash-text';
+import {
+  cashByDay, cashCount, cashDayLabel, cashListTexts, cashOpenHint, cashPeriodProblems, collectionState, type CashDay,
+} from '@/lib/earnings/cash-text';
 
 const situations: { value: CashSituation; label: string; count: keyof CashDeliveriesPage['counts'] }[] = [
   { value: 'aberto', label: 'Em aberto', count: 'open' },
@@ -81,7 +83,7 @@ export function CashDeliveriesView({ overview, filters, list, onPeriod, onDriver
       {page.stale && <StaleNotice />}
       <div className="grid gap-4 md:grid-cols-3">
         <StatCard title="Em aberto no período" value={displayCents(page.openCents)}
-          hint={page.counts.open ? cashCount(page.counts.open, 'entrega', 'entregas') : 'Nenhuma entrega em aberto'} />
+          hint={cashOpenHint(page.counts.open, page.counts.partial)} />
         <StatCard title="Repassado no período" value={displayCents(page.settledCents)}
           hint={page.counts.settled ? cashCount(page.counts.settled, 'entrega quitada', 'entregas quitadas') : 'Nenhuma entrega quitada'} />
         <StatCard title="Total recebido em dinheiro" value={displayCents(page.collectedCents)}

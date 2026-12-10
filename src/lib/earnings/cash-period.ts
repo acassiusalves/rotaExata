@@ -99,7 +99,7 @@ const emptyInfo = (range: CashRange, startDay: string): CashListPageInfo =>
 // Páginas vazias do período todo fora da janela do controle (a tela não pede nada ao servidor).
 export function emptyCashDeliveries(range: CashRange, startDay: string): CashDeliveriesPage {
   return {
-    ...emptyInfo(range, startDay), total: 0, counts: { open: 0, settled: 0, all: 0 },
+    ...emptyInfo(range, startDay), total: 0, counts: { open: 0, settled: 0, all: 0, partial: 0 },
     openCents: 0, settledCents: 0, collectedCents: 0, deliveries: 0, drivers: 0, rows: [],
   };
 }

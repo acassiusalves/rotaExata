@@ -149,6 +149,13 @@ export function cashErrorText(error: unknown, fallback: (error: unknown) => stri
   return typeof code === 'string' && Object.hasOwn(cashMessages, code) ? cashMessages[code] : fallback(error);
 }
 
+// Abas Entregas e Recebimentos: o pedido só leva filtros, então o pedido recusado fala dos filtros (o texto de
+// cashMessages vale para o diálogo de recebimento). Os demais códigos seguem cashErrorText.
+export function cashListErrorText(error: unknown, fallback: (error: unknown) => string): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'earnings_invalid_cash_request' ? 'Confira os filtros e tente de novo.' : cashErrorText(error, fallback);
+}
+
 // App do entregador: caixa desligado ou pausado (404) tem texto próprio; o resto fica com a mensagem geral dos ganhos.
 export function driverCashErrorText(error: unknown, fallback: (error: unknown) => string): string {
   const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
@@ -189,6 +196,14 @@ export const cashListTexts = {
   next: 'Próxima',
   stale: 'Não foi possível ler as rotas agora. Os valores podem estar desatualizados. Tente atualizar em instantes.',
 };
+
+// Cartão "Em aberto no período": '7 entregas, 1 com parte repassada' ('1 entrega' no singular; sem a segunda parte quando
+// nenhuma tem parte repassada). Explica por que em aberto + repassado não dá o total: as entregas com "Falta R$ X" já têm
+// parte repassada, que entra no total mas não nos outros dois cartões.
+export function cashOpenHint(open: number, partial: number): string {
+  if (!open) return 'Nenhuma entrega em aberto';
+  return cashCount(open, 'entrega', 'entregas') + (partial ? ', ' + partial + ' com parte repassada' : '');
+}
 
 // 'O controle começa em 07/12/2026.'
 export function cashStartNotice(startDay: string): string {

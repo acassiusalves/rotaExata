@@ -19,8 +19,8 @@ import type {
 } from '@/lib/earnings/cash-contract';
 import { cashListChange, initialCashListFilters, type CashListFilters } from '@/lib/earnings/cash-period';
 import {
-  cashAgeLabel, cashByDay, type CashDay, cashClock, cashCount, cashCreditLabel, cashDayLabel, cashDaysSince, cashErrorText, cashReceiptStamp, cashShortDay,
-  cashUnlinkedText, cashVoidNote, collectionState,
+  cashAgeLabel, cashByDay, type CashDay, cashClock, cashCount, cashCreditLabel, cashDayLabel, cashDaysSince, cashErrorText, cashListErrorText,
+  cashReceiptStamp, cashShortDay, cashUnlinkedText, cashVoidNote, collectionState,
 } from '@/lib/earnings/cash-text';
 import { foldText } from '@/lib/earnings/weekly';
 
@@ -294,6 +294,8 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
   // Muda depois de confirmar ou desfazer um recebimento e no Atualizar: a lista aberta é relida, para os totais baterem.
   const [refresh, setRefresh] = useState(0);
   const message = useCallback((error: unknown) => cashErrorText(error, fallbackMessage), [fallbackMessage]);
+  // As abas Entregas e Recebimentos só mandam filtros: o pedido recusado pede para conferir os filtros.
+  const listMessage = useCallback((error: unknown) => cashListErrorText(error, fallbackMessage), [fallbackMessage]);
   // Cada leitura da visão ganha um número: resposta de leitura antiga (visão ou conta) é descartada.
   const generation = useRef(0);
 
@@ -397,10 +399,10 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
           onOpenReceive={openReceive} onReceive={receive} onVoid={voidReceipt} />
       </div></TabsContent>
       <TabsContent value="entregas" className="mt-0"><div className="flex flex-col gap-5">
-        <CashDeliveriesTab request={request} message={message} overview={overview} filters={lists} onChange={changeLists} refresh={refresh} />
+        <CashDeliveriesTab request={request} message={listMessage} overview={overview} filters={lists} onChange={changeLists} refresh={refresh} />
       </div></TabsContent>
       <TabsContent value="recebimentos" className="mt-0"><div className="flex flex-col gap-5">
-        <CashReceiptsTab request={request} message={message} overview={overview} filters={lists} onChange={changeLists} refresh={refresh}
+        <CashReceiptsTab request={request} message={listMessage} overview={overview} filters={lists} onChange={changeLists} refresh={refresh}
           canVoid={canVoid} busy={busy} onVoid={voidReceipt} />
       </div></TabsContent>
     </Tabs>}

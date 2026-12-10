@@ -94,14 +94,14 @@ const delivery = (stopKey: string, driverId: string, driverName: string, routeDa
   cents: number, coveredCents = 0, settledOn: string | null = null) =>
   ({ stopKey, driverId, driverName, routeDay, routeCode, orderNumber, customerName, deliveredAt: routeDay + 'T15:00:00.000Z', cents, coveredCents, settledOn });
 const deliveries = {
-  ...info, total: 3, counts: { open: 2, settled: 1, all: 3 }, openCents: 10550, settledCents: 18000, collectedCents: 34560, deliveries: 3, drivers: 2,
+  ...info, total: 3, counts: { open: 2, settled: 1, all: 3, partial: 1 }, openCents: 10550, settledCents: 18000, collectedCents: 34560, deliveries: 3, drivers: 2,
   rows: [
     delivery('r10|0', ids.joana, 'Joana Lima', '2026-12-10', 'LNS-0528-B', 'P5168', 'Otávio Reis', 18000, 18000, '2026-12-10'),
     delivery('r9|0', ids.marcos, 'Marcos Silva', '2026-12-09', 'LNS-0519-B', 'P5133', 'Mariana Duarte', 4500),
     delivery('r8|1', ids.marcos, 'Marcos Silva', '2026-12-08', 'LNS-0512-A', 'P5107', 'José Carlos Pinto', 12060, 6010),
   ],
 };
-const emptyDeliveries = { ...deliveries, total: 0, counts: { open: 0, settled: 0, all: 0 }, openCents: 0, settledCents: 0, collectedCents: 0, deliveries: 0, drivers: 0, rows: [] };
+const emptyDeliveries = { ...deliveries, total: 0, counts: { open: 0, settled: 0, all: 0, partial: 0 }, openCents: 0, settledCents: 0, collectedCents: 0, deliveries: 0, drivers: 0, rows: [] };
 const receipt = (id: string, driverId: string, driverName: string, receivedOn: string, cents: number, createdAt: string, extra: Props = {}) =>
   ({ id, driverId, driverName, receivedOn, cents, note: null, createdByName: 'Carla Mendes', createdAt, voidedAt: null, voidedByName: null, voidReason: null, ...extra });
 const receipts = {
@@ -162,13 +162,23 @@ test('aba Entregas: dias do mais novo ao mais antigo, situação de cada entrega
   assert.match(html, /LNS-0512-A/);
   assert.deepEqual(chips(html), ['Em aberto 2', 'Repassadas 1', '*Todas 3']);
   assert.deepEqual(chips(deliveriesView({ filters: { ...filters, situacao: 'aberto' } })), ['*Em aberto 2', 'Repassadas 1', 'Todas 3']);
-  assert.match(html, /Em aberto no período[\s\S]*?R\$ 105,50[\s\S]*?2 entregas/);
+  // Em aberto + repassado + o que já foi repassado da entrega com "Falta" (60,10) = total: o cartão diz quantas têm parte repassada.
+  assert.match(html, /Em aberto no período[\s\S]*?R\$ 105,50<\/div><div[^>]*>2 entregas, 1 com parte repassada</);
   assert.match(html, /Repassado no período[\s\S]*?R\$ 180,00[\s\S]*?1 entrega quitada/);
   assert.match(html, /Total recebido em dinheiro[\s\S]*?R\$ 345,60[\s\S]*?3 entregas de 2 entregadores/);
   assert.match(html, /Mostrando 1 a 3 de 3 entregas/);
   assert.match(html, /Página 1 de 1/);
   assert.match(pagerButton(html, 'previous'), / disabled=""/);
   assert.match(pagerButton(html, 'next'), / disabled=""/);
+});
+
+test('cartão Em aberto no período: sem entrega com parte repassada, só a contagem; no singular, "1 entrega"', () => {
+  const page = (counts: Props) => deliveriesView({ list: { page: { ...deliveries, counts: { ...deliveries.counts, ...counts } }, loading: false, error: '' } });
+  assert.match(page({ partial: 0 }), /Em aberto no período[\s\S]*?R\$ 105,50<\/div><div[^>]*>2 entregas</);
+  assert.ok(!page({ partial: 0 }).includes('com parte repassada'));
+  assert.match(page({ open: 1, partial: 1 }), /Em aberto no período[\s\S]*?R\$ 105,50<\/div><div[^>]*>1 entrega, 1 com parte repassada</);
+  assert.match(deliveriesView({ list: { page: emptyDeliveries, loading: false, error: '' } }),
+    /Em aberto no período[\s\S]*?R\$ 0,00<\/div><div[^>]*>Nenhuma entrega em aberto</);
 });
 
 test('aba Entregas: filtros de período, entregador (com os entregadores da visão) e busca', () => {
@@ -279,13 +289,25 @@ test('período todo antes do início do controle: as abas mostram o vazio e o av
   assert.match(render(React.createElement(DeliveriesTab, { request, message: String, overview, filters, onChange: noop, refresh: 0 })), /Carregando as entregas…/);
 });
 
-test('a tela ganha as abas Entregadores, Entregas e Recebimentos e relê a lista depois de confirmar ou desfazer', () => {
+test('a tela ganha as abas Entregadores, Entregas e Recebimentos, com a mensagem de erro das listas, e relê a visão e depois a lista aberta ao confirmar ou desfazer', () => {
   const source = readFileSync('src/components/earnings/cash-closing-screen.tsx', 'utf8');
   for (const [value, label] of [['entregadores', 'Entregadores'], ['entregas', 'Entregas'], ['recebimentos', 'Recebimentos']]) {
     assert.match(source, new RegExp('<TabsTrigger value="' + value + '"[^>]*>' + label + '</TabsTrigger>'));
   }
   assert.match(source, /<CashDeliveriesTab /);
   assert.match(source, /<CashReceiptsTab /);
+  // Depois de confirmar ou desfazer, post relê a visão (load) e só então muda refresh; as duas abas recebem refresh e a lista
+  // aberta pede a página de novo quando ele muda.
+  const post = source.slice(source.indexOf('const post = useCallback('), source.indexOf('const receive = useCallback('));
+  assert.match(post, /await load\(false\);\s*setRefresh\(n => n \+ 1\);/);
+  assert.match(source, /<CashDeliveriesTab [^>]*refresh=\{refresh\}/);
+  assert.match(source, /<CashReceiptsTab [^>]*refresh=\{refresh\}/);
+  assert.match(readFileSync('src/components/earnings/cash-shared.tsx', 'utf8'), /\}, \[request, path, refresh, retry, message\]\);/);
+  // As abas usam a mensagem das listas ("Confira os filtros…"); o diálogo de recebimento continua com a mensagem dele.
+  assert.match(source, /const listMessage = useCallback\(\(error: unknown\) => cashListErrorText\(error, fallbackMessage\), \[fallbackMessage\]\);/);
+  assert.match(source, /<CashDeliveriesTab [^>]*message=\{listMessage\}/);
+  assert.match(source, /<CashReceiptsTab [^>]*message=\{listMessage\}/);
+  assert.match(post, /message: message\(reason\)/);
   // O diálogo de desfazer fica num arquivo só, usado pelas duas abas.
   assert.ok(!source.includes('function VoidReceiptDialog'));
   assert.match(readFileSync('src/components/earnings/cash-receipts-tab.tsx', 'utf8'), /from '@\/components\/earnings\/cash-void-dialog'/);

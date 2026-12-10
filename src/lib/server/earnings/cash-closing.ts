@@ -285,7 +285,7 @@ export async function readCashDeliveries(rpc: CashRpc, deps: CashStaffDeps, quer
   const window = await cashListWindow(rpc, deps, query);
   if (window.from > window.to) {
     return {
-      total: 0, counts: { open: 0, settled: 0, all: 0 }, openCents: 0, settledCents: 0, collectedCents: 0, deliveries: 0, drivers: 0,
+      total: 0, counts: { open: 0, settled: 0, all: 0, partial: 0 }, openCents: 0, settledCents: 0, collectedCents: 0, deliveries: 0, drivers: 0,
       rows: [], ...listInfo(query, window, false),
     };
   }

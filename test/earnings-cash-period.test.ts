@@ -98,7 +98,7 @@ test('páginas vazias para o período todo antes do início do controle', () => 
   const deliveries = emptyCashDeliveries(range, '2026-12-07');
   assert.equal(deliveries.total, 0);
   assert.deepEqual(deliveries.rows, []);
-  assert.deepEqual(deliveries.counts, { open: 0, settled: 0, all: 0 });
+  assert.deepEqual(deliveries.counts, { open: 0, settled: 0, all: 0, partial: 0 });
   assert.equal(deliveries.stale, false);
   assert.equal(deliveries.page, 1);
   const receipts = emptyCashReceipts(range, '2026-12-07');

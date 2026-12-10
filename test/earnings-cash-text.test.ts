@@ -1,8 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
-  cashByDay, cashCardVisible, cashCreditLabel, cashDayLabel, cashErrorText, cashMessages, collectionState, driverCashCreditLabel, driverCashErrorText,
-  pendingSummary, receiveSummary,
+  cashByDay, cashCardVisible, cashCreditLabel, cashDayLabel, cashErrorText, cashListErrorText, cashMessages, cashOpenHint, collectionState,
+  driverCashCreditLabel, driverCashErrorText, pendingSummary, receiveSummary,
 } from '../src/lib/earnings/cash-text.ts';
 import { EarningsRequestError } from '../src/lib/earnings/session-request.ts';
 
@@ -44,6 +44,27 @@ test('mensagens de erro do caixa, com o texto combinado', () => {
   assert.equal(cashErrorText(new EarningsRequestError(404, 'earnings_cash_paused'), fallback), cashErrorText(new EarningsRequestError(404, 'earnings_cash_not_found'), fallback));
   assert.equal(cashErrorText(new EarningsRequestError(503, 'earnings_unavailable'), fallback), 'outro');
   assert.equal(cashErrorText(null, fallback), 'outro');
+});
+
+test('abas Entregas e Recebimentos: pedido recusado fala dos filtros; o diálogo de recebimento continua com o texto dele', () => {
+  const fallback = () => 'outro';
+  const invalid = new EarningsRequestError(400, 'earnings_invalid_cash_request');
+  assert.equal(cashListErrorText(invalid, fallback), 'Confira os filtros e tente de novo.');
+  assert.equal(cashErrorText(invalid, fallback), 'Confira o valor, a data e a observação.');
+  // Os demais códigos seguem as mensagens do caixa e a mensagem geral.
+  assert.equal(cashListErrorText(new EarningsRequestError(400, 'earnings_cash_period_too_long'), fallback), 'Escolha um período de até 93 dias.');
+  assert.equal(cashListErrorText(new EarningsRequestError(404, 'earnings_cash_paused'), fallback), 'O fechamento de caixa ainda não está disponível.');
+  assert.equal(cashListErrorText(new EarningsRequestError(503, 'earnings_unavailable'), fallback), 'outro');
+  assert.equal(cashListErrorText(null, fallback), 'outro');
+});
+
+test('cartão Em aberto no período: entregas em aberto e quantas já têm parte repassada', () => {
+  assert.equal(cashOpenHint(7, 1), '7 entregas, 1 com parte repassada');
+  assert.equal(cashOpenHint(7, 3), '7 entregas, 3 com parte repassada');
+  assert.equal(cashOpenHint(1, 1), '1 entrega, 1 com parte repassada');
+  assert.equal(cashOpenHint(2, 0), '2 entregas');
+  assert.equal(cashOpenHint(1, 0), '1 entrega');
+  assert.equal(cashOpenHint(0, 0), 'Nenhuma entrega em aberto');
 });
 
 test('semana grande demais tem mensagem própria; no app, caixa desligado ou pausado diz que o controle não está disponível', () => {
