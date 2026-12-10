@@ -1,21 +1,33 @@
 'use client';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { earningsMessage, useEarnings } from '@/components/earnings/earnings-shell';
 import { WeeklyStatementView, weeklyDayLabel } from '@/components/earnings/weekly-statement-view';
 import { displayCents } from '@/lib/driver-statement';
-import { weeklyClosingUiEnabled } from '@/lib/earnings/client';
+import { driverEarningsHomeEnabled, weeklyClosingUiEnabled } from '@/lib/earnings/client';
 import type { WeeklyDriverPage } from '@/lib/earnings/weekly-contract';
 
 // A chave de interface desligada esconde o link; quem abrir o endereço direto vê o aviso em vez da tela.
 export default function DriverWeeklyStatementPage() {
+  if (driverEarningsHomeEnabled) return <RedirectToEarningsHome />;
   if (!weeklyClosingUiEnabled) return <section className="mx-auto max-w-3xl space-y-4">
     <Button asChild variant="outline" size="sm"><Link href="/driver/earnings">Voltar para Meus ganhos</Link></Button>
     <p className="rounded-lg border p-5 text-sm text-muted-foreground">O fechamento semanal ainda não está disponível.</p>
   </section>;
   return <DriverWeeklyStatementScreen />;
+}
+
+// Com a tela nova ligada, a semana vive em /driver/earnings (e a semana pedida vai junto).
+function RedirectToEarningsHome() {
+  const router = useRouter();
+  useEffect(() => {
+    const week = new URLSearchParams(window.location.search).get('week');
+    router.replace('/driver/earnings' + (week ? '?semana=' + week : ''));
+  }, [router]);
+  return null;
 }
 
 function DriverWeeklyStatementScreen() {
