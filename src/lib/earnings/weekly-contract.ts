@@ -65,6 +65,14 @@ export type AddressDistance = {
   addressKey: string; distanceMeters: number | null; status: 'measured' | 'failed' | 'manual';
   travelMode: 'TWO_WHEELER' | 'DRIVE' | 'MANUAL'; cepDivergent: boolean; geocodedCep: string | null; measuredAt: string;
 };
+// Leitura ao vivo da semana atual do entregador: só o que a prévia precisa, sem motivo da marcação nem nota do adiantamento.
+export type WeeklyLiveMark = Pick<WeeklyMark, 'stopKey' | 'cancelled' | 'notOrder' | 'wentToLocation' | 'manualFeeCents'>;
+export type WeeklyLiveDistance = Pick<AddressDistance, 'addressKey' | 'distanceMeters' | 'status' | 'travelMode' | 'cepDivergent'>;
+export type WeeklyLiveContext = {
+  firstWeek: string | null; marks: WeeklyLiveMark[]; distances: WeeklyLiveDistance[];
+  advances: { id: string; paidOn: string; cents: number }[]; paidElsewhere: string[];
+};
+export type WeeklyDriverLive = { computedAt: string };
 export type WeeklyAdvanceRow = { id: string; driverId: string; paidOn: string; cents: number; note: string | null; voidedAt: string | null };
 // Conferência gravada de um pedido: a taxa e a situação conferidas valem enquanto a parada não mudar.
 export type WeeklyReviewRow = {
@@ -175,6 +183,7 @@ export type WeeklyDriverPayout = { paidOn: string; method: WeeklyPayoutMethod; c
 export type WeeklyDriverWeek = {
   weekStart: string; status: 'draft' | 'closed'; provisional: boolean; revision: number;
   grossCents: number | null; balanceCents: number; closedAt: string | null; payout: WeeklyDriverPayout | null;
+  live?: true;
 };
 export type WeeklyDriverPage = {
   weeks: WeeklyDriverWeek[];
@@ -182,6 +191,7 @@ export type WeeklyDriverPage = {
   rule: WeeklyRuleInForce;
   payout: WeeklyDriverPayout | null;
   adjustedVisits: string[];
+  live?: WeeklyDriverLive | null;
 };
 
 // Motivos de falha gravados pelo app do entregador (src/components/delivery/delivery-confirmation-dialog.tsx).

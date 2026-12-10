@@ -48,7 +48,7 @@ test('telas novas leem só com o request do app (modo operador)', () => {
 });
 
 // ---- Meus ganhos (tarefa 4) ----
-import { page as samplePage, statement as sampleStatement, wallet as sampleWallet, weekByStart } from './support/driver-earnings-fixtures.ts';
+import { emptyLiveWeekPage, liveWeekPage, page as samplePage, statement as sampleStatement, wallet as sampleWallet, weekByStart } from './support/driver-earnings-fixtures.ts';
 
 type Props = Record<string, unknown>;
 const walletCard = 'src/components/earnings/driver/wallet-card.tsx';
@@ -146,4 +146,44 @@ test('cores explícitas: valores do cartão em branco e totais em texto principa
   assert.ok(!card.includes('text-white/80'));
   const summary = render(React.createElement(WeekSummary, { page: samplePage, week: weekByStart('2026-11-30'), onWeek() {} }));
   assert.match(summary, /tabular-nums text-foreground">R\$ 440,00/);
+});
+
+// ---- prévia da semana atual (etapa 4, tarefa 5) ----
+const liveWeek = (livePage: typeof liveWeekPage) => livePage.weeks[0];
+
+test('prévia: selo, aviso, hora e pedidos a confirmar', () => {
+  const html = render(React.createElement(WeekSummary, { page: liveWeekPage, week: liveWeek(liveWeekPage), onWeek() {} }));
+  assert.match(html, /Prévia · semana em andamento/);
+  assert.match(html, /Prévia da semana em andamento: os valores mudam com as entregas/);
+  assert.match(html, /Prévia atualizada às/);
+  assert.match(html, /\+ 2 pedidos a confirmar/);
+  assert.ok(!html.includes('Semana em conferência'));
+});
+
+test('prévia: sem linha do bônus e total explicado', () => {
+  const html = render(React.createElement(WeekSummary, { page: liveWeekPage, week: liveWeek(liveWeekPage), onWeek() {} }));
+  assert.ok(!html.includes('Bônus de entregas realizadas'));
+  assert.match(html, /Sem o bônus, que entra no fechamento/);
+});
+
+test('prévia vazia: R$ 0,00 e nenhum pedido ainda', () => {
+  const html = render(React.createElement(WeekSummary, { page: emptyLiveWeekPage, week: liveWeek(emptyLiveWeekPage), onWeek() {} }));
+  assert.match(html, /R\$ 0,00/);
+  assert.match(html, /Nenhum pedido ainda nesta semana\./);
+  assert.ok(!html.includes('NaN'));
+});
+
+test('cartão do saldo usa o total da prévia', () => {
+  const html = render(React.createElement(WalletCard, { wallet: sampleWallet, liveWeek: { ...liveWeek(liveWeekPage), grossCents: 18900 } }));
+  assert.match(html, /Semana atual, até agora/);
+  assert.match(html, /R\$ 189,00/);
+  assert.ok(!html.includes('R$ 385,00'));
+});
+
+test('rascunho salvo continua com o aviso de conferência', () => {
+  const draftPage = { ...samplePage, closing: { ...samplePage.closing!, weekStart: '2026-12-07', status: 'draft' as const, closedAt: null } };
+  const html = render(React.createElement(WeekSummary, { page: draftPage, week: weekByStart('2026-12-07'), onWeek() {} }));
+  assert.match(html, /Semana em conferência: os valores podem mudar até o fechamento\./);
+  assert.ok(!html.includes('Prévia atualizada'));
+  assert.match(html, /Bônus de entregas realizadas/);
 });

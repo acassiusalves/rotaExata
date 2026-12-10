@@ -63,3 +63,29 @@ const threeStops = computeWeeklyStatement({
   advances: [], paidBefore: [],
 }, WEEKLY_POLICY_V1);
 export const threeStopDay = threeStops.days.find(day => day.date === '2026-12-03')!;
+
+// Prévia da semana atual (07/12): dois pedidos sem distância (taxa a confirmar), uma entrega paga; o bônus fica de fora.
+function liveOf(stops: WeeklyStopInput[]): WeeklyDriverPage {
+  const raw = computeWeeklyStatement({ weekStart: '2026-12-07', stops, advances: [], paidBefore: [] }, WEEKLY_POLICY_V1);
+  const grossCents = raw.totals.feesCents + raw.totals.allowanceCents;
+  const live = { ...raw, totals: { ...raw.totals, bonusCents: 0, grossCents, balanceCents: grossCents - raw.totals.advancesCents } };
+  return {
+    weeks: [week({ weekStart: '2026-12-07', status: 'draft', provisional: true, revision: 0, grossCents, balanceCents: grossCents, live: true }), ...wallet.weeks.slice(1)],
+    closing: { weekStart: '2026-12-07', status: 'draft', revision: 0, statement: live, updatedAt: '2026-12-09T17:32:00.000Z', closedAt: null },
+    rule: WEEKLY_RULE_IN_FORCE_V1, payout: null, adjustedVisits: [], live: { computedAt: '2026-12-09T17:32:00.000Z' },
+  };
+}
+export const liveWeekPage = liveOf([
+  stop('2026-12-07', 0),
+  stop('2026-12-07', 1, { distanceMeters: null, distanceNeedsReview: true }),
+  stop('2026-12-07', 2, { distanceMeters: null, distanceNeedsReview: true }),
+]);
+export const emptyLiveWeekPage = liveOf([]);
+
+// Dia da prévia com uma entrega e uma parada ainda sem resultado (tarefa 6).
+const openLive = computeWeeklyStatement({
+  weekStart: '2026-12-07',
+  stops: [stop('2026-12-08', 0), stop('2026-12-08', 1, { status: 'open' })],
+  advances: [], paidBefore: [],
+}, WEEKLY_POLICY_V1);
+export const liveOpenDay = openLive.days.find(day => day.date === '2026-12-08')!;

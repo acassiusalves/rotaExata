@@ -2,6 +2,7 @@
 // e os testes cobrem chave desligada, semana inválida, corpo grande e a rota do entregador sem Firestore nem Maps.
 import { weeklyCommandSchema, weekStartSchema } from '../../earnings/weekly-contract.ts';
 import { applyWeeklyCommand, readDriverWallet, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps, type WeeklyRpc } from './weekly-closing.ts';
+import { readDriverLiveWeek, type DriverLiveDeps } from './driver-live.ts';
 import { privateJson } from './store.ts';
 import { EarningsError, earningsErrorResponse, readJsonBody } from './transport.ts';
 
@@ -20,6 +21,8 @@ export type WeeklyDriverHttp<Actor> = {
   assist: (request: Request) => Promise<{ rpc: WeeklyRpc; sourceUid: string } | null>;
   actor: (request: Request) => Promise<Actor>;
   rpc: (actor: Actor) => WeeklyRpc;
+  // Entregador da conta, para a prévia da semana atual (rotas dele no Firestore).
+  sourceUidOf?: (actor: Actor) => string | null;
 };
 
 // Chave desligada responde 404 antes de autenticar: a rota parece não existir.
@@ -84,5 +87,16 @@ export async function weeklyDriverWalletGet<Actor>(request: Request, http: Weekl
     const assist = await http.assist(request);
     if (assist) return privateJson(await readDriverWallet(assist.rpc, assist.sourceUid));
     return privateJson(await readDriverWallet(http.rpc(await http.actor(request))));
+  } catch (error) { return earningsErrorResponse(error); }
+}
+
+// Semana atual calculada ao vivo para o entregador. No modo operador o acesso é conferido (em http.assist) antes de qualquer leitura, cache incluído.
+export async function weeklyDriverLiveGet<Actor>(request: Request, http: WeeklyDriverHttp<Actor>, live: DriverLiveDeps): Promise<Response> {
+  try {
+    if (!http.enabled()) throw new EarningsError(404, 'earnings_weekly_not_found');
+    const assist = await http.assist(request);
+    if (assist) return privateJson(await readDriverLiveWeek(assist.rpc, live, { sourceUid: assist.sourceUid, assist: true }));
+    const actor = await http.actor(request);
+    return privateJson(await readDriverLiveWeek(http.rpc(actor), live, { sourceUid: http.sourceUidOf?.(actor) ?? null, assist: false }));
   } catch (error) { return earningsErrorResponse(error); }
 }

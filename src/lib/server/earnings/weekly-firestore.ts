@@ -25,6 +25,23 @@ export async function readWeeklyRoutes(weekStart: string): Promise<WeeklyRouteDo
   return [...routes.values()];
 }
 
+export function driverLiveEnabled() {
+  return process.env.ROTA_EARNINGS_DRIVER_LIVE_ENABLED === 'true';
+}
+
+// Rotas de um só entregador na semana (mesma janela de readWeeklyRoutes).
+export async function readDriverWeeklyRoutes(sourceUid: string, weekStart: string): Promise<WeeklyRouteDoc[]> {
+  if (!adminDb) throw new EarningsError(503, 'earnings_unavailable');
+  const window = weeklyRouteWindow(weekStart);
+  const [stamped, textual] = await Promise.all([
+    adminDb.collection('routes').where('driverId', '==', sourceUid).where('plannedDate', '>=', Timestamp.fromMillis(window.fromMs)).where('plannedDate', '<', Timestamp.fromMillis(window.toMs)).get(),
+    adminDb.collection('routes').where('driverId', '==', sourceUid).where('plannedDate', '>=', window.fromDay).where('plannedDate', '<', window.toDay).get(),
+  ]);
+  const routes = new Map<string, WeeklyRouteDoc>();
+  for (const doc of [...stamped.docs, ...textual.docs]) routes.set(doc.id, { id: doc.id, data: doc.data() });
+  return [...routes.values()];
+}
+
 async function mapsKey() {
   const key = await getGoogleMapsApiKey() || process.env.GMAPS_SERVER_KEY;
   if (!key) throw new EarningsError(503, 'earnings_weekly_maps_paused');

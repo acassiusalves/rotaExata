@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { threeStopDay } from './support/driver-earnings-fixtures.ts';
+import { liveOpenDay, threeStopDay } from './support/driver-earnings-fixtures.ts';
+import { computeWeeklyStatement, WEEKLY_POLICY_V1, type WeeklyStopInput } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_IN_FORCE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 
 const require = createRequire(import.meta.url);
@@ -91,4 +92,69 @@ test('1 pedido usa o singular', () => {
   const html = render(React.createElement(DayView, { ...dayProps, day: one }));
   assert.match(html, /1 pedido · rota/);
   assert.match(html, /1 realizado</);
+});
+
+const openStop = liveOpenDay.stops.find(item => item.status === 'open')!;
+const liveDayProps = { day: liveOpenDay, weekStart: '2026-12-07', status: 'draft', filter: 'all', onFilter() {}, live: true };
+const liveNote = 'Prévia da semana em andamento: os valores mudam com as entregas e só valem depois do fechamento.';
+
+test('dia da prévia: parada sem resultado é pendente, a entregar', () => {
+  const html = render(React.createElement(DayView, liveDayProps));
+  assert.match(html, />Pendente</);
+  assert.match(html, />A entregar</);
+  assert.ok(!html.includes('Sem resultado'));
+  assert.ok(!html.includes('Sem taxa'));
+});
+
+test('dia da prévia: parada aberta que não é pedido não mostra Pendente nem A entregar', () => {
+  const input: WeeklyStopInput = {
+    stopKey: 'n1', routeId: 'r1', routeCode: 'R1', routeDate: '2026-12-08', sequence: 1, orderNumber: null,
+    city: 'Goiânia', neighborhood: 'Centro', status: 'open', failureReason: null, wentToLocation: null,
+    cancelled: false, notOrder: false, distanceMeters: 3000, distanceNeedsReview: false,
+  };
+  const day = computeWeeklyStatement({ weekStart: '2026-12-07', stops: [input], advances: [], paidBefore: [] }, WEEKLY_POLICY_V1).days[0];
+  assert.equal(day.stops[0].classification, 'not_order');
+  const html = render(React.createElement(DayView, { ...liveDayProps, day }));
+  assert.ok(!html.includes('Pendente') && !html.includes('A entregar'));
+  assert.match(html, /Não é pedido, sem taxa/);
+  const detail = render(React.createElement(StopDetail, { stop: day.stops[0], rule: WEEKLY_RULE_IN_FORCE_V1.definition, adjustedVisit: false, live: true }));
+  assert.ok(!detail.includes('A entregar') && !detail.includes('Pendente'));
+});
+
+test('dia da prévia: bônus entra no fechamento; semana salva mantém a frase antiga', () => {
+  const html = render(React.createElement(DayView, liveDayProps));
+  assert.match(html, /O bônus é da semana e entra no fechamento\./);
+  assert.ok(!html.includes('total semanal'));
+});
+
+test('dia da prévia: aviso de prévia no lugar do de conferência', () => {
+  const html = render(React.createElement(DayView, liveDayProps));
+  assert.ok(html.includes(liveNote));
+  assert.ok(!html.includes('Semana em conferência'));
+});
+
+test('pedido da prévia: sem resultado mostra a entregar e a nota', () => {
+  const html = render(React.createElement(StopDetail, { stop: openStop, rule: WEEKLY_RULE_IN_FORCE_V1.definition, adjustedVisit: false, live: true }));
+  assert.match(html, />A entregar</);
+  assert.match(html, /A taxa entra quando você registrar a entrega/);
+  assert.ok(!html.includes('Sem taxa'));
+  assert.match(html, />Pendente</);
+  assert.match(html, /Conta na meta quando você registrar o resultado\./);
+  assert.ok(!html.includes('Não conta na meta do bônus'));
+});
+
+test('pedido da prévia: ida ao local ajustada pelo financeiro', () => {
+  const stop = threeStopDay.stops.find(item => item.sequence === 1)!;
+  const html = render(React.createElement(StopDetail, { stop, rule: WEEKLY_RULE_IN_FORCE_V1.definition, adjustedVisit: true, live: true }));
+  assert.match(html, /Ajustado pelo financeiro/);
+});
+
+test('dia de semana salva continua com Sem resultado e Sem taxa', () => {
+  const html = render(React.createElement(DayView, { ...liveDayProps, live: false, status: 'closed' }));
+  assert.match(html, /Sem resultado/);
+  assert.match(html, />Sem taxa</);
+  assert.ok(!html.includes('Pendente') && !html.includes('A entregar'));
+  const detail = render(React.createElement(StopDetail, { stop: openStop, rule: WEEKLY_RULE_IN_FORCE_V1.definition, adjustedVisit: false }));
+  assert.match(detail, /Sem taxa/);
+  assert.ok(!detail.includes('A entregar'));
 });

@@ -1,6 +1,6 @@
 import { Info } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation } from '@/lib/earnings/driver-earnings-text';
+import { dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, livePending, livePendingExplanation, livePendingFee, livePendingGoalNote, livePendingLabel } from '@/lib/earnings/driver-earnings-text';
 import { weeklyStopSituation } from '@/lib/earnings/weekly-contract';
 import type { WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import type { WeeklyStopResult } from '@/lib/earnings/weekly';
@@ -13,11 +13,13 @@ function Line({ label, children }: { label: string; children: React.ReactNode })
   return <div className="flex items-start justify-between gap-3 py-3"><span className="font-medium text-foreground">{label}</span><span className="text-right text-foreground">{children}</span></div>;
 }
 
-export function StopDetail({ stop, rule, adjustedVisit }: { stop: WeeklyStopResult; rule: WeeklyRuleDefinition; adjustedVisit: boolean }) {
-  const situation = weeklyStopSituation(stop);
+export function StopDetail({ stop, rule, adjustedVisit, live = false }: { stop: WeeklyStopResult; rule: WeeklyRuleDefinition; adjustedVisit: boolean; live?: boolean }) {
+  const base = weeklyStopSituation(stop);
+  const pending = livePending(stop, live);
+  const situation = pending ? { ...base, label: livePendingLabel } : base;
   const facts = driverStopFacts(stop, adjustedVisit);
-  const explanation = feeExplanation(stop, rule);
-  const earned = stop.payable && stop.feeCents !== null ? displayCents(stop.feeCents) : stop.payable ? 'A confirmar' : 'Sem taxa';
+  const explanation = pending ? { title: livePendingExplanation, hint: null } : feeExplanation(stop, rule);
+  const earned = pending ? livePendingFee : stop.payable && stop.feeCents !== null ? displayCents(stop.feeCents) : stop.payable ? 'A confirmar' : 'Sem taxa';
   return <div>
     <h1 className="sr-only">{'Pedido ' + (stop.orderNumber ?? 'Parada ' + stop.sequence)}</h1>
     <section className="rounded-2xl border bg-background p-5" aria-label="Pedido">
@@ -43,7 +45,7 @@ export function StopDetail({ stop, rule, adjustedVisit }: { stop: WeeklyStopResu
         <MoneyRow label={explanation.title} value={earned} hint={explanation.hint} />
         <MoneyRow label="Seus ganhos" value={earned} strong />
       </div>
-      <p className="mt-3 flex gap-2 rounded-xl bg-muted p-3 text-xs text-muted-foreground"><Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{driverGoalNote(stop)}</span></p>
+      <p className="mt-3 flex gap-2 rounded-xl bg-muted p-3 text-xs text-muted-foreground"><Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span>{pending ? livePendingGoalNote : driverGoalNote(stop)}</span></p>
     </section>
   </div>;
 }

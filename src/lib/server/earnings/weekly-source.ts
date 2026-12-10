@@ -1,7 +1,7 @@
 // Converte documentos de rota do Firestore em paradas da semana (puro, sem I/O).
 import { sourceStopKey, timestampIso } from '../../../../functions/src/earnings-source-adapter.ts';
 import { addDays, addressKey, isRouteDate, orderKeyOf, routeDayFromInstant, type WeeklyStopInput } from '../../earnings/weekly.ts';
-import type { AddressDistance, WeeklyMark, WeeklyStopDetail } from '../../earnings/weekly-contract.ts';
+import type { WeeklyLiveDistance, WeeklyLiveMark, WeeklyStopDetail } from '../../earnings/weekly-contract.ts';
 
 export const WEEKLY_ROUTE_STATUSES = ['dispatched', 'in_progress', 'completed', 'completed_auto'] as const;
 
@@ -188,7 +188,7 @@ export function stopDetailsOf(stops: WeeklySourceStop[]): Record<string, WeeklyS
 }
 
 export function applyWeeklyOverrides(
-  stops: WeeklySourceStop[], marks: WeeklyMark[], distances: AddressDistance[],
+  stops: WeeklySourceStop[], marks: WeeklyLiveMark[], distances: WeeklyLiveDistance[],
 ): WeeklyStopInput[] {
   const markBy = new Map(marks.map(mark => [mark.stopKey, mark]));
   const distanceBy = new Map(distances.map(distance => [distance.addressKey, distance]));

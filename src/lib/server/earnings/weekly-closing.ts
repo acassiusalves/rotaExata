@@ -412,15 +412,20 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
 // Normaliza o que o banco ainda não manda (payout, visitas ajustadas, bruto e fechamento por semana).
 export async function readDriverWeekly(rpc: WeeklyRpc, weekStart: string | null, sourceUid: string | null = null): Promise<WeeklyDriverPage> {
   if (weekStart !== null && !weekStartSchema.safeParse(weekStart).success) throw new EarningsError(422, 'earnings_invalid_weekly_request');
-  type RawPage = Omit<WeeklyDriverPage, 'rule' | 'payout' | 'adjustedVisits' | 'weeks'> & {
-    rule?: WeeklyContext['rule'];
-    payout?: WeeklyDriverPage['payout'];
-    adjustedVisits?: string[];
-    weeks?: Partial<WeeklyDriverWeek>[];
-  };
   const page = sourceUid
-    ? await rpc<RawPage>('rota_earnings_weekly_assist_read', { p_source_uid: sourceUid, p_week_start: weekStart })
-    : await rpc<RawPage>('rota_earnings_weekly_driver_read', { p_week_start: weekStart });
+    ? await rpc<RawDriverPage>('rota_earnings_weekly_assist_read', { p_source_uid: sourceUid, p_week_start: weekStart })
+    : await rpc<RawDriverPage>('rota_earnings_weekly_driver_read', { p_week_start: weekStart });
+  return normalizeDriverPage(page);
+}
+
+export type RawDriverPage = Omit<WeeklyDriverPage, 'rule' | 'payout' | 'adjustedVisits' | 'weeks'> & {
+  rule?: WeeklyContext['rule'];
+  payout?: WeeklyDriverPage['payout'];
+  adjustedVisits?: string[];
+  weeks?: Partial<WeeklyDriverWeek>[];
+};
+
+export function normalizeDriverPage(page: RawDriverPage): WeeklyDriverPage {
   return {
     ...page,
     // A nota do adiantamento é do financeiro: sai aqui também, para não depender de o banco já ter a correção.

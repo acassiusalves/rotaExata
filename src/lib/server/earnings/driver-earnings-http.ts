@@ -1,8 +1,9 @@
 import { ASSIST_HEADER } from '@/lib/driver/assist-policy';
 import { requireEarningsActor, type EarningsActor } from '@/lib/server/earnings/actor';
+import type { DriverLiveDeps } from '@/lib/server/earnings/driver-live';
 import { driverWeeklyHttpWith } from '@/lib/server/earnings/driver-weekly-http';
 import { actorRpc } from '@/lib/server/earnings/store';
-import { weeklyClosingEnabled } from '@/lib/server/earnings/weekly-firestore';
+import { driverLiveEnabled, readDriverWeeklyRoutes, weeklyClosingEnabled } from '@/lib/server/earnings/weekly-firestore';
 import { driverAssistAuthority } from '@/lib/server/staff/driver-assist-authority';
 
 // Dependências reais das rotas de ganhos do entregador (extrato semanal e pagamentos).
@@ -15,5 +16,13 @@ export const driverWeeklyHttp = driverWeeklyHttpWith<EarningsActor>({
   assistAuthority: driverAssistAuthority,
   driverActor: request => requireEarningsActor(request, 'statement'),
   staffActor: request => requireEarningsActor(request, 'payment:read'),
+  sourceUidOf: actor => actor.sourceUid ?? null,
   rpcFor: actor => <T>(name: string, body: Record<string, unknown>) => actorRpc<T>(actor, name, body),
 });
+
+// Prévia da semana atual: chave própria e leitura das rotas só do entregador. Sem Google (não mede nem traça).
+export const driverLiveDeps: DriverLiveDeps = {
+  liveEnabled: driverLiveEnabled,
+  readDriverRoutes: readDriverWeeklyRoutes,
+  log: (message, error) => console.error(message, error),
+};
