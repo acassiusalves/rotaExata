@@ -1,5 +1,6 @@
 // Converte documentos de rota do Firestore em paradas da semana (puro, sem I/O).
 import { sourceStopKey, timestampIso } from '../../../../functions/src/earnings-source-adapter.ts';
+import { cashCentsOf } from '../../earnings/cash.ts';
 import { addDays, addressKey, isRouteDate, orderKeyOf, routeDayFromInstant, type WeeklyStopInput } from '../../earnings/weekly.ts';
 import type { WeeklyLiveDistance, WeeklyLiveMark, WeeklyStopDetail } from '../../earnings/weekly-contract.ts';
 
@@ -28,6 +29,8 @@ export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 
   deliveryPhotoUrl: string | null;
   attemptPhotoUrl: string | null;
   removedFromRouteAt: string | null;
+  // Dinheiro recebido do cliente nesta parada, em centavos: só para o fechamento de caixa, nunca entra no extrato semanal.
+  cashCents: number;
 };
 export type WeeklySourceDriver = { sourceUid: string; name: string; stops: WeeklySourceStop[] };
 
@@ -130,6 +133,7 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
         deliveryPhotoUrl: delivery === 'completed' ? httpsUrl(stop.photoUrl) : null,
         attemptPhotoUrl: delivery === 'failed' ? httpsUrl(stop.attemptPhotoUrl) : null,
         removedFromRouteAt: stop.unlinkedAt ? timestampIso(stop.unlinkedAt) : null,
+        cashCents: cashCentsOf(stop.payments),
       });
     });
     drivers.set(driverUid, driver);
@@ -199,7 +203,7 @@ export function applyWeeklyOverrides(
       addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
       customerName: _customer, complement: _complement, driverNotes: _driverNotes,
       lat: _lat, lng: _lng, addressAlert: _alert, addressSeverity: _severity, addressIssues: _issues,
-      recordedAt: _recorded, deliveryPhotoUrl: _deliveryPhoto, attemptPhotoUrl: _attemptPhoto, removedFromRouteAt: _removed, ...base
+      recordedAt: _recorded, deliveryPhotoUrl: _deliveryPhoto, attemptPhotoUrl: _attemptPhoto, removedFromRouteAt: _removed, cashCents: _cash, ...base
     } = stop;
     return {
       ...base,
