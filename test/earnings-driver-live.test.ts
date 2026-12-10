@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { WEEKLY_RULE_IN_FORCE_V1 } from '../src/lib/earnings/weekly-rule.ts';
+import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
+import { policyFromRule, WEEKLY_RULE_IN_FORCE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 import type { WeeklyDriverPage, WeeklyDriverWeek, WeeklyLiveContext } from '../src/lib/earnings/weekly-contract.ts';
-import { weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
+import { applyWeeklyOverrides, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { liveDriverPage, liveStatementFor } from '../src/lib/server/earnings/driver-live.ts';
 
 const WEEK = '2026-12-07';
@@ -69,6 +70,12 @@ test('prévia: bônus fica fora do total mesmo com a meta batida', () => {
   const dates = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'];
   const stops = dates.flatMap((date, index) => stopsOf([goiania(`s${index}`, `P${index}`, 'Rua A')], date).map(stop => ({ ...stop, routeId: `r${index}`, stopKey: `r${index}|${stop.stopKey}` })));
   const statement = liveStatementFor(WEEK, stops, { ...emptyLive, distances: [dist('Rua A', 3000)] }, rule);
+  const raw = computeWeeklyStatement({
+    weekStart: WEEK, stops: applyWeeklyOverrides(stops, [], [dist('Rua A', 3000)]), advances: [], paidBefore: [],
+  }, policyFromRule(rule.version, rule.definition));
+  assert.ok(raw.totals.bonusCents > 0, 'controle: o cálculo cru paga bônus neste cenário');
+  assert.equal(statement.totals.grossCents, raw.totals.grossCents - raw.totals.bonusCents);
+  assert.equal(statement.totals.balanceCents, raw.totals.balanceCents - raw.totals.bonusCents);
   assert.equal(statement.totals.targetMet, true);
   assert.equal(statement.totals.bonusCents, 0);
   assert.equal(statement.totals.grossCents, statement.totals.feesCents + statement.totals.allowanceCents);
@@ -128,5 +135,14 @@ test('semana sem nenhuma rota: totais zerados, nenhum dia, nenhum NaN', () => {
   assert.equal(statement.totals.grossCents, 0);
   assert.equal(statement.totals.balanceCents, 0);
   assert.equal(statement.totals.feesCents, 0);
-  assert.ok(!JSON.stringify(statement).includes('NaN'));
+  assert.equal(statement.totals.realizedBasisPoints, null);
+  assert.equal(statement.totals.bonusDays, 0);
+  const bad: string[] = [];
+  const walk = (value: unknown, path: string) => {
+    if (typeof value === 'number' && !Number.isFinite(value)) bad.push(path);
+    else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) walk(item, `${path}.${key}`);
+  };
+  walk(statement, 'statement');
+  walk(liveDriverPage(savedPage([]), WEEK, statement, emptyLive, '2026-12-10T12:00:00.000Z'), 'page');
+  assert.deepEqual(bad, []);
 });
