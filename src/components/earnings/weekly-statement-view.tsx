@@ -4,6 +4,7 @@ import { displayCents } from '@/lib/driver-statement';
 import { foldText, statementRules, WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { WEEKLY_RULE_V1, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import { weeklyBandLabel } from '@/lib/earnings/weekly-rule-diff';
+import { cityList, km, percent } from '@/lib/earnings/weekly-format';
 import { weeklyStopSituation, type WeeklyStopDetail, type WeeklyStopSituation } from '@/lib/earnings/weekly-contract';
 
 const outcomeTone: Record<WeeklyStopSituation['outcome'], string> = {
@@ -20,14 +21,11 @@ const feeReasonText: Record<string, string> = {
   manual: 'Taxa manual',
 };
 
+// Movidos para weekly-format.ts (o node --test não importa .tsx); reexportados para os imports de hoje.
+export { cityList, km, percent };
+
 export function weeklyDayLabel(date: string) {
   return date.slice(8, 10) + '/' + date.slice(5, 7);
-}
-export function km(meters: number | null) {
-  return meters === null ? '–' : (meters / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' km';
-}
-export function percent(basisPoints: number | null) {
-  return basisPoints === null ? '–' : (basisPoints / 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
 }
 function Row({ label, hint, value, strong, minus }: { label: string; hint?: string; value: string; strong?: boolean; minus?: boolean }) {
   return <div className={'flex justify-between gap-3 py-2 ' + (strong ? 'border-t-2 border-foreground font-semibold' : 'border-t first:border-t-0')}>
@@ -54,10 +52,6 @@ export function StopNotes({ stop }: { stop: WeeklyStopResult }) {
   </div>;
 }
 
-// Nomes de cidades em lista corrida: "A, B e C".
-export function cityList(names: string[]) {
-  return names.length > 1 ? names.slice(0, -1).join(', ') + ' e ' + names[names.length - 1] : names[0] ?? '';
-}
 
 
 // Tabela de taxas e regras do cálculo, usada no extrato do entregador e na aba "Regras" do financeiro.
