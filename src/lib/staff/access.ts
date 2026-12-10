@@ -35,6 +35,7 @@ const staffPages = {
   '/financeiro/regras':administrators,
   '/financeiro/pagamentos':staffRoles,
   '/financeiro/pagamentos/semanal':staffRoles,
+  '/financeiro/fechamento-de-caixa':staffRoles,
   '/driver/admin/accounts':staffRoles,
 } as const satisfies Record<string,readonly StaffRole[]>;
 
@@ -85,6 +86,7 @@ const operations = {
   'directory:read':['/permissions'],
   'finance:rules':['/financeiro/regras'],
   'finance:payments':['/financeiro/pagamentos'],
+  'finance:cash':['/financeiro/fechamento-de-caixa'],
 } as const satisfies Record<string, readonly [StaffPage, (readonly StaffRole[])?]>;
 export type StaffOperation = 'session' | keyof typeof operations;
 
