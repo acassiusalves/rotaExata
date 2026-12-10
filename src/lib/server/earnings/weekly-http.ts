@@ -62,14 +62,19 @@ export async function weeklyDriverGet<Actor>(request: Request, http: WeeklyDrive
   try {
     if (!http.enabled()) throw new EarningsError(404, 'earnings_weekly_not_found');
     const assist = await http.assist(request);
-    const actor = assist ? null : await http.actor(request);
-    const raw = new URL(request.url).searchParams.get('week');
-    const week = raw === null ? null : weekStartSchema.safeParse(raw);
-    if (week && !week.success) throw new EarningsError(422, 'earnings_invalid_weekly_request');
-    const weekStart = week ? week.data : null;
-    if (assist) return privateJson(await readDriverWeekly(assist.rpc, weekStart, assist.sourceUid));
-    return privateJson(await readDriverWeekly(http.rpc(actor as Actor), weekStart));
+    if (assist) return privateJson(await readDriverWeekly(assist.rpc, requestedWeek(request), assist.sourceUid));
+    const actor = await http.actor(request);
+    return privateJson(await readDriverWeekly(http.rpc(actor), requestedWeek(request)));
   } catch (error) { return earningsErrorResponse(error); }
+}
+
+// Semana pedida na consulta: ausente vira null (o banco escolhe); inválida responde 422.
+function requestedWeek(request: Request): string | null {
+  const raw = new URL(request.url).searchParams.get('week');
+  if (raw === null) return null;
+  const week = weekStartSchema.safeParse(raw);
+  if (!week.success) throw new EarningsError(422, 'earnings_invalid_weekly_request');
+  return week.data;
 }
 
 // Pagamentos do entregador (saldo e lista por mês), pelo mesmo caminho do extrato semanal.

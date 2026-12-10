@@ -868,6 +868,15 @@ test('extrato do entregador no formato antigo do banco ganha os campos novos vaz
   assert.equal(page.weeks[0].payout, null);
 });
 
+test('o entregador nunca recebe a nota do adiantamento, mesmo que o banco ainda a mande', async () => {
+  const statement = { advances: [{ id: 'a1', paidOn: '2026-11-25', cents: 5000, note: 'vale combustível' }], advancesCents: 5000 };
+  const closing = { weekStart: '2026-11-23', status: 'closed', revision: 1, statement, updatedAt: '2026-11-30T10:00:00Z', closedAt: '2026-11-30T10:00:00Z' };
+  const page = await readDriverWeekly(async <T,>() => ({ weeks: [], closing }) as T, '2026-11-23');
+  assert.deepEqual(page.closing?.statement.advances, [{ id: 'a1', paidOn: '2026-11-25', cents: 5000 }]);
+  assert.equal(page.closing?.statement.advancesCents, 5000);
+  assert.equal(JSON.stringify(page).includes('vale combustível'), false);
+});
+
 test('leitura no modo operador chama a RPC do operador com o entregador do acesso', async () => {
   const calls: { name: string; body: Record<string, unknown> }[] = [];
   const rpc = async <T,>(name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return { weeks: [], closing: null } as T; };

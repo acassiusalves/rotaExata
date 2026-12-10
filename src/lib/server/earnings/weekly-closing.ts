@@ -423,11 +423,18 @@ export async function readDriverWeekly(rpc: WeeklyRpc, weekStart: string | null,
     : await rpc<RawPage>('rota_earnings_weekly_driver_read', { p_week_start: weekStart });
   return {
     ...page,
+    // A nota do adiantamento é do financeiro: sai aqui também, para não depender de o banco já ter a correção.
+    closing: page.closing ? { ...page.closing, statement: withoutAdvanceNotes(page.closing.statement) } : (page.closing ?? null),
     weeks: normalizeWeeks(page.weeks),
     rule: ruleInForce(page.rule),
     payout: page.payout ?? null,
     adjustedVisits: page.adjustedVisits ?? [],
   };
+}
+
+function withoutAdvanceNotes(statement: WeeklyStatement): WeeklyStatement {
+  if (!statement || !Array.isArray(statement.advances)) return statement;
+  return { ...statement, advances: statement.advances.map(({ note: _note, ...advance }) => advance) as WeeklyStatement['advances'] };
 }
 
 function normalizeWeeks(weeks: Partial<WeeklyDriverWeek>[] | undefined): WeeklyDriverWeek[] {

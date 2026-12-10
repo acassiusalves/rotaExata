@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import type { WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
 import type { WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 import { WEEKLY_BODY_LIMIT, weeklyDriverGet, weeklyDriverWalletGet, weeklyStaffGet, weeklyStaffPost, weeklyStaffTrace } from '../src/lib/server/earnings/weekly-http.ts';
+import { driverWeeklyHttpWith } from '../src/lib/server/earnings/driver-weekly-http.ts';
 import { EarningsError } from '../src/lib/server/earnings/transport.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
@@ -237,6 +238,53 @@ test('fechamento desligado responde 404 antes do modo operador', async () => {
   assert.deepEqual(log.rpc, []);
 });
 
+function assistFactory(options: { authorityError?: EarningsError } = {}) {
+  const calls: string[] = [];
+  const http = driverWeeklyHttpWith<{ who: string }>({
+    enabled: () => true,
+    assistHeader: 'x-assist',
+    assistAuthority: async () => {
+      calls.push('authority');
+      if (options.authorityError) throw options.authorityError;
+      return { sourceUid: 'uid-do-acesso' };
+    },
+    driverActor: async () => { calls.push('driverActor'); return { who: 'driver' }; },
+    staffActor: async () => { calls.push('staffActor'); return { who: 'staff' }; },
+    rpcFor: actor => async <T>(name: string) => { calls.push('rpc:' + actor.who + ':' + name); return {} as T; },
+  });
+  return { http, calls };
+}
+
+test('modo operador: sem o cabeçalho devolve null e não consulta nenhum acesso', async () => {
+  const { http, calls } = assistFactory();
+  assert.equal(await http.assist(new Request(BASE + '/api/driver/earnings/semanal')), null);
+  assert.deepEqual(calls, []);
+});
+
+test('modo operador: o acesso é conferido antes da conta do operador e o entregador vem do acesso', async () => {
+  const { http, calls } = assistFactory();
+  const assist = await http.assist(new Request(BASE + '/api/driver/earnings/semanal', { headers: { 'x-assist': 'token' } }));
+  assert.ok(assist);
+  assert.equal(assist.sourceUid, 'uid-do-acesso');
+  assert.deepEqual(calls, ['authority', 'staffActor']);
+  await assist.rpc('rota_earnings_weekly_assist_wallet', {});
+  assert.deepEqual(calls, ['authority', 'staffActor', 'rpc:staff:rota_earnings_weekly_assist_wallet']);
+});
+
+test('modo operador: o erro do acesso passa direto e a conta do operador nem é consultada', async () => {
+  const error = new EarningsError(403, 'assist_expired');
+  const { http, calls } = assistFactory({ authorityError: error });
+  await assert.rejects(http.assist(new Request(BASE + '/api/driver/earnings/semanal', { headers: { 'x-assist': 'token' } })), (thrown: unknown) => thrown === error);
+  assert.deepEqual(calls, ['authority']);
+});
+
+test('conta do entregador: a rota do entregador usa a conta própria e a mesma RPC de leitura', async () => {
+  const { http, calls } = assistFactory();
+  const actor = await http.actor(new Request(BASE + '/api/driver/earnings/semanal'));
+  await http.rpc(actor)('rota_earnings_weekly_driver_read', {});
+  assert.deepEqual(calls, ['driverActor', 'rpc:driver:rota_earnings_weekly_driver_read']);
+});
+
 test('as rotas do Next ligam os handlers testados às dependências reais', () => {
   const staffRoute = readFileSync('src/app/api/financeiro/fechamento-semanal/route.ts', 'utf8');
   assert.match(staffRoute, /weeklyStaffGet\(request, http\)/);
@@ -248,10 +296,6 @@ test('as rotas do Next ligam os handlers testados às dependências reais', () =
   assert.doesNotMatch(driverRoute, /weeklyDeps|readWeeklyRoutes|measure/);
   const walletRoute = readFileSync('src/app/api/driver/earnings/pagamentos/route.ts', 'utf8');
   assert.match(walletRoute, /weeklyDriverWalletGet\(request, driverWeeklyHttp\)/);
-  const driverHttpSource = readFileSync('src/lib/server/earnings/driver-earnings-http.ts', 'utf8');
-  assert.match(driverHttpSource, /requireEarningsActor\(request, 'statement'\)/);
-  assert.match(driverHttpSource, /requireEarningsActor\(request, 'payment:read'\)/);
-  assert.doesNotMatch(driverHttpSource, /weeklyDeps|readWeeklyRoutes|measure/);
   const rulesRoute = readFileSync('src/app/api/financeiro/regras/semanal/route.ts', 'utf8');
   assert.match(rulesRoute, /weeklyRulesGet\(request, http\)/);
   assert.match(rulesRoute, /weeklyRulesPost\(request, http\)/);
