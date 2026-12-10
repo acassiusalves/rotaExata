@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  bonusGoal, dayLongLabel, dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, monthLabel, weekRangeLabel, weekStateChip, weekTitle,
+  bonusGoal, dayLongLabel, driverEarningsMessage, dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, monthLabel, weekRangeLabel, weekStateChip, weekTitle,
 } from '../src/lib/earnings/driver-earnings-text.ts';
+import { EarningsRequestError } from '../src/lib/earnings/session-request.ts';
 import { computeWeeklyStatement, WEEKLY_POLICY_V1, type WeeklyStopInput, type WeeklyStopResult } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 
@@ -92,4 +93,13 @@ test('meta do bônus', () => {
   assert.equal(result.met, false);
   assert.equal(result.message, 'Meta não batida: o bônus pede 95% de realizados');
   assert.equal(result.widthPercent, 50);
+});
+
+test('mensagens de erro das telas do entregador', () => {
+  const fallback = () => 'reserva';
+  assert.equal(driverEarningsMessage(new Error('x'), false, fallback), 'Sem conexão. Confira a internet e tente de novo.');
+  assert.equal(driverEarningsMessage(new EarningsRequestError(404, 'assist_expired'), true, fallback), 'Acesso encerrado. Abra de novo pelo painel.');
+  assert.equal(driverEarningsMessage(new EarningsRequestError(404, 'assist_not_found'), true, fallback), 'Acesso encerrado. Abra de novo pelo painel.');
+  assert.equal(driverEarningsMessage(new EarningsRequestError(404, 'earnings_weekly_not_found'), true, fallback), 'Os ganhos por semana ainda não estão disponíveis.');
+  assert.equal(driverEarningsMessage(new EarningsRequestError(500, 'outro'), true, fallback), 'reserva');
 });

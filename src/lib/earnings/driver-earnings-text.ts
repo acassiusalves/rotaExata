@@ -2,6 +2,7 @@
 import { displayCents } from '../driver-statement.ts';
 import { weekPaymentState } from './driver-wallet.ts';
 import { weeklyPayoutMethodLabel, weeklyStopFacts, type WeeklyDriverWeek, type WeeklyStopFacts } from './weekly-contract.ts';
+import { EarningsRequestError } from './session-request.ts';
 import { cityList, percent } from './weekly-format.ts';
 import type { WeeklyRuleDefinition } from './weekly-rule.ts';
 import { addDays, statementRules, weekdayName, type WeeklyStatement, type WeeklyStopResult } from './weekly.ts';
@@ -119,4 +120,14 @@ export function bonusGoal(statement: WeeklyStatement, status: 'draft' | 'closed'
     met: targetMet,
     message,
   };
+}
+
+// Mensagem de erro das telas do entregador. O fallback traduz os demais erros (earningsMessage, que mora num arquivo React).
+export function driverEarningsMessage(error: unknown, online: boolean, fallback: (error: unknown) => string): string {
+  if (!online) return 'Sem conexão. Confira a internet e tente de novo.';
+  if (error instanceof EarningsRequestError) {
+    if (error.code === 'assist_expired' || error.code === 'assist_not_found') return 'Acesso encerrado. Abra de novo pelo painel.';
+    if (error.status === 404 && error.code === 'earnings_weekly_not_found') return 'Os ganhos por semana ainda não estão disponíveis.';
+  }
+  return fallback(error);
 }
