@@ -69,6 +69,7 @@ export type WeeklyReviewRow = {
 export type WeeklyPayoutRow = {
   id: string; driverId: string; closingId: string; closingRevision: number; cents: number; method: WeeklyPayoutMethod;
   reference: string | null; paidOn: string; actorName: string | null; createdAt: string; voidedAt: string | null; voidReason: string | null;
+  voidedByName?: string | null;
 };
 export type WeeklyClosingRow = {
   id: string; driverId: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement;
@@ -164,10 +165,18 @@ export type WeeklyWeekView = {
   // Regra usada nesta semana (extratos fechados guardam a versão com que foram calculados).
   rule: WeeklyRuleInForce;
 };
+export type WeeklyDriverPayout = { paidOn: string; method: WeeklyPayoutMethod; cents: number };
+// grossCents nulo: banco sem o SQL 12.
+export type WeeklyDriverWeek = {
+  weekStart: string; status: 'draft' | 'closed'; provisional: boolean; revision: number;
+  grossCents: number | null; balanceCents: number; closedAt: string | null; payout: WeeklyDriverPayout | null;
+};
 export type WeeklyDriverPage = {
-  weeks: { weekStart: string; status: 'draft' | 'closed'; balanceCents: number; provisional: boolean; revision: number }[];
+  weeks: WeeklyDriverWeek[];
   closing: { weekStart: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement; updatedAt: string; closedAt: string | null } | null;
   rule: WeeklyRuleInForce;
+  payout: WeeklyDriverPayout | null;
+  adjustedVisits: string[];
 };
 
 // Motivos de falha gravados pelo app do entregador (src/components/delivery/delivery-confirmation-dialog.tsx).
