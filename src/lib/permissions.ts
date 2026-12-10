@@ -58,6 +58,7 @@ export const permissionGroups = [
       { path: '/financeiro', name: 'Financeiro', description: 'Menu principal do financeiro' },
       { path: '/financeiro/regras', name: 'Regras de Ganhos', description: 'Configurar regras de cálculo de ganhos' },
       { path: '/financeiro/pagamentos', name: 'Fechamento semanal', description: 'Fechar a semana e pagar os entregadores' },
+      { path: '/financeiro/fechamento-de-caixa', name: 'Fechamento de caixa', description: 'Confirmar o dinheiro repassado pelos entregadores' },
     ],
   },
   {
@@ -100,6 +101,7 @@ export const defaultPagePermissions: Record<string, RoleKey[]> = {
   '/financeiro': ['admin', 'socio', 'gestor'],
   '/financeiro/regras': ['admin', 'socio'],
   '/financeiro/pagamentos': ['admin', 'socio', 'gestor'],
+  '/financeiro/fechamento-de-caixa': ['admin', 'socio', 'gestor'],
 
   // Sistema
   '/notifications': ['admin', 'socio', 'gestor'],

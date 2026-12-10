@@ -19,6 +19,7 @@ import {
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
+  HandCoins,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -52,6 +53,9 @@ export function Header({}: HeaderProps) {
     { href: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
     { href: '/permissions', icon: Users, label: 'Usuários' },
     { href: '/financeiro/pagamentos/semanal', icon: LineChart, label: 'Fechamento semanal' },
+    ...(process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED === 'true'
+      ? [{ href: '/financeiro/fechamento-de-caixa', icon: HandCoins, label: 'Fechamento de caixa' }]
+      : []),
     { href: '/drivers', icon: Users, label: 'Motoristas' },
     { href: '/history', icon: History, label: 'Histórico' },
     { href: '/reports', icon: LineChart, label: 'Relatórios' },

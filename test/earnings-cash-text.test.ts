@@ -1,0 +1,85 @@
+import { strict as assert } from 'node:assert';
+import { test } from 'node:test';
+import {
+  cashCreditLabel, cashDayLabel, cashErrorText, cashMessages, collectionState, driverCashCreditLabel, pendingSummary, receiveSummary,
+} from '../src/lib/earnings/cash-text.ts';
+import { EarningsRequestError } from '../src/lib/earnings/session-request.ts';
+
+// displayCents usa o espaço fixo do Intl entre "R$" e o número.
+const plain = (text: string) => text.replace(/ /g, ' ');
+const state = (c: { cents: number; coveredCents: number; settledOn: string | null }) => {
+  const result = collectionState(c);
+  return { ...result, label: plain(result.label) };
+};
+
+test('collectionState: coberta, parcial e nada coberto', () => {
+  assert.deepEqual(state({ cents: 8990, coveredCents: 8990, settledOn: '2026-12-09' }), { label: 'Repassado em 09/12', tone: 'green' });
+  assert.deepEqual(state({ cents: 12060, coveredCents: 6010, settledOn: null }), { label: 'Falta R$ 60,50', tone: 'amber' });
+  assert.deepEqual(state({ cents: 7200, coveredCents: 0, settledOn: null }), { label: 'A repassar', tone: 'gray' });
+});
+
+test('pendingSummary: plural e singular, com o dia da semana em minúsculas', () => {
+  assert.equal(pendingSummary(6, '2026-12-08'), '6 entregas em dinheiro desde terça, 08/12');
+  assert.equal(pendingSummary(1, '2026-12-05'), '1 entrega em dinheiro desde sábado, 05/12');
+});
+
+test('textos de crédito: tela e app, sempre com o valor positivo', () => {
+  assert.equal(plain(cashCreditLabel(-1200)), 'Crédito de R$ 12,00');
+  assert.equal(plain(driverCashCreditLabel(-1200)), 'Você repassou R$ 12,00 a mais');
+});
+
+test('cashDayLabel: dia da semana e data curta', () => {
+  assert.equal(cashDayLabel('2026-12-10'), 'Quinta, 10/12');
+  assert.equal(cashDayLabel('2026-12-07'), 'Segunda, 07/12');
+});
+
+test('mensagens de erro do caixa, com o texto combinado', () => {
+  assert.equal(cashMessages.earnings_cash_pending_changed, 'O valor a repassar mudou. Atualize a tela e confira de novo.');
+  assert.equal(cashMessages.earnings_cash_amount_too_high, 'O valor é maior que o que falta repassar.');
+  assert.equal(cashMessages.earnings_invalid_cash_date, 'Escolha uma data entre o início do controle e hoje.');
+  assert.equal(cashMessages.earnings_cash_request_conflict, 'Este recebimento já foi registrado com outros dados. Feche a janela e abra de novo.');
+  const fallback = () => 'outro';
+  assert.equal(cashErrorText(new EarningsRequestError(409, 'earnings_cash_pending_changed'), fallback), cashMessages.earnings_cash_pending_changed);
+  assert.equal(cashErrorText(new EarningsRequestError(404, 'earnings_cash_paused'), fallback), cashErrorText(new EarningsRequestError(404, 'earnings_cash_not_found'), fallback));
+  assert.equal(cashErrorText(new EarningsRequestError(503, 'earnings_unavailable'), fallback), 'outro');
+  assert.equal(cashErrorText(null, fallback), 'outro');
+});
+
+// Conta do Marcos na ordem do banco (abatimento): dia da rota, depois horário da entrega, depois a parada.
+const collections = [
+  { routeDay: '2026-12-08', cents: 8990, coveredCents: 8990 },
+  { routeDay: '2026-12-08', cents: 12060, coveredCents: 6010 },
+  { routeDay: '2026-12-09', cents: 4500, coveredCents: 0 },
+  { routeDay: '2026-12-09', cents: 7690, coveredCents: 0 },
+  { routeDay: '2026-12-09', cents: 11000, coveredCents: 0 },
+  { routeDay: '2026-12-10', cents: 7200, coveredCents: 0 },
+  { routeDay: '2026-12-10', cents: 4800, coveredCents: 0 },
+];
+const summary = (cents: number) => {
+  const result = receiveSummary(collections, 41240, cents);
+  return result && { ...result, settled: plain(result.settled), remaining: plain(result.remaining) };
+};
+
+test('resumo do recebimento com o valor igual ao pendente', () => {
+  assert.deepEqual(summary(41240), { settled: 'Quita as 6 entregas de 08/12 a 10/12.', remaining: 'Fica a repassar: R$ 0,00.', full: true });
+});
+
+test('resumo do recebimento com valor menor: quita as mais antigas', () => {
+  assert.deepEqual(summary(30000), { settled: 'Quita as entregas até 09/12.', remaining: 'Fica a repassar: R$ 112,40.', full: false });
+  // 60,50 quita só a entrega parcial de 08/12.
+  assert.deepEqual(summary(6050), { settled: 'Quita as entregas até 08/12.', remaining: 'Fica a repassar: R$ 351,90.', full: false });
+  // Menos que a entrega mais antiga: abate parte dela.
+  assert.deepEqual(summary(3000), { settled: 'Abate parte da entrega de 08/12.', remaining: 'Fica a repassar: R$ 382,40.', full: false });
+});
+
+test('resumo do recebimento: sem resumo para valor zero ou acima do pendente', () => {
+  assert.equal(receiveSummary(collections, 41240, 0), null);
+  assert.equal(receiveSummary(collections, 41240, 41241), null);
+});
+
+test('resumo do recebimento de uma entrega só, ou de várias no mesmo dia', () => {
+  const one = receiveSummary([{ routeDay: '2026-12-10', cents: 4700, coveredCents: 0 }], 4700, 4700)!;
+  assert.equal(one.settled, 'Quita a entrega de 10/12.');
+  const sameDay = receiveSummary(collections.slice(5), 12000, 12000)!;
+  assert.equal(sameDay.settled, 'Quita as 2 entregas de 10/12.');
+});
