@@ -51,3 +51,15 @@ export const page: WeeklyDriverPage = {
   payout: null,
   adjustedVisits: [],
 };
+
+// Dia com uma entrega, uma falha com ida ao local (Goiânia, 9100 m) e uma falha sem ida (tarefa 5).
+const threeStops = computeWeeklyStatement({
+  weekStart: '2026-11-30',
+  stops: [
+    stop('2026-12-03', 0),
+    stop('2026-12-03', 1, { status: 'failed', failureReason: 'ausente', wentToLocation: true, distanceMeters: 9100, neighborhood: 'Jardim América' }),
+    stop('2026-12-03', 2, { status: 'failed', failureReason: 'endereco_incorreto', wentToLocation: false }),
+  ],
+  advances: [], paidBefore: [],
+}, WEEKLY_POLICY_V1);
+export const threeStopDay = threeStops.days.find(day => day.date === '2026-12-03')!;
