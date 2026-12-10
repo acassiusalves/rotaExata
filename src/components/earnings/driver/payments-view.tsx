@@ -1,13 +1,12 @@
 import { CalendarDays, ChevronRight, HandCoins, Info } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { monthLabel, weekStateChip, weekTitle } from '@/lib/earnings/driver-earnings-text';
+import { monthLabel, plural, weekStateChip, weekTitle } from '@/lib/earnings/driver-earnings-text';
 import { paymentsByMonth, receivedInMonth, toReceive, type DriverWallet, type WalletItem } from '@/lib/earnings/driver-wallet';
 import { weeklyPayoutMethodLabel } from '@/lib/earnings/weekly-contract';
 import { routeDayFromInstant } from '@/lib/earnings/weekly';
 import { PlainLink, StateChip, type LinkLike } from './earnings-ui';
 
 const ddmm = (date: string) => date.slice(8, 10) + '/' + date.slice(5, 7);
-const plural = (count: number, one: string, many: string) => count + ' ' + (count === 1 ? one : many);
 
 function receivedCount(weeks: number, advances: number): string {
   const parts = [weeks > 0 && plural(weeks, 'semana', 'semanas'), advances > 0 && plural(advances, 'adiantamento', 'adiantamentos')].filter(Boolean);
@@ -38,11 +37,11 @@ function Row({ icon, title, subtitle, value, chip }: { icon: 'week' | 'advance';
   return <li className="flex items-start gap-3 py-3">
     <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full bg-muted"><Icon className="size-4" aria-hidden="true" /></span>
     <span className="min-w-0 flex-1">
-      <span className="block font-medium">{title}</span>
+      <span className="block font-medium text-foreground">{title}</span>
       {subtitle && <span className="block text-xs text-muted-foreground">{subtitle}</span>}
       <span className="mt-1 block">{chip}</span>
     </span>
-    <span className="shrink-0 font-semibold tabular-nums">{value}</span>
+    <span className="shrink-0 font-semibold tabular-nums text-foreground">{value}</span>
   </li>;
 }
 
@@ -52,16 +51,16 @@ export function PaymentsView({ wallet, Link = PlainLink }: { wallet: DriverWalle
   const received = receivedInMonth(wallet, month);
   const months = paymentsByMonth(wallet);
   return <div className="space-y-4">
-    <h1 className="text-xl font-semibold tracking-tight">Pagamentos</h1>
+    <h1 className="text-xl font-semibold tracking-tight text-foreground">Pagamentos</h1>
     <div className="grid grid-cols-2 gap-3">
       <section className="rounded-2xl border bg-background p-4" aria-label="A receber">
         <p className="text-xs text-muted-foreground">A receber</p>
-        <p className="mt-1 text-xl font-bold tabular-nums">{displayCents(receivable.cents)}</p>
+        <p className="mt-1 text-xl font-bold tabular-nums text-foreground">{displayCents(receivable.cents)}</p>
         <p className="mt-1 text-[11px] text-muted-foreground">{receivable.weeks.length === 0 ? 'Nada a receber' : plural(receivable.weeks.length, 'semana fechada', 'semanas fechadas')}</p>
       </section>
       <section className="rounded-2xl border bg-background p-4" aria-label="Recebido no mês">
         <p className="text-xs text-muted-foreground">{'Recebido em ' + monthLabel(month, wallet.today).toLowerCase()}</p>
-        <p className="mt-1 text-xl font-bold tabular-nums">{displayCents(received.cents)}</p>
+        <p className="mt-1 text-xl font-bold tabular-nums text-foreground">{displayCents(received.cents)}</p>
         <p className="mt-1 text-[11px] text-muted-foreground">{receivedCount(received.weeks, received.advances)}</p>
       </section>
     </div>
@@ -75,7 +74,7 @@ export function PaymentsView({ wallet, Link = PlainLink }: { wallet: DriverWalle
       <h2 className={'pt-4 text-xs font-semibold text-muted-foreground' + (months.length ? ' mt-1 border-t' : '')}>Até novembro</h2>
       <ul><li>
         <Link href="/driver/earnings/por-rota" className="flex items-center justify-between gap-3 py-3">
-          <span><span className="block font-medium">Pagamentos por rota</span><span className="block text-xs text-muted-foreground">Sistema anterior, até 22/11</span></span>
+          <span><span className="block font-medium text-foreground">Pagamentos por rota</span><span className="block text-xs text-muted-foreground">Sistema anterior, até 22/11</span></span>
           <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
         </Link>
       </li></ul>

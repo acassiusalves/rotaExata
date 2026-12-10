@@ -10,7 +10,7 @@ import { MoneyRow, StateChip } from './earnings-ui';
 const tones = { delivered: 'green', failed: 'red', open: 'gray' } as const;
 
 function Line({ label, children }: { label: string; children: React.ReactNode }) {
-  return <div className="flex items-start justify-between gap-3 py-3"><span className="font-medium">{label}</span><span className="text-right">{children}</span></div>;
+  return <div className="flex items-start justify-between gap-3 py-3"><span className="font-medium text-foreground">{label}</span><span className="text-right text-foreground">{children}</span></div>;
 }
 
 export function StopDetail({ stop, rule, adjustedVisit }: { stop: WeeklyStopResult; rule: WeeklyRuleDefinition; adjustedVisit: boolean }) {
@@ -19,12 +19,13 @@ export function StopDetail({ stop, rule, adjustedVisit }: { stop: WeeklyStopResu
   const explanation = feeExplanation(stop, rule);
   const earned = stop.payable && stop.feeCents !== null ? displayCents(stop.feeCents) : stop.payable ? 'A confirmar' : 'Sem taxa';
   return <div>
+    <h1 className="sr-only">{'Pedido ' + (stop.orderNumber ?? 'Parada ' + stop.sequence)}</h1>
     <section className="rounded-2xl border bg-background p-5" aria-label="Pedido">
       <p className="text-center text-sm text-muted-foreground">Seus ganhos</p>
-      <p className="text-center text-4xl font-bold tracking-tight tabular-nums">{earned}</p>
+      <p className="text-center text-4xl font-bold tracking-tight tabular-nums text-foreground">{earned}</p>
       <div className="mt-5 grid grid-cols-2 gap-4 text-sm">
-        <div><p className="text-muted-foreground">Distância da loja</p><p className="text-lg font-medium">{km(stop.distanceMeters)}</p></div>
-        <div><p className="text-muted-foreground">Cidade</p><p className="text-lg font-medium">{stop.city ?? '–'}</p></div>
+        <div><p className="text-muted-foreground">Distância da loja</p><p className="text-lg font-medium text-foreground">{km(stop.distanceMeters)}</p></div>
+        <div><p className="text-muted-foreground">Cidade</p><p className="text-lg font-medium text-foreground">{stop.city ?? '–'}</p></div>
       </div>
       <div className="mt-4 divide-y border-t text-sm">
         <Line label="Situação"><StateChip tone={tones[situation.outcome]} label={situation.label} /></Line>
@@ -37,7 +38,7 @@ export function StopDetail({ stop, rule, adjustedVisit }: { stop: WeeklyStopResu
       </div>
     </section>
     <section className="mt-4 rounded-2xl border bg-background p-5 text-sm" aria-label="Como a taxa foi calculada">
-      <h3 className="text-base font-semibold">Como a taxa foi calculada</h3>
+      <h2 className="text-base font-semibold">Como a taxa foi calculada</h2>
       <div className="divide-y">
         <MoneyRow label={explanation.title} value={earned} hint={explanation.hint} />
         <MoneyRow label="Seus ganhos" value={earned} strong />

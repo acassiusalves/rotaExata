@@ -5,9 +5,7 @@ import { BackLink, ScreenMessage, type LinkLike } from '@/components/earnings/dr
 import { StopDetail } from '@/components/earnings/driver/stop-detail';
 import { earningsErrorText, useDriverWeek } from '@/components/earnings/driver/use-driver-earnings';
 import { driverEarningsHomeEnabled } from '@/lib/earnings/client';
-import { dayLongLabel } from '@/lib/earnings/driver-earnings-text';
-import { weekStartSchema } from '@/lib/earnings/weekly-contract';
-import { addDays, isRouteDate } from '@/lib/earnings/weekly';
+import { dayLongLabel, validWeekDay } from '@/lib/earnings/driver-earnings-text';
 
 const Link: LinkLike = props => <NextLink {...props} />;
 const home = { href: '/driver/earnings', label: 'Voltar para Meus ganhos' };
@@ -16,12 +14,13 @@ export default function DriverStopPage() {
   const params = useParams<{ semana: string; dia: string }>();
   const stopKey = useSearchParams().get('parada');
   if (!driverEarningsHomeEnabled) return <div className="p-4"><ScreenMessage title="Esta tela ainda não está disponível." back={home} Link={Link} /></div>;
-  const week = weekStartSchema.safeParse(params.semana);
-  const valid = week.success && isRouteDate(params.dia) && [0, 1, 2, 3, 4, 5, 6].some(offset => addDays(week.data, offset) === params.dia);
-  if (!week.success || !valid || !stopKey || stopKey.length < 3 || stopKey.length > 400) {
-    return <div className="p-4"><ScreenMessage title="Não encontramos este pedido nesta semana." back={home} Link={Link} /></div>;
+  const valid = validWeekDay(params.semana, params.dia);
+  if (!valid) return <div className="p-4"><ScreenMessage title="Não encontramos este pedido nesta semana." back={home} Link={Link} /></div>;
+  if (!stopKey || stopKey.length < 3 || stopKey.length > 400) {
+    return <div className="p-4"><ScreenMessage title="Não encontramos este pedido nesta semana." Link={Link}
+      back={{ href: '/driver/earnings/semana/' + valid.week + '/' + valid.day, label: 'Voltar para o dia' }} /></div>;
   }
-  return <DriverStop weekStart={week.data} date={params.dia} stopKey={stopKey} />;
+  return <DriverStop weekStart={valid.week} date={valid.day} stopKey={stopKey} />;
 }
 
 function DriverStop({ weekStart, date, stopKey }: { weekStart: string; date: string; stopKey: string }) {

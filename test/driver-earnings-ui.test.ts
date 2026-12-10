@@ -98,7 +98,7 @@ test('WeekSummary de semana fechada sem pagamento', () => {
   const html = render(React.createElement(WeekSummary, { page: samplePage, week: weekByStart('2026-11-30'), onWeek() {} }));
   assert.match(html, /Fechada · aguardando pagamento/);
   assert.match(html, /Meta batida/);
-  assert.match(html, /Saldo a receber/);
+  assert.match(html, /Saldo da semana/);
   assert.match(html, /href="\/driver\/earnings\/semana\/2026-11-30\/2026-12-03"/);
   assert.match(html, /Adiantamento/);
   assert.match(html, /Pago em 03\/12/);
@@ -126,4 +126,24 @@ test('WeekSummary: setas desabilitadas nas pontas e seletor com todas as semanas
   const newest = render(React.createElement(WeekSummary, { page: samplePage, week: weekByStart('2026-12-07'), onWeek() {} }));
   assert.match(newest, /<button[^>]*aria-label="Próxima semana"[^>]*disabled|<button[^>]*disabled[^>]*aria-label="Semana mais recente"/);
   assert.equal((newest.match(/<option /g) ?? []).length, 5);
+});
+
+test('nenhum arquivo de src/app sem "use client" importa @/lib/earnings/client (virava referência de cliente no servidor)', () => {
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? walk(dir + '/' + entry.name) : /\.(ts|tsx)$/.test(entry.name) ? [dir + '/' + entry.name] : []);
+  const offenders = walk('src/app').filter(file => {
+    const source = readFileSync(file, 'utf8');
+    return !/^\s*(\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/.test(source) && source.includes('@/lib/earnings/client');
+  });
+  assert.deepEqual(offenders, []);
+  assert.ok(!readFileSync('src/lib/earnings/flags.ts', 'utf8').includes('use client'));
+  assert.match(readFileSync('src/app/(earnings)/driver/earnings/layout.tsx', 'utf8'), /@\/lib\/earnings\/flags/);
+});
+
+test('cores explícitas: valores do cartão em branco e totais em texto principal', () => {
+  const card = render(React.createElement(WalletCard, { wallet: sampleWallet }));
+  assert.match(card, /<p class="[^"]*text-white[^"]*">R\$ /);
+  assert.ok(!card.includes('text-white/80'));
+  const summary = render(React.createElement(WeekSummary, { page: samplePage, week: weekByStart('2026-11-30'), onWeek() {} }));
+  assert.match(summary, /tabular-nums text-foreground">R\$ 440,00/);
 });

@@ -21,6 +21,7 @@ function component<T>(file: string, name: string) {
 }
 const render = (node: unknown) => (renderToStaticMarkup(node) as string).replace(/\u00a0/g, ' ');
 const DayView = component<(props: Props) => unknown>('src/components/earnings/driver/day-view.tsx', 'DayView');
+const EmptyDay = component<(props: Props) => unknown>('src/components/earnings/driver/day-view.tsx', 'EmptyDay');
 const StopDetail = component<(props: Props) => unknown>('src/components/earnings/driver/stop-detail.tsx', 'StopDetail');
 
 const dayProps = { day: threeStopDay, weekStart: '2026-11-30', status: 'closed', filter: 'all', onFilter() {} };
@@ -68,4 +69,26 @@ test('StopDetail com visita ajustada pelo financeiro', () => {
   const stop = threeStopDay.stops.find(item => item.sequence === 1)!;
   const html = render(React.createElement(StopDetail, { stop, rule: WEEKLY_RULE_IN_FORCE_V1.definition, adjustedVisit: true }));
   assert.match(html, /Ajustado pelo financeiro/);
+});
+
+test('contagens dos filtros batem com as linhas da lista em cada filtro', () => {
+  for (const [filter, label] of [['all', 'Todos'], ['delivered', 'Entregues'], ['failed', 'Falhas']] as const) {
+    const html = render(React.createElement(DayView, { ...dayProps, filter }));
+    const rows = (html.match(/pedido\?parada=/g) ?? []).length;
+    assert.match(html, new RegExp(label + ' ' + rows + '<|' + label + ' ' + rows + '$|' + label + ' ' + rows + '[^0-9]'), filter);
+  }
+});
+
+test('dia vazio mostra o cabeçalho, R$ 0,00 e a mensagem', () => {
+  const html = render(React.createElement(EmptyDay, { date: '2026-12-05' }));
+  assert.match(html, /<h1[^>]*>Sábado, 5 de dezembro<\/h1>/);
+  assert.match(html, /R\$ 0,00/);
+  assert.match(html, /Nenhum pedido neste dia\./);
+});
+
+test('1 pedido usa o singular', () => {
+  const one = { ...threeStopDay, stops: threeStopDay.stops.slice(0, 1), realized: 1 };
+  const html = render(React.createElement(DayView, { ...dayProps, day: one }));
+  assert.match(html, /1 pedido · rota/);
+  assert.match(html, /1 realizado</);
 });

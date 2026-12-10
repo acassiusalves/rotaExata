@@ -1,8 +1,8 @@
 import { ChevronRight, CircleCheck, CircleX } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { dayLongLabel } from '@/lib/earnings/driver-earnings-text';
+import { dayLongLabel, plural } from '@/lib/earnings/driver-earnings-text';
 import { km } from '@/lib/earnings/weekly-format';
-import { weeklyOutcomeCounts, weeklyStopSituation } from '@/lib/earnings/weekly-contract';
+import { weeklyStopSituation } from '@/lib/earnings/weekly-contract';
 import type { WeeklyDay, WeeklyStopResult } from '@/lib/earnings/weekly';
 import { MoneyRow, PlainLink, StateChip, type LinkLike } from './earnings-ui';
 
@@ -28,34 +28,48 @@ function StopItem({ stop, weekStart, date, Link }: { stop: WeeklyStopResult; wee
     <Link href={href} className="flex items-start justify-between gap-3 py-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
       <span className="min-w-0">
         <span className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold">{stop.orderNumber ?? 'Parada ' + stop.sequence}</span>
+          <span className="font-semibold text-foreground">{stop.orderNumber ?? 'Parada ' + stop.sequence}</span>
           <StateChip tone={tones[situation.outcome]} label={situation.label} />
         </span>
         <span className="block text-xs text-muted-foreground">{place}{stop.distanceMeters !== null && ' · ' + km(stop.distanceMeters)}</span>
         {why && <span className="block text-xs text-muted-foreground">{why}</span>}
       </span>
       <span className="flex shrink-0 items-center gap-1 pt-0.5">
-        <span className={'font-medium tabular-nums' + (fee.muted ? ' text-muted-foreground' : '')}>{fee.text}</span>
+        <span className={'font-medium tabular-nums ' + (fee.muted ? 'text-muted-foreground' : 'text-foreground')}>{fee.text}</span>
         <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
       </span>
     </Link>
   </li>;
 }
 
+const matches = (filter: DayFilter) => (stop: WeeklyStopResult) => filter === 'all' || (filter === 'delivered' ? stop.status === 'completed' : stop.status === 'failed');
+
+// Número de pedidos do dia: as paradas que a lista do dia mostra. Usado no cabeçalho do dia e na lista "Dias" da semana.
+export const dayOrderCount = (day: Pick<WeeklyDay, 'stops'>) => day.stops.length;
+
+// Dia válido da semana sem nenhuma parada (as barras do gráfico levam a todos os 7 dias).
+export function EmptyDay({ date }: { date: string }) {
+  return <section aria-label="Dia">
+    <h1 className="text-sm font-normal text-muted-foreground">{dayLongLabel(date)}</h1>
+    <p className="text-4xl font-bold tracking-tight tabular-nums text-foreground">{displayCents(0)}</p>
+    <p className="mt-3 text-sm text-muted-foreground">Nenhum pedido neste dia.</p>
+  </section>;
+}
+
 export function DayView({ day, weekStart, status, filter, onFilter, Link = PlainLink }: {
   day: WeeklyDay; weekStart: string; status: 'draft' | 'closed'; filter: DayFilter; onFilter: (filter: DayFilter) => void; Link?: LinkLike;
 }) {
-  const counts = weeklyOutcomeCounts(day.stops);
-  const total = counts.delivered + counts.failed + counts.open;
-  const stops = day.stops.filter(stop => filter === 'all' || (filter === 'delivered' ? stop.status === 'completed' : stop.status === 'failed'));
-  const filters: [DayFilter, string, number][] = [['all', 'Todos', total], ['delivered', 'Entregues', counts.delivered], ['failed', 'Falhas', counts.failed]];
+  const total = dayOrderCount(day);
+  const stops = day.stops.filter(matches(filter));
+  const filters = (['all', 'delivered', 'failed'] as const).map(value =>
+    [value, { all: 'Todos', delivered: 'Entregues', failed: 'Falhas' }[value], day.stops.filter(matches(value)).length] as const);
   return <section aria-label="Dia">
-    <p className="text-sm text-muted-foreground">{dayLongLabel(day.date)}</p>
-    <p className="text-4xl font-bold tracking-tight tabular-nums">{displayCents(day.totalCents)}</p>
-    <p className="mt-1 text-sm text-muted-foreground">{total + ' pedidos · rota ' + day.routeCodes.join(', ')}</p>
+    <h1 className="text-sm font-normal text-muted-foreground">{dayLongLabel(day.date)}</h1>
+    <p className="text-4xl font-bold tracking-tight tabular-nums text-foreground">{displayCents(day.totalCents)}</p>
+    <p className="mt-1 text-sm text-muted-foreground">{plural(total, 'pedido', 'pedidos') + ' · rota ' + day.routeCodes.join(', ')}</p>
     {status === 'draft' && <p className="mt-2 text-xs text-muted-foreground">Semana em conferência: os valores podem mudar até o fechamento.</p>}
     <div className="mt-4 divide-y rounded-2xl border bg-background px-4 text-sm">
-      <MoneyRow label="Taxas de entrega" value={displayCents(day.feesCents)} hint={day.realized + ' realizados'} />
+      <MoneyRow label="Taxas de entrega" value={displayCents(day.feesCents)} hint={plural(day.realized, 'realizado', 'realizados')} />
       <MoneyRow label="Ajuda de custo do dia" value={displayCents(day.allowanceCents)} />
       <MoneyRow label="Total do dia" value={displayCents(day.totalCents)} strong />
     </div>

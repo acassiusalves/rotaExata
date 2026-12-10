@@ -7,11 +7,11 @@ import {
   PeriodFilters, PeriodMessage, useEarningsPeriod,
 } from '@/components/earnings/period-view';
 import { useEarnings } from '@/components/earnings/earnings-shell';
-import { weeklyClosingUiEnabled } from '@/lib/earnings/client';
+import { driverEarningsHomeEnabled, weeklyClosingUiEnabled } from '@/lib/earnings/client';
 import { DriverStatementView } from '@/components/earnings/driver-statement-view';
 import type { StatementPage } from '@/lib/driver-statement';
 
-export function LegacyDriverStatement() {
+export function LegacyDriverStatement({ title = 'Meus ganhos' }: { title?: string } = {}) {
   const { client,userId } = useEarnings();
   const period = useEarningsPeriod<StatementPage>('/api/driver/earnings');
   const [live,setLive] = useState(false);
@@ -30,10 +30,10 @@ export function LegacyDriverStatement() {
   return <section className="mx-auto max-w-2xl space-y-5">
     <div className="flex items-start gap-3">
       <span className="rounded-lg bg-primary/10 p-2 text-primary"><Wallet aria-hidden="true" className="size-5" /></span>
-      <div><h1 className="text-2xl font-semibold tracking-tight">Meus ganhos</h1>
+      <div><h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
         <p className="mt-1 text-sm text-muted-foreground">Acompanhe os valores das rotas e as baixas de pagamento.</p></div>
     </div>
-    {weeklyClosingUiEnabled && <Button asChild size="sm" variant="outline"><Link href="/driver/earnings/semana">Ver fechamento semanal</Link></Button>}
+    {weeklyClosingUiEnabled && !driverEarningsHomeEnabled && <Button asChild size="sm" variant="outline"><Link href="/driver/earnings/semana">Ver fechamento semanal</Link></Button>}
     <PeriodFilters {...period} />
     <PeriodMessage online={period.online} error={period.error} loading={!period.result} retry={refresh} />
     {period.result && <>

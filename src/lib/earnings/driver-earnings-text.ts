@@ -1,11 +1,11 @@
 // Textos das telas de ganhos do entregador. Funções puras; datas como texto AAAA-MM-DD, sem new Date() local.
 import { displayCents } from '../driver-statement.ts';
 import { weekPaymentState } from './driver-wallet.ts';
-import { weeklyPayoutMethodLabel, weeklyStopFacts, type WeeklyDriverWeek, type WeeklyStopFacts } from './weekly-contract.ts';
+import { weekStartSchema, weeklyPayoutMethodLabel, weeklyStopFacts, type WeeklyDriverPage, type WeeklyDriverWeek, type WeeklyStopFacts } from './weekly-contract.ts';
 import { EarningsRequestError } from './session-request.ts';
 import { cityList, percent } from './weekly-format.ts';
 import type { WeeklyRuleDefinition } from './weekly-rule.ts';
-import { addDays, statementRules, weekdayName, type WeeklyStatement, type WeeklyStopResult } from './weekly.ts';
+import { addDays, isRouteDate, statementRules, weekdayName, type WeeklyStatement, type WeeklyStopResult } from './weekly.ts';
 
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const dayNumber = (date: string) => Number(date.slice(8, 10));
@@ -130,4 +130,23 @@ export function driverEarningsMessage(error: unknown, online: boolean, fallback:
     if (error.status === 404 && error.code === 'earnings_weekly_not_found') return 'Os ganhos por semana ainda não estão disponíveis.';
   }
   return fallback(error);
+}
+
+// '1 pedido' / '2 pedidos' (e '0 pedidos'): a forma singular só para exatamente 1.
+export function plural(count: number, singular: string, pluralForm: string): string {
+  return count + ' ' + (count === 1 ? singular : pluralForm);
+}
+
+// Valida semana + dia vindos da URL: segunda-feira válida e o dia dentro dessa semana.
+export function validWeekDay(semana: unknown, dia: unknown): { week: string; day: string } | null {
+  const week = weekStartSchema.safeParse(semana);
+  if (!week.success || typeof dia !== 'string' || !isRouteDate(dia)) return null;
+  return [0, 1, 2, 3, 4, 5, 6].some(offset => addDays(week.data, offset) === dia) ? { week: week.data, day: dia } : null;
+}
+
+// O que a tela Meus ganhos mostra no lugar do resumo da semana.
+export function homeWeekState(page: Pick<WeeklyDriverPage, 'weeks' | 'closing'>): 'shown' | 'none' | 'missing' {
+  if (page.weeks.length === 0) return 'none';
+  if (!page.closing) return 'missing';
+  return page.weeks.some(week => week.weekStart === page.closing!.weekStart) ? 'shown' : 'missing';
 }

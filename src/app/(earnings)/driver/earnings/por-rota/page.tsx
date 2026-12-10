@@ -8,13 +8,18 @@ import { driverEarningsHomeEnabled } from '@/lib/earnings/client';
 
 const Link: LinkLike = props => <NextLink {...props} />;
 
+// A chave vem primeiro: com ela desligada o layout é o EarningsShell, sem o provedor do app do motorista.
 export default function DriverEarningsByRoutePage() {
+  if (!driverEarningsHomeEnabled) return <div className="p-4"><ScreenMessage title="Esta tela ainda não está disponível."
+    back={{ href: '/driver/earnings', label: 'Voltar para Meus ganhos' }} Link={Link} /></div>;
+  return <ByRouteScreen />;
+}
+
+function ByRouteScreen() {
   const { assist } = useDriverRuntime();
-  if (!driverEarningsHomeEnabled) return <ScreenMessage title="Esta tela ainda não está disponível."
-    back={{ href: '/driver/earnings', label: 'Voltar para Meus ganhos' }} Link={Link} />;
-  if (assist) return <DriverOnlyNotice Link={Link} />;
+  if (assist) return <div className="p-4"><DriverOnlyNotice Link={Link} /></div>;
   return <div className="space-y-4 p-4">
     <BackLink href="/driver/earnings/pagamentos" label="Pagamentos" Link={Link} />
-    <LegacyDriverStatement />
+    <LegacyDriverStatement title="Pagamentos por rota" />
   </div>;
 }

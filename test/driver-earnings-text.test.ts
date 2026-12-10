@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  bonusGoal, dayLongLabel, driverEarningsMessage, dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, monthLabel, weekRangeLabel, weekStateChip, weekTitle,
+  bonusGoal, dayLongLabel, homeWeekState, plural, validWeekDay, driverEarningsMessage, dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, monthLabel, weekRangeLabel, weekStateChip, weekTitle,
 } from '../src/lib/earnings/driver-earnings-text.ts';
 import { EarningsRequestError } from '../src/lib/earnings/session-request.ts';
 import { computeWeeklyStatement, WEEKLY_POLICY_V1, type WeeklyStopInput, type WeeklyStopResult } from '../src/lib/earnings/weekly.ts';
@@ -102,4 +102,32 @@ test('mensagens de erro das telas do entregador', () => {
   assert.equal(driverEarningsMessage(new EarningsRequestError(404, 'assist_not_found'), true, fallback), 'Acesso encerrado. Abra de novo pelo painel.');
   assert.equal(driverEarningsMessage(new EarningsRequestError(404, 'earnings_weekly_not_found'), true, fallback), 'Os ganhos por semana ainda não estão disponíveis.');
   assert.equal(driverEarningsMessage(new EarningsRequestError(500, 'outro'), true, fallback), 'reserva');
+});
+
+test('plural usa a forma singular só para 1', () => {
+  assert.equal(plural(1, 'pedido', 'pedidos'), '1 pedido');
+  assert.equal(plural(0, 'pedido', 'pedidos'), '0 pedidos');
+  assert.equal(plural(2, 'falha', 'falhas'), '2 falhas');
+  assert.equal(plural(1, 'pedido realizado', 'pedidos realizados'), '1 pedido realizado');
+});
+
+test('validWeekDay: semana é segunda-feira e o dia está dentro dela', () => {
+  assert.deepEqual(validWeekDay('2026-11-30', '2026-12-06'), { week: '2026-11-30', day: '2026-12-06' });
+  assert.deepEqual(validWeekDay('2026-11-30', '2026-11-30'), { week: '2026-11-30', day: '2026-11-30' });
+  assert.equal(validWeekDay('2026-12-01', '2026-12-02'), null); // terça
+  assert.equal(validWeekDay('2026-11-30', '2026-13-45'), null);
+  assert.equal(validWeekDay('2026-11-30', 'abc'), null);
+  assert.equal(validWeekDay('2026-11-30', '2026-12-07'), null); // próxima semana
+  assert.equal(validWeekDay('2026-11-30', '2026-11-29'), null);
+  assert.equal(validWeekDay(undefined, undefined), null);
+  assert.equal(validWeekDay(['2026-11-30'], '2026-12-01'), null);
+});
+
+test('homeWeekState: sem semanas, semana pedida inexistente e semana mostrada', () => {
+  const closing = { weekStart: '2026-11-30' } as never;
+  const weeks = [{ weekStart: '2026-11-30' }] as never;
+  assert.equal(homeWeekState({ weeks: [], closing: null }), 'none');
+  assert.equal(homeWeekState({ weeks, closing: null }), 'missing');
+  assert.equal(homeWeekState({ weeks: [{ weekStart: '2026-11-23' }] as never, closing }), 'missing');
+  assert.equal(homeWeekState({ weeks, closing }), 'shown');
 });

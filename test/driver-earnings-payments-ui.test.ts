@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { wallet } from './support/driver-earnings-fixtures.ts';
+import { wallet, week } from './support/driver-earnings-fixtures.ts';
 
 const require = createRequire(import.meta.url);
 const { buildSync } = require('esbuild');
@@ -84,4 +84,11 @@ test('a página de pagamentos usa a chave, a carteira e o voltar', () => {
   assert.match(source, /useDriverWallet/);
   assert.match(source, /earningsErrorText/);
   assert.match(source, /Meus ganhos/);
+});
+
+test('semana aguardando sem total bruto mostra só "Fechada em"', () => {
+  const awaiting = week({ weekStart: '2026-11-30', grossCents: null, balanceCents: 92000, closedAt: '2026-12-08T13:00:00Z' });
+  const html = render({ wallet: { today: '2026-12-09', weeks: [awaiting], advances: [] } });
+  assert.match(html, /Fechada em 08\/12/);
+  assert.ok(!html.includes('total bruto'), html);
 });

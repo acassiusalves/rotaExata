@@ -15,17 +15,17 @@ export function WalletCard({ wallet, Link = PlainLink }: { wallet: DriverWallet;
   const current = wallet.weeks.find(week => week.status === 'draft' && week.weekStart === mondayOf(wallet.today) && week.grossCents !== null);
   const month = wallet.today.slice(0, 7);
   return <section className="rounded-2xl bg-primary p-5 text-white shadow-sm" aria-label="Saldo">
-    <p className="text-sm text-white/80">A receber</p>
-    <p className="mt-1 text-4xl font-bold tracking-tight tabular-nums">{displayCents(receivable.cents)}</p>
-    <p className="mt-1 text-xs text-white/80">{subtitle}</p>
+    <p className="text-sm text-white">A receber</p>
+    <p className="mt-1 text-4xl font-bold tracking-tight tabular-nums text-white">{displayCents(receivable.cents)}</p>
+    <p className="mt-1 text-xs text-white">{subtitle}</p>
     <div className="mt-4 space-y-2 border-t border-white/20 pt-3 text-sm">
       {current && <div className="flex items-center justify-between gap-2">
-        <span>Semana atual, até agora <span className="ml-1 inline-flex rounded-full bg-white/20 px-2 py-0.5 text-xs font-medium">prévia</span></span>
-        <span className="font-semibold tabular-nums">{displayCents(current.grossCents!)}</span>
+        <span className="text-white">Semana atual, até agora <span className="ml-1 inline-flex rounded-full bg-white/20 px-2 py-0.5 text-xs font-medium text-white">prévia</span></span>
+        <span className="font-semibold tabular-nums text-white">{displayCents(current.grossCents!)}</span>
       </div>}
       <div className="flex items-center justify-between gap-2">
-        <span>{'Recebido em ' + monthLabel(month, wallet.today).toLowerCase()}</span>
-        <span className="font-semibold tabular-nums">{displayCents(receivedInMonth(wallet).cents)}</span>
+        <span className="text-white">{'Recebido em ' + monthLabel(month, wallet.today).toLowerCase()}</span>
+        <span className="font-semibold tabular-nums text-white">{displayCents(receivedInMonth(wallet).cents)}</span>
       </div>
     </div>
     <Link href="/driver/earnings/pagamentos"
