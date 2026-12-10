@@ -13,6 +13,8 @@ export type DriverWeeklyHttpDeps<Actor> = {
   // Conta do operador pelo caminho do financeiro ('payment:read').
   staffActor: (request: Request) => Promise<Actor>;
   rpcFor: (actor: Actor) => WeeklyRpc;
+  // Entregador da conta (para ler as rotas dele na prévia da semana atual).
+  sourceUidOf: (actor: Actor) => string | null;
 };
 
 export function driverWeeklyHttpWith<Actor>(deps: DriverWeeklyHttpDeps<Actor>): WeeklyDriverHttp<Actor> {
@@ -20,6 +22,7 @@ export function driverWeeklyHttpWith<Actor>(deps: DriverWeeklyHttpDeps<Actor>): 
     enabled: deps.enabled,
     actor: deps.driverActor,
     rpc: deps.rpcFor,
+    sourceUidOf: deps.sourceUidOf,
     assist: async request => {
       if (!request.headers.get(deps.assistHeader)) return null;
       // O acesso vem antes da conta do operador: sem acesso válido, nada é lido.

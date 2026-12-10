@@ -4,7 +4,7 @@ import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { policyFromRule, WEEKLY_RULE_IN_FORCE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 import type { WeeklyDriverPage, WeeklyDriverWeek, WeeklyLiveContext } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
-import { liveDriverPage, liveStatementFor } from '../src/lib/server/earnings/driver-live.ts';
+import { clearDriverLiveCache, DRIVER_LIVE_TTL_MS, liveDriverPage, liveStatementFor, readDriverLiveWeek, type DriverLiveDeps } from '../src/lib/server/earnings/driver-live.ts';
 
 const WEEK = '2026-12-07';
 const rule = WEEKLY_RULE_IN_FORCE_V1;
@@ -145,4 +145,159 @@ test('semana sem nenhuma rota: totais zerados, nenhum dia, nenhum NaN', () => {
   walk(statement, 'statement');
   walk(liveDriverPage(savedPage([]), WEEK, statement, emptyLive, '2026-12-10T12:00:00.000Z'), 'page');
   assert.deepEqual(bad, []);
+});
+
+// ---- leitura ao vivo (servidor) ----
+const WED = Date.parse('2026-12-09T15:00:00Z');
+type Call = { name: string; body: Record<string, unknown> };
+function liveRig(options: { enabled?: boolean; routes?: Record<string, WeeklyRouteDoc[]>; routesError?: boolean; live?: Record<string, unknown>; page?: Record<string, unknown> } = {}) {
+  const state = { now: WED, calls: [] as Call[], reads: [] as string[], logs: [] as string[] };
+  const rpc = async <T,>(name: string, body: Record<string, unknown>) => {
+    state.calls.push({ name, body });
+    if (name.endsWith('_live')) {
+      return { weeks: [], closing: null, rule, payout: null, adjustedVisits: [], live: { ...emptyLive, ...(options.live ?? {}) }, ...(options.page ?? {}) } as T;
+    }
+    return { weeks: [], closing: null } as T;
+  };
+  const deps: DriverLiveDeps = {
+    liveEnabled: () => options.enabled ?? true,
+    readDriverRoutes: async (uid, week) => {
+      state.reads.push(uid + '|' + week);
+      if (options.routesError) throw new Error('firestore fora');
+      return options.routes?.[uid] ?? [];
+    },
+    now: () => state.now,
+    log: message => { state.logs.push(message); },
+  };
+  return { state, rpc, deps };
+}
+const routeOf = (uid: string, stops: Record<string, unknown>[], id = 'r-' + uid): WeeklyRouteDoc =>
+  ({ id, data: { status: 'completed', driverId: uid, code: 'LNS-' + id, plannedDate: '2026-12-08', stops } });
+
+test('chave da prévia desligada: lê a página salva sem semana e não lê o Firestore', async () => {
+  clearDriverLiveCache();
+  const { state, rpc, deps } = liveRig({ enabled: false });
+  const page = await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.deepEqual(state.calls, [{ name: 'rota_earnings_weekly_driver_read', body: { p_week_start: null } }]);
+  assert.deepEqual(state.reads, []);
+  assert.equal(page.live, undefined);
+});
+
+test('entregador sem sourceUid: página salva, sem Firestore', async () => {
+  clearDriverLiveCache();
+  const { state, rpc, deps } = liveRig();
+  await readDriverLiveWeek(rpc, deps, { sourceUid: null, assist: false });
+  assert.deepEqual(state.calls.map(call => call.name), ['rota_earnings_weekly_driver_read']);
+  assert.deepEqual(state.reads, []);
+});
+
+test('conta do entregador: lê as rotas dele e chama a RPC própria com as chaves sem repetir', async () => {
+  clearDriverLiveCache();
+  const routes = { 'uid-a': [routeOf('uid-a', [goiania('a', 'P1', 'Rua A'), goiania('b', 'P2', 'Rua A'), goiania('c', '', 'Rua C')])] };
+  const { state, rpc, deps } = liveRig({ routes });
+  await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.deepEqual(state.reads, ['uid-a|' + WEEK]);
+  assert.equal(state.calls.length, 1);
+  const call = state.calls[0];
+  assert.equal(call.name, 'rota_earnings_weekly_driver_live');
+  assert.equal(call.body.p_week_start, WEEK);
+  assert.equal((call.body.p_stop_keys as string[]).length, 3);
+  assert.deepEqual(call.body.p_address_keys, ['rua a|74000000', 'rua c|74000000']);
+  assert.deepEqual(call.body.p_order_keys, ['P1', 'P2'].map(order => (call.body.p_order_keys as string[]).find(key => key.includes(order.slice(1)))!));
+  assert.equal((call.body.p_order_keys as string[]).length, 2);
+  assert.ok(!('p_source_uid' in call.body));
+});
+
+test('rota de outro driverId que chegue na leitura fica de fora', async () => {
+  clearDriverLiveCache();
+  const routes = { 'uid-a': [routeOf('uid-a', [goiania('a', 'P1', 'Rua A')]), routeOf('uid-b', [goiania('x', 'P9', 'Rua X')], 'r-b')] };
+  const { state, rpc, deps } = liveRig({ routes });
+  await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  const body = state.calls[0].body;
+  assert.equal((body.p_stop_keys as string[]).length, 1);
+  assert.deepEqual(body.p_address_keys, ['rua a|74000000']);
+});
+
+test('operador: chama a RPC do operador com o p_source_uid do acesso', async () => {
+  clearDriverLiveCache();
+  const { state, rpc, deps } = liveRig();
+  await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: true });
+  assert.equal(state.calls[0].name, 'rota_earnings_weekly_assist_live');
+  assert.equal(state.calls[0].body.p_source_uid, 'uid-a');
+  clearDriverLiveCache();
+  const off = liveRig({ enabled: false });
+  await readDriverLiveWeek(off.rpc, off.deps, { sourceUid: 'uid-a', assist: true });
+  assert.deepEqual(off.state.calls, [{ name: 'rota_earnings_weekly_assist_read', body: { p_source_uid: 'uid-a', p_week_start: null } }]);
+});
+
+test('a resposta não leva o contexto do banco', async () => {
+  clearDriverLiveCache();
+  const routes = { 'uid-a': [routeOf('uid-a', [goiania('a', 'P1', 'Rua A')])] };
+  const { state, rpc, deps } = liveRig({
+    routes, live: { paidElsewhere: ['P7'], marks: [{ stopKey: 'order:p1', cancelled: false, notOrder: false, wentToLocation: null, manualFeeCents: null }], distances: [dist('Rua A', 3000)] },
+  });
+  const page = await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  const json = JSON.stringify(page);
+  // O extrato tem a contagem totals.paidElsewhere; o que não pode vazar é o contexto do banco (chaves e pedidos).
+  for (const word of ['"marks"', '"distances"', '"firstWeek"', '"P7"', '"reason"']) assert.ok(!json.includes(word), word);
+  assert.deepEqual(Object.keys(page).sort(), ['adjustedVisits', 'closing', 'live', 'payout', 'rule', 'weeks']);
+  assert.deepEqual(Object.keys(page.live!), ['computedAt']);
+  assert.deepEqual(page.live, { computedAt: new Date(state.now).toISOString() });
+  assert.equal(page.weeks[0].live, true);
+});
+
+test('semana atual já fechada: devolve o fechamento salvo, sem prévia', async () => {
+  clearDriverLiveCache();
+  const closedStatement = liveStatementFor(WEEK, [], emptyLive, rule);
+  const closing = { weekStart: WEEK, status: 'closed', revision: 3, statement: closedStatement, updatedAt: '2026-12-09T10:00:00Z', closedAt: '2026-12-09T10:00:00Z' };
+  const { rpc, deps } = liveRig({ page: { closing } });
+  const page = await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.equal(page.live, null);
+  assert.equal(page.closing?.status, 'closed');
+  assert.equal(page.closing?.revision, 3);
+});
+
+test('semana antes da primeira semana do fechamento: página salva sem semana', async () => {
+  clearDriverLiveCache();
+  const { state, rpc, deps } = liveRig({ live: { firstWeek: '2026-12-14' } });
+  const page = await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.deepEqual(state.calls.map(call => call.name), ['rota_earnings_weekly_driver_live', 'rota_earnings_weekly_driver_read']);
+  assert.deepEqual(state.calls[1].body, { p_week_start: null });
+  assert.equal(page.live, undefined);
+  await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.equal(state.reads.length, 2, 'não guarda no cache');
+});
+
+test('Firestore falha: registra no log e devolve a página salva, sem chamar a RPC nova', async () => {
+  clearDriverLiveCache();
+  const { state, rpc, deps } = liveRig({ routesError: true });
+  const page = await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.deepEqual(state.logs, ['earnings_driver_live_routes_failed']);
+  assert.deepEqual(state.calls.map(call => call.name), ['rota_earnings_weekly_driver_read']);
+  assert.equal(page.live, undefined);
+});
+
+test('segunda leitura em menos de 1 minuto vem do cache; depois de 1 minuto lê de novo', async () => {
+  clearDriverLiveCache();
+  const { state, rpc, deps } = liveRig();
+  const first = await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  state.now += 59_000;
+  const second = await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.equal(state.reads.length, 1);
+  assert.deepEqual(second, first);
+  state.now += 2_000;
+  assert.ok(59_000 + 2_000 > DRIVER_LIVE_TTL_MS);
+  await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.equal(state.reads.length, 2);
+});
+
+test('cache separado por entregador', async () => {
+  clearDriverLiveCache();
+  const routes = { 'uid-a': [routeOf('uid-a', [goiania('a', 'P1', 'Rua A')])], 'uid-b': [routeOf('uid-b', [goiania('b', 'P2', 'Rua B'), goiania('c', 'P3', 'Rua C')])] };
+  const { state, rpc, deps } = liveRig({ routes });
+  await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-b', assist: false });
+  assert.deepEqual(state.reads, ['uid-a|' + WEEK, 'uid-b|' + WEEK]);
+  assert.equal((state.calls[0].body.p_stop_keys as string[]).length, 1);
+  assert.equal((state.calls[1].body.p_stop_keys as string[]).length, 2);
 });
