@@ -74,10 +74,10 @@ export function driverStopFacts(stop: WeeklyStopResult, adjustedVisit: boolean):
 export function driverGoalNote(stop: WeeklyStopResult): string {
   switch (stop.classification) {
     case 'visited_absent':
-    case 'visited_refused': return 'Falha com ida ao local paga a taxa e conta como realizada na meta do bônus.';
+    case 'visited_refused': return 'Falha com ida ao local: a taxa é paga, mas conta como falha na meta do bônus.';
     case 'delivered': return 'Conta como realizada na meta do bônus.';
-    case 'failure': return stop.unknownVisit ? 'Conta como falha na meta do bônus até confirmar a ida ao local.' : 'Conta como falha na meta do bônus.';
-    case 'paid_elsewhere': return 'Não conta de novo na meta: o pedido já conta na outra parada.';
+    case 'failure': return 'Conta como falha na meta do bônus.';
+    case 'paid_elsewhere': return stop.status === 'failed' ? 'Conta como falha na meta do bônus.' : 'Não conta de novo na meta: o pedido já conta na outra parada.';
     default: return 'Não conta na meta do bônus.';
   }
 }

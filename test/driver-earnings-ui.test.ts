@@ -107,6 +107,15 @@ test('WeekSummary de semana fechada sem pagamento', () => {
   assert.ok(!html.includes('Semana em conferência'));
 });
 
+test('WeekSummary: dica das taxas conta pedidos com taxa; extrato salvo sem paid usa realized', () => {
+  const closing = samplePage.closing!;
+  const html = render(React.createElement(WeekSummary, { page: samplePage, week: weekByStart('2026-11-30'), onWeek() {} }));
+  assert.match(html, new RegExp(closing.statement.totals.paid + ' pedidos com taxa'));
+  const { paid: _paid, ...savedTotals } = closing.statement.totals;
+  const saved = { ...samplePage, closing: { ...closing, statement: { ...closing.statement, totals: { ...savedTotals, realized: 20 } } } };
+  assert.match(render(React.createElement(WeekSummary, { page: saved, week: weekByStart('2026-11-30'), onWeek() {} })), /20 pedidos com taxa/);
+});
+
 test('WeekSummary de semana em conferência avisa que os valores mudam', () => {
   const draft = weekByStart('2026-12-07');
   const draftPage = { ...samplePage, closing: { ...samplePage.closing!, weekStart: '2026-12-07', status: 'draft' as const, closedAt: null } };

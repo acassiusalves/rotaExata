@@ -32,7 +32,7 @@ test('DayView mostra cabeçalho, quadro de valores, filtros e a lista', () => {
   assert.match(html, /Quinta, 3 de dezembro/);
   assert.match(html, /3 pedidos · rota LNS-03/);
   assert.match(html, /Taxas de entrega/);
-  assert.match(html, /2 realizados/);
+  assert.match(html, /2 pedidos com taxa/);
   assert.match(html, /O bônus é da semana e entra no total semanal\./);
   assert.match(html, /Todos 3/);
   assert.match(html, /Entregues 1/);
@@ -60,7 +60,7 @@ test('StopDetail de falha com ida ao local mostra ganhos, distância da loja e e
   assert.match(html, /9,1 km/);
   assert.match(html, /Informado por você no app/);
   assert.match(html, /Faixa de 7 a 15 km/);
-  assert.match(html, /Falha com ida ao local paga a taxa e conta como realizada na meta do bônus\./);
+  assert.match(html, /Falha com ida ao local: a taxa é paga, mas conta como falha na meta do bônus\./);
   assert.match(html, /Cliente ausente/);
   assert.ok(!html.includes('Abrir chamado'));
   assert.ok(!html.replace('Cliente ausente', '').toLowerCase().includes('cliente'));
@@ -87,11 +87,17 @@ test('dia vazio mostra o cabeçalho, R$ 0,00 e a mensagem', () => {
   assert.match(html, /Nenhum pedido neste dia\./);
 });
 
+test('extrato salvo antes da mudança (sem paid) usa realized como pedidos com taxa', () => {
+  const { paid: _paid, ...saved } = threeStopDay;
+  const html = render(React.createElement(DayView, { ...dayProps, day: { ...saved, realized: 2 } }));
+  assert.match(html, /2 pedidos com taxa/);
+});
+
 test('1 pedido usa o singular', () => {
-  const one = { ...threeStopDay, stops: threeStopDay.stops.slice(0, 1), realized: 1 };
+  const one = { ...threeStopDay, stops: threeStopDay.stops.slice(0, 1), paid: 1, realized: 1 };
   const html = render(React.createElement(DayView, { ...dayProps, day: one }));
   assert.match(html, /1 pedido · rota/);
-  assert.match(html, /1 realizado</);
+  assert.match(html, /1 pedido com taxa</);
 });
 
 const openStop = liveOpenDay.stops.find(item => item.status === 'open')!;

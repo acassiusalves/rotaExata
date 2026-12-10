@@ -87,7 +87,10 @@ test('falha tirada da rota depois da tentativa continua no fechamento (P4963 da 
   assert.equal(visited.feeCents, 2200);
   assert.equal(missed.classification, 'failure');
   assert.equal(statement.totals.feesCents, 4400);
-  assert.equal(statement.totals.failures, 1);
+  // A falha com ida ao local (P4963) paga a taxa, mas conta como falha na meta: 1 realizada, 2 falhas, 2 com taxa.
+  assert.equal(statement.totals.paid, 2);
+  assert.equal(statement.totals.realized, 1);
+  assert.equal(statement.totals.failures, 2);
 });
 
 test('cidade e UF seguem stopAddressFields: addressCity/addressState antes de cidade/uf e city/state', () => {

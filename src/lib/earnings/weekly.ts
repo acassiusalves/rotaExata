@@ -94,7 +94,11 @@ export type WeeklyDay = {
   feesCents: number;
   allowanceCents: number;
   totalCents: number;
+  /** Paradas que ficaram com a taxa (entrega ou falha com ida ao local). */
+  paid: number;
+  /** Meta do bônus: entregas concluídas com taxa. */
   realized: number;
+  /** Meta do bônus: toda tentativa que falhou, mesmo a que pagou taxa pela ida. */
   failures: number;
   cancelled: number;
   open: number;
@@ -108,7 +112,11 @@ export type WeeklyTotals = {
   grossCents: number;
   advancesCents: number;
   balanceCents: number;
+  /** Paradas que ficaram com a taxa (entrega ou falha com ida ao local). */
+  paid: number;
+  /** Meta do bônus: entregas concluídas com taxa. */
   realized: number;
+  /** Meta do bônus: toda tentativa que falhou, mesmo a que pagou taxa pela ida. */
   failures: number;
   cancelled: number;
   open: number;
@@ -220,6 +228,17 @@ export function stopFee(
 
 type Draft = WeeklyStopResult;
 
+// Meta do bônus: entrega concluída que ficou com a taxa conta como realizada.
+function countsAsRealized(item: Draft): boolean {
+  return item.payable && item.status === 'completed';
+}
+
+// Meta do bônus: toda tentativa que falhou conta como falha, inclusive a que
+// pagou taxa pela ida ao local. Cancelada pelo financeiro e não-pedido ficam fora.
+function countsAsFailure(item: Draft): boolean {
+  return item.status === 'failed' && item.classification !== 'cancelled' && item.classification !== 'not_order';
+}
+
 function initialClassification(stop: WeeklyStopInput, orderKey: string | null): WeeklyClassification {
   if (stop.notOrder || !orderKey) return 'not_order';
   if (stop.status === 'open' || !STOP_STATUSES.includes(stop.status)) return 'open';
@@ -315,8 +334,9 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
       date, weekday: weekdayName(date),
       routeCodes: [...new Set(stops.map(item => item.routeCode ?? item.routeId))],
       stops, feesCents, allowanceCents, totalCents: feesCents + allowanceCents,
-      realized: payable.length,
-      failures: stops.filter(item => item.classification === 'failure').length,
+      paid: payable.length,
+      realized: stops.filter(countsAsRealized).length,
+      failures: stops.filter(countsAsFailure).length,
       cancelled: stops.filter(item => item.classification === 'cancelled').length,
       open: stops.filter(item => item.classification === 'open').length,
       pendingFees: payable.filter(item => item.feeCents === null).length,
@@ -324,8 +344,9 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
   }
 
   const count = (classification: WeeklyClassification) => drafts.filter(item => item.classification === classification).length;
-  const realized = drafts.filter(item => item.payable).length;
-  const failures = count('failure');
+  const paid = drafts.filter(item => item.payable).length;
+  const realized = drafts.filter(countsAsRealized).length;
+  const failures = drafts.filter(countsAsFailure).length;
   const base = realized + failures;
   const daysWorked = days.filter(day => day.allowanceCents > 0).length;
   const bonusDays = Math.min(daysWorked, policy.bonusBaseDays);
@@ -350,7 +371,7 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
     totals: {
       feesCents, allowanceCents, bonusCents, grossCents, advancesCents,
       balanceCents: grossCents - advancesCents,
-      realized, failures,
+      paid, realized, failures,
       cancelled: count('cancelled'), open: count('open'), paidElsewhere: count('paid_elsewhere'), notOrder: count('not_order'),
       pendingFees, unknownVisits, daysWorked, bonusDays,
       realizedBasisPoints: base > 0 ? Math.floor(realized * 10000 / base) : null,

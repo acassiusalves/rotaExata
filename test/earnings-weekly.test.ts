@@ -129,9 +129,11 @@ test('Rafael 23-27/11: saldo R$ 28,00', () => {
   assert.deepEqual(statement.days.map(day => [day.date, day.feesCents]), [['2026-11-24', 10800], ['2026-11-26', 7800], ['2026-11-27', 9200]]);
   assert.equal(statement.totals.feesCents, 27800);
   assert.equal(statement.totals.allowanceCents, 9000);
-  assert.equal(statement.totals.realized, 20);
-  assert.equal(statement.totals.failures, 0);
-  assert.equal(statement.totals.realizedBasisPoints, 10000);
+  // P5004 (falha com ida ao local, taxa paga) agora conta como falha na meta: 19 de 20 = 95%, meta exata, bônus igual.
+  assert.equal(statement.totals.paid, 20);
+  assert.equal(statement.totals.realized, 19);
+  assert.equal(statement.totals.failures, 1);
+  assert.equal(statement.totals.realizedBasisPoints, 9500);
   assert.equal(statement.totals.targetMet, true);
   assert.equal(statement.totals.bonusDays, 3);
   assert.equal(statement.totals.bonusCents, 9000);
@@ -143,14 +145,16 @@ test('Rafael 23-27/11: saldo R$ 28,00', () => {
   assert.equal(stopOf(statement, '2026-11-27', 'P5004').feeCents, 700);
 });
 
-test('Lucas 23-27/11: saldo R$ 300,00 e bônus zero com 82,4%', () => {
+test('Lucas 23-27/11: saldo R$ 300,00 e bônus zero com 62,8%', () => {
   const statement = run(DAYS_LUCAS, ADIANTAMENTOS_LUCAS);
   assert.deepEqual(statement.days.map(day => day.feesCents), [5500, 5300, 4500, 4100, 10600]);
   assert.equal(statement.totals.feesCents, 30000);
   assert.equal(statement.totals.allowanceCents, 15000);
-  assert.equal(statement.totals.realized, 28);
-  assert.equal(statement.totals.failures, 6);
-  assert.equal(statement.totals.realizedBasisPoints, 8235);
+  // Agora toda falha conta: 6 sem ida + 6 com ida ao local (taxa paga) + P4963 de segunda (pago na terça) = 13.
+  assert.equal(statement.totals.paid, 28);
+  assert.equal(statement.totals.realized, 22);
+  assert.equal(statement.totals.failures, 13);
+  assert.equal(statement.totals.realizedBasisPoints, 6285);
   assert.equal(statement.totals.targetMet, false);
   assert.equal(statement.totals.bonusCents, 0);
   assert.equal(statement.totals.grossCents, 45000);
@@ -228,6 +232,7 @@ test('taxa a confirmar deixa o extrato provisório e fica fora do saldo', () => 
   assert.equal(statement.provisional, true);
   assert.equal(statement.totals.pendingFees, 1);
   assert.equal(statement.totals.feesCents, 700);
+  assert.equal(statement.totals.paid, 2);
   assert.equal(statement.totals.realized, 2);
   assert.equal(statement.days[0].pendingFees, 1);
 });
@@ -475,9 +480,10 @@ test('situação mostra que a entrega falhou mesmo quando a taxa é paga por ida
   assert.deepEqual(weeklyStopSituation(missed), { outcome: 'failed', label: 'Falhou', reason: 'Endereço incorreto', detail: 'Não foi ao local, sem taxa', warn: false });
   assert.deepEqual(weeklyStopSituation(unknown), { outcome: 'failed', label: 'Falhou', reason: 'Portão fechado', detail: 'Ida ao local a confirmar', warn: true });
   assert.deepEqual(weeklyStopSituation(cancelled), { outcome: 'failed', label: 'Falhou', reason: 'Cliente recusou', detail: 'Cancelada, fora da conta', warn: false });
-  // A meta segue a regra (ida ao local conta como realizada), mas o resumo do dia conta as falhas pelo app.
-  assert.equal(statement.days[0].realized, 2);
-  assert.equal(statement.days[0].failures, 2);
+  // A meta conta toda falha como falha, inclusive a com ida ao local; a cancelada fica fora. A taxa é paga por 2 paradas.
+  assert.equal(statement.days[0].paid, 2);
+  assert.equal(statement.days[0].realized, 1);
+  assert.equal(statement.days[0].failures, 3);
   assert.deepEqual(weeklyOutcomeCounts(statement.days[0].stops), { delivered: 1, failed: 3, visited: 1, open: 0, cancelled: 1 });
 });
 
@@ -503,7 +509,7 @@ test('caixa de detalhes: ida ao local com a origem, taxa e meta do bônus de cad
   const [delivered, visited, missed, unknown, pending, manual] = statement.days[0].stops;
   assert.deepEqual(weeklyStopFacts(delivered, null), { visit: null, fee: { cents: 700, note: 'pela distância' }, goal: 'Conta como realizada' });
   assert.deepEqual(weeklyStopFacts(visited, null), {
-    visit: { answer: 'Sim', source: 'Informado pelo entregador no app' }, fee: { cents: 700, note: 'pela distância' }, goal: 'Conta como realizada',
+    visit: { answer: 'Sim', source: 'Informado pelo entregador no app' }, fee: { cents: 700, note: 'pela distância' }, goal: 'Conta como falha (a taxa é paga pela ida ao local)',
   });
   // Ajuste do financeiro: a resposta vem da marca, e a origem diz isso.
   assert.deepEqual(weeklyStopFacts(missed, { wentToLocation: false }), {
@@ -511,19 +517,92 @@ test('caixa de detalhes: ida ao local com a origem, taxa e meta do bônus de cad
   });
   assert.deepEqual(weeklyStopFacts(unknown, null), {
     visit: { answer: 'Não informado', source: 'O entregador não informou no app' },
-    fee: { cents: null, note: 'Sem taxa até confirmar a ida ao local' }, goal: 'Conta como falha até confirmar a ida ao local',
+    fee: { cents: null, note: 'Sem taxa até confirmar a ida ao local' }, goal: 'Conta como falha',
   });
   assert.deepEqual(weeklyStopFacts(pending, null).fee, { cents: null, note: 'A confirmar: cidade fora da tabela' });
   assert.deepEqual(weeklyStopFacts(manual, null).fee, { cents: 1500, note: 'taxa manual' });
 });
 
-test('caixa de detalhes: pedido pago em outra parada não conta de novo na meta', () => {
+test('caixa de detalhes: pedido pago em outra parada: a falha conta, a entrega repetida não', () => {
   const statement = week([
     one({}),
     one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24', status: 'failed', failureReason: 'ausente', wentToLocation: true }),
   ]);
   assert.deepEqual(weeklyStopFacts(statement.days[1].stops[0], null), {
     visit: { answer: 'Sim', source: 'Informado pelo entregador no app' },
-    fee: { cents: null, note: 'Paga na outra parada do mesmo pedido, em 23/11' }, goal: 'Não conta: o pedido já conta na outra parada',
+    fee: { cents: null, note: 'Paga na outra parada do mesmo pedido, em 23/11' }, goal: 'Conta como falha',
   });
+  const twice = week([one({}), one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24' })]);
+  assert.equal(weeklyStopFacts(twice.days[1].stops[0], null).goal, 'Não conta: o pedido já conta na outra parada');
+  assert.equal(weeklyStopFacts(twice.days[1].stops[0], null).visit, null);
+});
+
+const visitedFail = (index: number, overrides: Partial<WeeklyStopInput> = {}) => one({
+  stopKey: 'r1|' + index, sequence: index, orderNumber: 'P' + index, status: 'failed', failureReason: 'ausente', wentToLocation: true, ...overrides,
+});
+const delivered = (index: number) => one({ stopKey: 'r1|' + index, sequence: index, orderNumber: 'P' + index });
+
+test('meta: falha com ida ao local paga a taxa, mas conta como falha', () => {
+  const stops = [...Array.from({ length: 19 }, (_, index) => delivered(index)), visitedFail(19)];
+  const statement = week(stops);
+  assert.equal(statement.totals.realized, 19);
+  assert.equal(statement.totals.failures, 1);
+  assert.equal(statement.totals.paid, 20);
+  assert.equal(statement.totals.feesCents, 20 * 700);
+  assert.equal(statement.totals.realizedBasisPoints, 9500);
+  assert.equal(statement.totals.targetMet, true);
+  const two = week([...Array.from({ length: 18 }, (_, index) => delivered(index)), visitedFail(18), visitedFail(19, { failureReason: 'recusou' })]);
+  assert.equal(two.totals.realized, 18);
+  assert.equal(two.totals.failures, 2);
+  assert.equal(two.totals.paid, 20);
+  assert.equal(two.totals.realizedBasisPoints, 9000);
+  assert.equal(two.totals.targetMet, false);
+  assert.equal(two.totals.bonusCents, 0);
+});
+
+test('meta: cancelada pelo financeiro fica fora da conta', () => {
+  const statement = week([delivered(0), visitedFail(1, { cancelled: true }), one({ stopKey: 'r1|2', sequence: 2, orderNumber: 'P2', status: 'failed', wentToLocation: false, cancelled: true })]);
+  assert.equal(statement.totals.cancelled, 2);
+  assert.equal(statement.totals.realized, 1);
+  assert.equal(statement.totals.failures, 0);
+  assert.equal(statement.days[0].failures, 0);
+  assert.equal(statement.totals.realizedBasisPoints, 10000);
+});
+
+test('meta: tentativa que falhou e depois foi entregue conta a falha e a entrega', () => {
+  const statement = week([
+    visitedFail(0, { orderNumber: 'P7' }),
+    one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24', orderNumber: 'P7' }),
+  ]);
+  assert.equal(statement.days[0].stops[0].classification, 'paid_elsewhere');
+  assert.equal(statement.totals.failures, 1);
+  assert.equal(statement.totals.realized, 1);
+  assert.equal(statement.totals.paid, 1);
+  assert.equal(statement.totals.realizedBasisPoints, 5000);
+  // A entrega repetida do mesmo pedido continua fora da conta.
+  const twice = week([delivered(0), one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24', orderNumber: 'P0' })]);
+  assert.equal(twice.totals.realized, 1);
+  assert.equal(twice.totals.failures, 0);
+});
+
+test('meta: falha com ida a confirmar conta como falha', () => {
+  const statement = week([delivered(0), one({ stopKey: 'r1|1', sequence: 1, orderNumber: 'P1', status: 'failed', wentToLocation: null })]);
+  assert.equal(statement.totals.unknownVisits, 1);
+  assert.equal(statement.totals.failures, 1);
+  assert.equal(statement.totals.realized, 1);
+  assert.equal(statement.totals.paid, 1);
+});
+
+test('dia: paid conta as paradas com taxa; realized e failures seguem a meta', () => {
+  const statement = week([
+    delivered(0), delivered(1), visitedFail(2),
+    one({ stopKey: 'r1|3', sequence: 3, orderNumber: 'P3', status: 'failed', wentToLocation: false }),
+    one({ stopKey: 'r1|4', sequence: 4, orderNumber: 'P4', status: 'open' }),
+  ]);
+  const day = statement.days[0];
+  assert.equal(day.paid, 3);
+  assert.equal(day.realized, 2);
+  assert.equal(day.failures, 2);
+  assert.equal(day.open, 1);
+  assert.equal(statement.totals.paid, 3);
 });

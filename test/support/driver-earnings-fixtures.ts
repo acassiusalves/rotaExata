@@ -28,7 +28,7 @@ const stop = (routeDate: string, sequence: number, overrides: Partial<WeeklyStop
   wentToLocation: null, cancelled: false, notOrder: false, distanceMeters: 3000, distanceNeedsReview: false, ...overrides,
 });
 
-// Semana de 30/11 com paradas de segunda a sexta; quinta tem uma falha com ida ao local (conta como realizada) e uma sem ida (falha). Cada entregue em Goiânia perto paga R$ 7,00.
+// Semana de 30/11 com paradas de segunda a sexta; quinta tem uma falha com ida ao local (taxa paga, mas conta como falha na meta): 19 de 20 = 95%, meta batida. Cada entregue em Goiânia perto paga R$ 7,00.
 export const statement = computeWeeklyStatement({
   weekStart: '2026-11-30',
   stops: [
@@ -37,7 +37,6 @@ export const statement = computeWeeklyStatement({
     stop('2026-12-02', 0), stop('2026-12-02', 1),
     stop('2026-12-03', 0), stop('2026-12-03', 1), stop('2026-12-03', 2), stop('2026-12-03', 3),
     stop('2026-12-03', 4, { status: 'failed', failureReason: 'ausente', wentToLocation: true }),
-    stop('2026-12-03', 5, { status: 'failed', failureReason: 'endereco_incorreto', wentToLocation: false }),
     ...[0, 1, 2, 3, 4, 5, 6, 7].map(sequence => stop('2026-12-04', sequence)),
   ],
   advances: [{ id: 'adv-1', paidOn: '2026-12-03', cents: 10000, note: null }],
