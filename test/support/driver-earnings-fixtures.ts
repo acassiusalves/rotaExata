@@ -81,3 +81,11 @@ export const liveWeekPage = liveOf([
   stop('2026-12-07', 2, { distanceMeters: null, distanceNeedsReview: true }),
 ]);
 export const emptyLiveWeekPage = liveOf([]);
+
+// Dia da prévia com uma entrega e uma parada ainda sem resultado (tarefa 6).
+const openLive = computeWeeklyStatement({
+  weekStart: '2026-12-07',
+  stops: [stop('2026-12-08', 0), stop('2026-12-08', 1, { status: 'open' })],
+  advances: [], paidBefore: [],
+}, WEEKLY_POLICY_V1);
+export const liveOpenDay = openLive.days.find(day => day.date === '2026-12-08')!;

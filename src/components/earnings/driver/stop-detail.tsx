@@ -13,11 +13,13 @@ function Line({ label, children }: { label: string; children: React.ReactNode })
   return <div className="flex items-start justify-between gap-3 py-3"><span className="font-medium text-foreground">{label}</span><span className="text-right text-foreground">{children}</span></div>;
 }
 
-export function StopDetail({ stop, rule, adjustedVisit }: { stop: WeeklyStopResult; rule: WeeklyRuleDefinition; adjustedVisit: boolean }) {
-  const situation = weeklyStopSituation(stop);
+export function StopDetail({ stop, rule, adjustedVisit, live = false }: { stop: WeeklyStopResult; rule: WeeklyRuleDefinition; adjustedVisit: boolean; live?: boolean }) {
+  const base = weeklyStopSituation(stop);
+  const pending = live && base.outcome === 'open';
+  const situation = pending ? { ...base, label: 'Pendente' } : base;
   const facts = driverStopFacts(stop, adjustedVisit);
-  const explanation = feeExplanation(stop, rule);
-  const earned = stop.payable && stop.feeCents !== null ? displayCents(stop.feeCents) : stop.payable ? 'A confirmar' : 'Sem taxa';
+  const explanation = pending ? { title: 'A taxa entra quando você registrar a entrega', hint: null } : feeExplanation(stop, rule);
+  const earned = pending ? 'A entregar' : stop.payable && stop.feeCents !== null ? displayCents(stop.feeCents) : stop.payable ? 'A confirmar' : 'Sem taxa';
   return <div>
     <h1 className="sr-only">{'Pedido ' + (stop.orderNumber ?? 'Parada ' + stop.sequence)}</h1>
     <section className="rounded-2xl border bg-background p-5" aria-label="Pedido">

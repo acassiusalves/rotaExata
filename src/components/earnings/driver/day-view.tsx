@@ -1,6 +1,6 @@
 import { ChevronRight, CircleCheck, CircleX } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { dayLongLabel, plural } from '@/lib/earnings/driver-earnings-text';
+import { dayLongLabel, liveWeekNote, plural } from '@/lib/earnings/driver-earnings-text';
 import { km } from '@/lib/earnings/weekly-format';
 import { weeklyStopSituation } from '@/lib/earnings/weekly-contract';
 import type { WeeklyDay, WeeklyStopResult } from '@/lib/earnings/weekly';
@@ -16,9 +16,12 @@ function feeLabel(stop: WeeklyStopResult): { text: string; muted: boolean } {
   return { text: 'Sem taxa', muted: true };
 }
 
-function StopItem({ stop, weekStart, date, Link }: { stop: WeeklyStopResult; weekStart: string; date: string; Link: LinkLike }) {
-  const situation = weeklyStopSituation(stop);
-  const fee = feeLabel(stop);
+function StopItem({ stop, weekStart, date, live, Link }: { stop: WeeklyStopResult; weekStart: string; date: string; live: boolean; Link: LinkLike }) {
+  const base = weeklyStopSituation(stop);
+  // Na prévia, parada sem resultado ainda vai ser entregue: o texto vivo fica só aqui, a regra compartilhada não muda.
+  const pending = live && base.outcome === 'open';
+  const situation = pending ? { ...base, label: 'Pendente' } : base;
+  const fee = pending ? { text: 'A entregar', muted: true } : feeLabel(stop);
   const why = situation.outcome === 'failed' && situation.reason
     ? situation.reason + (stop.wentToLocation === true ? ' · foi ao local' : stop.wentToLocation === false ? ' · não foi ao local' : '')
     : situation.detail;
@@ -56,8 +59,8 @@ export function EmptyDay({ date }: { date: string }) {
   </section>;
 }
 
-export function DayView({ day, weekStart, status, filter, onFilter, Link = PlainLink }: {
-  day: WeeklyDay; weekStart: string; status: 'draft' | 'closed'; filter: DayFilter; onFilter: (filter: DayFilter) => void; Link?: LinkLike;
+export function DayView({ day, weekStart, status, filter, onFilter, live = false, Link = PlainLink }: {
+  day: WeeklyDay; weekStart: string; status: 'draft' | 'closed'; filter: DayFilter; onFilter: (filter: DayFilter) => void; live?: boolean; Link?: LinkLike;
 }) {
   const total = dayOrderCount(day);
   const stops = day.stops.filter(matches(filter));
@@ -67,7 +70,8 @@ export function DayView({ day, weekStart, status, filter, onFilter, Link = Plain
     <h1 className="text-sm font-normal text-muted-foreground">{dayLongLabel(day.date)}</h1>
     <p className="text-4xl font-bold tracking-tight tabular-nums text-foreground">{displayCents(day.totalCents)}</p>
     <p className="mt-1 text-sm text-muted-foreground">{plural(total, 'pedido', 'pedidos') + ' · rota ' + day.routeCodes.join(', ')}</p>
-    {status === 'draft' && <p className="mt-2 text-xs text-muted-foreground">Semana em conferência: os valores podem mudar até o fechamento.</p>}
+    {live ? <p className="mt-2 text-xs text-muted-foreground">{liveWeekNote}</p>
+      : status === 'draft' && <p className="mt-2 text-xs text-muted-foreground">Semana em conferência: os valores podem mudar até o fechamento.</p>}
     <div className="mt-4 divide-y rounded-2xl border bg-background px-4 text-sm">
       <MoneyRow label="Taxas de entrega" value={displayCents(day.feesCents)} hint={plural(day.realized, 'realizado', 'realizados')} />
       <MoneyRow label="Ajuda de custo do dia" value={displayCents(day.allowanceCents)} />
@@ -83,7 +87,7 @@ export function DayView({ day, weekStart, status, filter, onFilter, Link = Plain
       </button>)}
     </div>
     <ul className="mt-3 divide-y rounded-2xl border bg-background px-4 text-sm">
-      {stops.map(stop => <StopItem key={stop.stopKey} stop={stop} weekStart={weekStart} date={day.date} Link={Link} />)}
+      {stops.map(stop => <StopItem key={stop.stopKey} stop={stop} weekStart={weekStart} date={day.date} live={live} Link={Link} />)}
     </ul>
   </section>;
 }

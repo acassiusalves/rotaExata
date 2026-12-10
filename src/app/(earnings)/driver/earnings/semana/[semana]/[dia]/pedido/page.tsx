@@ -28,11 +28,11 @@ function DriverStop({ weekStart, date, stopKey }: { weekStart: string; date: str
   const dayHref = '/driver/earnings/semana/' + weekStart + '/' + date;
   const closing = page?.closing && page.closing.weekStart === weekStart ? page.closing : null;
   const stop = closing?.statement.days.find(item => item.date === date)?.stops.find(item => item.stopKey === stopKey);
-  // Em semana aberta o extrato é o da última gravação e as marcas são vivas: só semana fechada confirma o ajuste.
-  const adjustedVisit = !!page && closing?.status === 'closed' && page.adjustedVisits.includes(stopKey);
+  // Em semana em conferência o extrato é o da última gravação e as marcas são vivas: só semana fechada ou a prévia confirmam o ajuste.
+  const adjustedVisit = !!page && page.adjustedVisits.includes(stopKey) && (closing?.status === 'closed' || !!page.live);
   return <div className="space-y-4 p-4">
     <BackLink href={dayHref} label={dayLongLabel(date)} Link={Link} />
-    {page && stop ? <StopDetail stop={stop} rule={page.rule.definition} adjustedVisit={adjustedVisit} />
+    {page && stop ? <StopDetail stop={stop} rule={page.rule.definition} adjustedVisit={adjustedVisit} live={!!page.live} />
       : page ? <ScreenMessage title="Não encontramos este pedido nesta semana." back={{ href: dayHref, label: 'Voltar para o dia' }} Link={Link} />
         : error ? <ScreenMessage title={earningsErrorText(error)} retry={refresh} />
           : <p role="status" className="text-sm text-muted-foreground">Carregando…</p>}

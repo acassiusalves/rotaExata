@@ -27,7 +27,7 @@ function DriverDay({ weekStart, date }: { weekStart: string; date: string }) {
   const day = closing?.statement.days.find(item => item.date === date);
   return <div className="space-y-4 p-4">
     <BackLink href={weekHref} label={weekTitle(weekStart)} Link={Link} />
-    {closing && day ? <DayView day={day} weekStart={weekStart} status={closing.status} filter={filter} onFilter={setFilter} Link={Link} />
+    {closing && day ? <DayView day={day} weekStart={weekStart} status={closing.status} filter={filter} onFilter={setFilter} live={!!page?.live} Link={Link} />
       : closing ? <EmptyDay date={date} />
       : page ? <ScreenMessage title="Não encontramos este dia nesta semana." back={{ href: weekHref, label: 'Voltar para a semana' }} Link={Link} />
         : error ? <ScreenMessage title={earningsErrorText(error)} retry={refresh} />
