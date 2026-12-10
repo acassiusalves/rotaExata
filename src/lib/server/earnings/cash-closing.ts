@@ -31,6 +31,8 @@ export type CashSyncResult = { unlinked: CashUnlinked[]; updatedAt: string | nul
 export const CASH_SYNC_TTL_MS = 60_000;
 export const CASH_SYNC_CACHE_MAX = 500;
 export const CASH_OVERVIEW_MISSING_WEEKS = 6;
+// Teto de semanas lidas do Firestore por abertura da tela (cada semana é uma leitura das rotas e um sync).
+export const CASH_OVERVIEW_MAX_WEEKS = 10;
 const CASH_MAX_ROWS = 5000;
 
 // Erros que o banco devolve como { errorCode }. A pausa do semanal vem das RPCs de equipe (weekly_staff_actor) e
@@ -76,6 +78,19 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message.slice(0, 300) : 'unknown';
 }
 
+// Erro do sync de uma semana: sessão e acesso (401/403) e caixa pausado valem para a resposta inteira; os demais (semana
+// recusada, banco fora, falha da chamada) contam como a leitura das rotas fora: log, stale e a semana fica de fora.
+async function syncWeek<T>(rpc: CashRpc, body: Record<string, unknown>, week: string, log: CashLog | undefined): Promise<T | null> {
+  try {
+    return await call<T>(rpc, 'rota_earnings_cash_sync', body);
+  } catch (error) {
+    if (error instanceof EarningsError && (error.status === 401 || error.status === 403 || error.code === 'earnings_cash_paused')) throw error;
+    // Só a semana e o código: a mensagem de uma falha da chamada pode trazer dados das linhas.
+    log?.('earnings_cash_sync_failed', { weekStart: week, code: error instanceof EarningsError ? error.code : 'unknown' });
+    return null;
+  }
+}
+
 // Mesma validação de cash_row_valid no banco: uma linha fora dela recusaria a semana inteira. Também tira a parada
 // repetida (fica a primeira, como no extrato semanal).
 function sendableRows(rows: CashSourceRow[], weekStart: string, log: CashLog | undefined): CashSourceRow[] {
@@ -119,12 +134,12 @@ function namedUnlinked(raw: RawSync['unlinked'], rows: CashSourceRow[]): CashUnl
   }));
 }
 
-function sumUnlinked(entries: SyncEntry[]): CashUnlinked[] {
+function sumUnlinked(entries: { week: string; entry: SyncEntry }[]): CashUnlinked[] {
   const byUid = new Map<string, CashUnlinked>();
-  for (const entry of entries) {
+  // Da semana mais antiga para a mais nova (a leitura segue a prioridade): fica o nome da mais recente.
+  for (const { entry } of [...entries].sort((a, b) => a.week.localeCompare(b.week))) {
     for (const item of entry.unlinked) {
       const current = byUid.get(item.sourceUid);
-      // As semanas vêm em ordem crescente: fica o nome da mais recente.
       byUid.set(item.sourceUid, current
         ? { sourceUid: item.sourceUid, name: item.name, count: current.count + item.count, cents: current.cents + item.cents }
         : { ...item });
@@ -134,57 +149,85 @@ function sumUnlinked(entries: SyncEntry[]): CashUnlinked[] {
 }
 
 // Atualiza a cópia das semanas inteiras (todos os entregadores), uma de cada vez, na ordem recebida. Dentro de 60 s
-// (sem force) não lê o Firestore de novo. Falha do Firestore grava o log e marca stale; erro da RPC passa direto.
+// (sem force) não lê o Firestore de novo. Falha do Firestore ou do sync de uma semana grava o log, marca stale e usa a
+// última cópia daquela semana; sessão, acesso e caixa pausado passam direto.
 export async function syncCashWeeks(rpc: CashRpc, deps: CashStaffDeps, weeks: string[], force: boolean): Promise<CashSyncResult> {
   const now = deps.now ?? Date.now;
-  const used: SyncEntry[] = [];
+  const used: { week: string; entry: SyncEntry }[] = [];
   let stale = false;
   for (const week of weeks) {
     if (!weekStartSchema.safeParse(week).success) throw new EarningsError(400, 'earnings_invalid_cash_request');
     const key = 'week|' + deps.scopeId + '|' + week;
     const hit = syncCache.get(key);
-    if (hit && !force && now() - hit.at < CASH_SYNC_TTL_MS) { used.push(hit); continue; }
+    if (hit && !force && now() - hit.at < CASH_SYNC_TTL_MS) { used.push({ week, entry: hit }); continue; }
     let routes: WeeklyRouteDoc[];
     try {
       routes = await deps.readRoutes(week);
     } catch (error) {
       deps.log?.('earnings_cash_routes_failed', { weekStart: week, error: errorText(error) });
       stale = true;
-      if (hit) used.push(hit);
+      if (hit) used.push({ week, entry: hit });
       continue;
     }
     const rows = sendableRows(cashRowsFromDrivers(weeklySourceFromRoutes(routes, week)), week, deps.log);
-    const synced = await call<RawSync>(rpc, 'rota_earnings_cash_sync', {
-      p_week_start: week, p_source_uids: null, p_rows: rows.map(rpcRow),
-    });
+    const synced = await syncWeek<RawSync>(rpc, { p_week_start: week, p_source_uids: null, p_rows: rows.map(rpcRow) }, week, deps.log);
+    if (!synced) {
+      stale = true;
+      if (hit) used.push({ week, entry: hit });
+      continue;
+    }
     const entry = { at: now(), unlinked: namedUnlinked(synced.unlinked, rows) };
     remember(key, entry);
-    used.push(entry);
+    used.push({ week, entry });
   }
-  const oldest = used.reduce<number | null>((min, entry) => (min === null || entry.at < min ? entry.at : min), null);
+  const oldest = used.reduce<number | null>((min, { entry }) => (min === null || entry.at < min ? entry.at : min), null);
   return { unlinked: sumUnlinked(used), updatedAt: oldest === null ? null : new Date(oldest).toISOString(), stale };
 }
 
-// Semanas lidas ao abrir a tela: a anterior, a atual e as 6 primeiras que nunca foram lidas, sem repetir, em ordem crescente.
-export function cashOverviewWeeks(current: string, missingWeeks: unknown): string[] {
-  const missing = (Array.isArray(missingWeeks) ? missingWeeks : [])
-    .filter((week): week is string => typeof week === 'string' && weekStartSchema.safeParse(week).success && week <= current)
-    .sort()
-    .slice(0, CASH_OVERVIEW_MISSING_WEEKS);
-  return [...new Set([addDays(current, -7), current, ...missing])].sort();
+function weeksUpTo(value: unknown, current: string): string[] {
+  return (Array.isArray(value) ? value : [])
+    .filter((week): week is string => typeof week === 'string' && weekStartSchema.safeParse(week).success && week <= current);
+}
+
+// Semanas lidas ao abrir a tela, nesta prioridade, sem repetir e no máximo 10: a atual; a anterior; as 6 primeiras que
+// nunca foram lidas (da mais antiga); as semanas a reler, com entregador sem conta (da mais nova); e, só no Atualizar
+// (force), as semanas desde a do pendente mais antigo até a atual menos 14 dias (da mais antiga), para edições na origem
+// de entregas antigas ainda em aberto chegarem ao caixa.
+export function cashOverviewWeeks(
+  current: string, view: { missingWeeks?: unknown; recheckWeeks?: unknown; drivers?: unknown }, force: boolean,
+): string[] {
+  const picked = new Set<string>();
+  const add = (week: string) => { if (picked.size < CASH_OVERVIEW_MAX_WEEKS) picked.add(week); };
+  add(current);
+  add(addDays(current, -7));
+  weeksUpTo(view.missingWeeks, current).sort().slice(0, CASH_OVERVIEW_MISSING_WEEKS).forEach(add);
+  weeksUpTo(view.recheckWeeks, current).sort().reverse().forEach(add);
+  if (force) {
+    const oldest = (Array.isArray(view.drivers) ? view.drivers : [])
+      .map(driver => (driver as { oldestPendingDay?: unknown } | null)?.oldestPendingDay)
+      .filter((day): day is string => typeof day === 'string' && isRouteDate(day))
+      .sort()[0];
+    const last = addDays(current, -14);
+    if (oldest) for (let week = mondayOf(oldest); week <= last && picked.size < CASH_OVERVIEW_MAX_WEEKS; week = addDays(week, 7)) add(week);
+  }
+  return [...picked];
 }
 
 type RawOverview = Omit<CashOverview, 'unlinked' | 'updatedAt' | 'stale'>;
 
-// Visão do financeiro: lê a visão (o banco diz hoje e as semanas que faltam), atualiza a cópia e lê a visão de novo.
+// Visão do financeiro: lê a visão (o banco diz hoje, as semanas que faltam e as semanas a reler), atualiza a cópia e lê a
+// visão de novo.
 export async function readCashOverview(rpc: CashRpc, deps: CashStaffDeps, options: { force: boolean }): Promise<CashOverview> {
   const first = await call<RawOverview>(rpc, 'rota_earnings_cash_overview', {});
   // A semana atual sai do dia do banco (America/Sao_Paulo): assim o servidor nunca pede uma semana que o banco acha futura.
   const today = typeof first.today === 'string' && isRouteDate(first.today)
     ? first.today : routeDayFromInstant(new Date((deps.now ?? Date.now)()).toISOString());
-  const sync = await syncCashWeeks(rpc, deps, cashOverviewWeeks(mondayOf(today), first.missingWeeks), options.force);
+  const sync = await syncCashWeeks(rpc, deps, cashOverviewWeeks(mondayOf(today), first, options.force), options.force);
   const overview = await call<RawOverview>(rpc, 'rota_earnings_cash_overview', {});
-  return { ...overview, unlinked: sync.unlinked, updatedAt: sync.updatedAt, stale: sync.stale };
+  return {
+    ...overview, recheckWeeks: Array.isArray(overview.recheckWeeks) ? overview.recheckWeeks : [],
+    unlinked: sync.unlinked, updatedAt: sync.updatedAt, stale: sync.stale,
+  };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -220,6 +263,7 @@ function driverLedger(raw: CashLedger): CashLedger {
 
 // Conta do entregador: atualiza a cópia da semana atual e da anterior só com as entregas dele (cache de 60 s) e lê pela
 // RPC do entregador ou, no modo operador, pela do operador. A autoridade do operador é conferida antes de chegar aqui.
+// Falha do Firestore ou do sync de uma semana marca stale e a conta ainda é lida.
 export async function readDriverCash(
   rpc: CashRpc, deps: CashDriverDeps, who: { sourceUid: string | null; assist: boolean },
 ): Promise<CashDriverCash> {
@@ -243,7 +287,9 @@ export async function readDriverCash(
       }
       const own = weeklySourceFromRoutes(routes, week).filter(driver => driver.sourceUid === sourceUid);
       const rows = sendableRows(cashRowsFromDrivers(own).filter(row => row.sourceUid === sourceUid), week, deps.log);
-      await call<RawSync>(rpc, 'rota_earnings_cash_sync', { p_week_start: week, p_source_uids: [sourceUid], p_rows: rows.map(rpcRow) });
+      // Erro do sync (fora sessão, acesso e pausa) não esconde o cartão: a conta é lida com a última cópia guardada.
+      const synced = await syncWeek<RawSync>(rpc, { p_week_start: week, p_source_uids: [sourceUid], p_rows: rows.map(rpcRow) }, week, deps.log);
+      if (!synced) { stale = true; continue; }
       remember(key, { at: now(), unlinked: [] });
     }
   }

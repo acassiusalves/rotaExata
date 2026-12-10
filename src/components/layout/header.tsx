@@ -52,7 +52,10 @@ export function Header({}: HeaderProps) {
   const navItems = [
     { href: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
     { href: '/permissions', icon: Users, label: 'Usuários' },
-    { href: '/financeiro/pagamentos/semanal', icon: LineChart, label: 'Fechamento semanal' },
+    // Mesma chave do item da barra lateral: sem o fechamento semanal ligado, o item não aparece.
+    ...(process.env.NEXT_PUBLIC_ROTA_EARNINGS_WEEKLY_ENABLED === 'true'
+      ? [{ href: '/financeiro/pagamentos/semanal', icon: LineChart, label: 'Fechamento semanal' }]
+      : []),
     ...(process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED === 'true'
       ? [{ href: '/financeiro/fechamento-de-caixa', icon: HandCoins, label: 'Fechamento de caixa' }]
       : []),

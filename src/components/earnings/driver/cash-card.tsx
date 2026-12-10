@@ -22,12 +22,11 @@ export function CashCard({ cash, Link = PlainLink }: { cash: CashDriverCash; Lin
         {settled || credit ? <CircleCheck className="size-5" aria-hidden="true" /> : <Banknote className="size-5" aria-hidden="true" />}
       </span>
       <div className="min-w-0 flex-1">
-        {settled ? <p className="font-semibold text-foreground">Tudo repassado</p> : <>
-          <p className="text-xs text-muted-foreground">{credit ? 'Crédito' : 'Dinheiro a repassar'}</p>
-          <p className="mt-0.5 text-2xl font-bold tabular-nums text-foreground">{displayCents(Math.abs(cash.pendingCents))}</p>
-        </>}
-        {credit ? <p className="mt-1 text-xs text-muted-foreground">{driverCashCreditLabel(cash.pendingCents)}</p>
-          : !settled && <p className="mt-1 text-xs text-muted-foreground">{pendingSummary(pending.length, oldest)}</p>}
+        <p className="text-xs text-muted-foreground">{settled ? 'Tudo repassado' : credit ? 'Crédito' : 'Dinheiro a repassar'}</p>
+        <p className="mt-0.5 text-2xl font-bold tabular-nums text-foreground">{displayCents(Math.abs(cash.pendingCents))}</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {credit ? driverCashCreditLabel(cash.pendingCents) : settled ? 'Você não tem dinheiro a repassar.' : pendingSummary(pending.length, oldest)}
+        </p>
         {last && <p className="mt-1 text-xs text-muted-foreground">{last}</p>}
       </div>
     </div>

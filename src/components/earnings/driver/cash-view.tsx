@@ -1,6 +1,6 @@
 import { displayCents } from '@/lib/driver-statement';
 import type { CashDriverCash } from '@/lib/earnings/cash-contract';
-import { cashByDay, cashDayLabel, cashShortDay, collectionState, driverCashCreditLabel, pendingSummary } from '@/lib/earnings/cash-text';
+import { cashByDay, cashDayLabel, collectionState, driverCashCreditLabel, pendingSummary } from '@/lib/earnings/cash-text';
 import { lastReceiptText } from './cash-card';
 import { StateChip } from './earnings-ui';
 
@@ -46,7 +46,7 @@ export function CashView({ cash }: { cash: CashDriverCash }) {
       <h2 className="pt-4 text-xs font-semibold text-muted-foreground">Repasses confirmados</h2>
       <ul className="divide-y">
         {cash.receipts.map((receipt, index) => <li key={index} className="flex items-center justify-between gap-3 py-3 text-sm">
-          <span className="text-foreground">{cashShortDay(receipt.receivedOn)}</span>
+          <span className="text-foreground">{cashDayLabel(receipt.receivedOn)}</span>
           <span className="font-semibold tabular-nums text-foreground">{displayCents(receipt.cents)}</span>
         </li>)}
       </ul>

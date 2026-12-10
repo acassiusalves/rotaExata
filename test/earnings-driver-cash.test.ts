@@ -45,11 +45,12 @@ test('o cartão com pendente mostra o valor, o resumo, o último repasse e o lin
   assert.match(out, /href="\/driver\/earnings\/caixa"/);
 });
 
-test('o cartão zerado mostra Tudo repassado e o último repasse', () => {
+test('o cartão zerado mostra Tudo repassado, R$ 0,00, a frase da prévia e o último repasse', () => {
   const out = html(CashCard, { cash: zero });
-  assert.match(out, /Tudo repassado/);
+  assert.match(out, /Tudo repassado[\s\S]*R\$ 0,00[\s\S]*Você não tem dinheiro a repassar\./);
   assert.match(out, /Último repasse confirmado: R\$ 89,90 em 09\/12/);
   assert.ok(!out.includes('Dinheiro a repassar</p>'));
+  assert.ok(!out.includes('bg-amber-100'));
 });
 
 test('o cartão com crédito mostra o texto de crédito do app', () => {
@@ -77,10 +78,16 @@ test('a página agrupa por dia, do mais novo ao mais antigo, e mostra a entrega 
   assert.ok(out.indexOf('#1') < out.indexOf('#2'));
 });
 
-test('a página lista os repasses confirmados com data e valor', () => {
+test('a página lista os repasses confirmados com o dia da semana, a data e o valor', () => {
   const out = html(CashView, { cash: pendingCash });
-  assert.match(out, /Repasses confirmados/);
-  assert.match(out, /09\/12[\s\S]*R\$ 150,00[\s\S]*02\/12[\s\S]*R\$ 90,00/);
+  const receipts = out.slice(out.indexOf('Repasses confirmados'));
+  assert.ok(receipts.length < out.length);
+  assert.match(receipts, /Quarta, 09\/12[\s\S]*R\$ 150,00[\s\S]*Quarta, 02\/12[\s\S]*R\$ 90,00/);
+});
+
+test('a página Dinheiro das entregas usa o texto do caixa desligado no erro', () => {
+  const page = readFileSync('src/app/(earnings)/driver/earnings/caixa/page.tsx', 'utf8');
+  assert.match(page, /driverCashErrorText\(cash\.error, earningsErrorText\)/);
 });
 
 test('nada do entregador mostra observação nem quem confirmou', () => {

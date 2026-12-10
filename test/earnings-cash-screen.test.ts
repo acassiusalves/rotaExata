@@ -35,7 +35,7 @@ const ids = {
   rafael: '55555555-5555-4555-8555-555555555555',
 };
 const overview = {
-  enabled: true, startDay: '2026-12-01', today: '2026-12-10', missingWeeks: [], receivedTodayCents: 32000, receivedTodayCount: 1,
+  enabled: true, startDay: '2026-12-01', today: '2026-12-10', missingWeeks: [], recheckWeeks: [], receivedTodayCents: 32000, receivedTodayCount: 1,
   drivers: [
     { driverId: ids.ana, name: 'Ana Paula Souza', pendingCents: 18790, pendingCount: 3, oldestPendingDay: '2026-12-09', lastReceipt: { receivedOn: '2026-12-08', cents: 25000 } },
     { driverId: ids.diego, name: 'Diego Ramos', pendingCents: 58920, pendingCount: 9, oldestPendingDay: '2026-12-07', lastReceipt: { receivedOn: '2026-12-04', cents: 41000 } },
@@ -264,23 +264,28 @@ async function menu(file: string, name: string) {
   } }] });
   return load(result.outputFiles[0].text)[name];
 }
-function withCash<T>(value: string | undefined, run: () => T): T {
-  const before = process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED;
-  if (value === undefined) delete process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED; else process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED = value;
+function withEnv<T>(name: string, value: string | undefined, run: () => T): T {
+  const before = process.env[name];
+  if (value === undefined) delete process.env[name]; else process.env[name] = value;
   try { return run(); } finally {
-    if (before === undefined) delete process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED; else process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED = before;
+    if (before === undefined) delete process.env[name]; else process.env[name] = before;
   }
 }
+const withCash = <T>(value: string | undefined, run: () => T) => withEnv('NEXT_PUBLIC_ROTA_CASH_ENABLED', value, run);
+const withWeekly = <T>(value: string | undefined, run: () => T) => withEnv('NEXT_PUBLIC_ROTA_EARNINGS_WEEKLY_ENABLED', value, run);
 
-test('o item Fechamento de caixa some do menu sem a chave', async () => {
+test('os itens Fechamento de caixa e Fechamento semanal somem do menu e do cabeçalho sem as chaves', async () => {
   const Sidebar = await menu('src/components/layout/sidebar.tsx', 'Sidebar');
   const Header = await menu('src/components/layout/header.tsx', 'Header');
   const sidebar = () => render(React.createElement(Sidebar, { isOpen: true, onToggleSidebar: noop }));
   const header = () => render(React.createElement(Header, {}));
-  for (const draw of [sidebar, header]) {
+  for (const [name, draw] of [['sidebar', sidebar], ['header', header]] as const) {
     const on = withCash('true', draw);
-    assert.match(on, /href="\/financeiro\/fechamento-de-caixa"[^>]*>[\s\S]*?Fechamento de caixa/);
-    for (const off of [undefined, 'false', '1']) assert.ok(!withCash(off, draw).includes('fechamento-de-caixa'), String(off));
+    assert.match(on, /href="\/financeiro\/fechamento-de-caixa"[^>]*>[\s\S]*?Fechamento de caixa/, name);
+    for (const off of [undefined, 'false', '1']) assert.ok(!withCash(off, draw).includes('fechamento-de-caixa'), name + ' ' + String(off));
+    const weekly = withWeekly('true', draw);
+    assert.match(weekly, /href="\/financeiro\/pagamentos\/semanal"[^>]*>[\s\S]*?Fechamento semanal/, name);
+    for (const off of [undefined, 'false', '1']) assert.ok(!withWeekly(off, draw).includes('pagamentos/semanal'), name + ' ' + String(off));
   }
 });
 

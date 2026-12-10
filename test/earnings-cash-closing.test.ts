@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import { cashCommandSchema } from '../src/lib/earnings/cash-contract.ts';
 import { addDays } from '../src/lib/earnings/weekly.ts';
 import {
-  cashError, cashOverviewWeeks, CASH_SYNC_TTL_MS, clearCashSyncCache, readCashDriverDetail, readCashOverview, readDriverCash, receiveCash,
-  syncCashWeeks, voidCashReceipt, type CashDriverDeps, type CashRpc, type CashStaffDeps,
+  cashError, cashOverviewWeeks, CASH_OVERVIEW_MAX_WEEKS, CASH_SYNC_TTL_MS, clearCashSyncCache, readCashDriverDetail, readCashOverview,
+  readDriverCash, receiveCash, syncCashWeeks, voidCashReceipt, type CashDriverDeps, type CashRpc, type CashStaffDeps,
 } from '../src/lib/server/earnings/cash-closing.ts';
 import { cashDriverGet, cashStaffGet, cashStaffPost, type CashStaffHttp } from '../src/lib/server/earnings/cash-http.ts';
 import type { WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
@@ -46,8 +46,8 @@ function routesFor(week: string, extra: WeeklyRouteDoc[] = []): WeeklyRouteDoc[]
 }
 
 type Call = [string, Record<string, unknown>];
-const overviewOf = (missingWeeks: string[], drivers: unknown[] = []) => ({
-  enabled: true, startDay: '2026-10-12', today: '2026-12-10', missingWeeks, receivedTodayCents: 0, receivedTodayCount: 0, drivers,
+const overviewOf = (missingWeeks: string[], drivers: unknown[] = [], recheckWeeks: string[] = []) => ({
+  enabled: true, startDay: '2026-10-12', today: '2026-12-10', missingWeeks, recheckWeeks, receivedTodayCents: 0, receivedTodayCount: 0, drivers,
 });
 const ledger = {
   pendingCents: 4500, collectedCents: 4500, receivedCents: 0,
@@ -56,7 +56,11 @@ const ledger = {
   receipts: [{ receivedOn: '2026-12-01', cents: 1000, note: 'interna', createdByName: 'Gestora' }],
 };
 
-function fakeRpc(options: { missingWeeks?: string[]; errors?: Record<string, string> } = {}) {
+function fakeRpc(options: {
+  missingWeeks?: string[]; recheckWeeks?: string[]; firstDrivers?: unknown[]; errors?: Record<string, string>;
+  // Erro do sync de uma semana: código do banco ({ errorCode }) ou falha da chamada (throw).
+  syncError?: (week: string) => string | Error | undefined;
+} = {}) {
   const calls: Call[] = [];
   let overviews = 0;
   const rpc: CashRpc = async <T>(name: string, body: Record<string, unknown>) => {
@@ -65,9 +69,13 @@ function fakeRpc(options: { missingWeeks?: string[]; errors?: Record<string, str
     if (error) return { errorCode: error } as T;
     if (name === 'rota_earnings_cash_overview') {
       overviews++;
-      return overviewOf(options.missingWeeks ?? [], overviews % 2 === 0 ? [{ driverId: DRIVER_ID, name: 'Rafael' }] : []) as T;
+      return overviewOf(options.missingWeeks ?? [], overviews % 2 === 0 ? [{ driverId: DRIVER_ID, name: 'Rafael' }] : options.firstDrivers ?? [],
+        options.recheckWeeks ?? []) as T;
     }
     if (name === 'rota_earnings_cash_sync') {
+      const failure = options.syncError?.(body.p_week_start as string);
+      if (failure instanceof Error) throw failure;
+      if (failure) return { errorCode: failure } as T;
       // O banco devolve as linhas de uid sem conta, agrupadas por uid (sem nome).
       const rows = body.p_rows as { sourceUid: string; cents: number }[];
       const unlinked = new Map<string, { sourceUid: string; count: number; cents: number }>();
@@ -103,13 +111,13 @@ function staffDeps(clock: { t: number }, options: { fail?: (week: string) => boo
   return { deps, reads, logs };
 }
 
-test('a visão sincroniza a semana atual, a anterior e no máximo 6 semanas faltando, em ordem crescente', async () => {
+test('a visão sincroniza, nesta ordem e sem repetir, a semana atual, a anterior e as 6 primeiras semanas faltando', async () => {
   clearCashSyncCache();
   const missing = ['2026-10-12', '2026-10-19', '2026-10-26', '2026-11-02', '2026-11-09', '2026-11-16', '2026-11-23', '2026-11-30', '2026-12-07'];
   const { rpc, calls, syncs } = fakeRpc({ missingWeeks: missing });
   const { deps, reads } = staffDeps({ t: T0 });
   const view = await readCashOverview(rpc, deps, { force: false });
-  const expected = ['2026-10-12', '2026-10-19', '2026-10-26', '2026-11-02', '2026-11-09', '2026-11-16', '2026-11-30', '2026-12-07'];
+  const expected = ['2026-12-07', '2026-11-30', '2026-10-12', '2026-10-19', '2026-10-26', '2026-11-02', '2026-11-09', '2026-11-16'];
   assert.deepEqual(reads, expected);
   assert.deepEqual(syncs().map(call => call[1].p_week_start), expected);
   assert.ok(syncs().every(call => call[1].p_source_uids === null));
@@ -117,11 +125,66 @@ test('a visão sincroniza a semana atual, a anterior e no máximo 6 semanas falt
   assert.equal(calls.at(-1)![0], 'rota_earnings_cash_overview');
   // Devolve a segunda leitura da visão, depois das sincronizações.
   assert.deepEqual(view.drivers, [{ driverId: DRIVER_ID, name: 'Rafael' }]);
+  assert.deepEqual(view.recheckWeeks, []);
   assert.equal(view.stale, false);
   assert.equal(view.updatedAt, new Date(T0).toISOString());
 
-  assert.deepEqual(cashOverviewWeeks('2026-12-07', ['2026-11-30', '2026-12-07']), ['2026-11-30', '2026-12-07']);
-  assert.deepEqual(cashOverviewWeeks('2026-12-07', ['2026-12-01', 'x', '2026-12-14']), ['2026-11-30', '2026-12-07']);
+  assert.deepEqual(cashOverviewWeeks('2026-12-07', { missingWeeks: ['2026-11-30', '2026-12-07'] }, false), ['2026-12-07', '2026-11-30']);
+  assert.deepEqual(cashOverviewWeeks('2026-12-07', { missingWeeks: ['2026-12-01', 'x', '2026-12-14'] }, false), ['2026-12-07', '2026-11-30']);
+  assert.deepEqual(cashOverviewWeeks('2026-12-07', {}, true), ['2026-12-07', '2026-11-30']);
+});
+
+test('as semanas a reler (entregador sem conta) vêm depois das faltando, da mais nova para a mais antiga, e o aviso soma todas', async () => {
+  clearCashSyncCache();
+  const { rpc } = fakeRpc({ missingWeeks: ['2026-11-02'], recheckWeeks: ['2026-10-26', '2026-11-30', '2026-11-16', '2026-12-14', 'x'] });
+  const { deps, reads } = staffDeps({ t: T0 });
+  const view = await readCashOverview(rpc, deps, { force: false });
+  assert.deepEqual(reads, ['2026-12-07', '2026-11-30', '2026-11-02', '2026-11-16', '2026-10-26']);
+  // Xavier (sem conta) tem uma entrega de R$ 15,00 em cada semana lida: o aviso não some com a semana antiga.
+  assert.deepEqual(view.unlinked, [{ sourceUid: 'uid-x', name: 'Xavier', count: 5, cents: 7500 }]);
+  assert.deepEqual(view.recheckWeeks, ['2026-10-26', '2026-11-30', '2026-11-16', '2026-12-14', 'x']);
+  assert.deepEqual(cashOverviewWeeks('2026-12-07', { missingWeeks: ['2026-11-16'], recheckWeeks: ['2026-11-16', '2026-12-07', '2026-11-09'] }, false),
+    ['2026-12-07', '2026-11-30', '2026-11-16', '2026-11-09']);
+});
+
+test('no Atualizar, também as semanas desde a do pendente mais antigo até a atual menos 14 dias, da mais antiga para a mais nova', async () => {
+  clearCashSyncCache();
+  const drivers = [
+    { driverId: DRIVER_ID, oldestPendingDay: '2026-11-20' }, { driverId: 'b', oldestPendingDay: null },
+    { driverId: 'c', oldestPendingDay: '2026-11-04' }, { driverId: 'd', oldestPendingDay: 'ontem' },
+  ];
+  const plain = fakeRpc({ firstDrivers: drivers });
+  const opened = staffDeps({ t: T0 });
+  await readCashOverview(plain.rpc, opened.deps, { force: false });
+  assert.deepEqual(opened.reads, ['2026-12-07', '2026-11-30']);
+
+  clearCashSyncCache();
+  const forced = fakeRpc({ firstDrivers: drivers });
+  const refreshed = staffDeps({ t: T0 });
+  await readCashOverview(forced.rpc, refreshed.deps, { force: true });
+  assert.deepEqual(refreshed.reads, ['2026-12-07', '2026-11-30', '2026-11-02', '2026-11-09', '2026-11-16', '2026-11-23']);
+
+  assert.deepEqual(cashOverviewWeeks('2026-12-07', { drivers: [{ oldestPendingDay: '2026-11-24' }] }, true), ['2026-12-07', '2026-11-30', '2026-11-23']);
+  assert.deepEqual(cashOverviewWeeks('2026-12-07', { drivers: [{ oldestPendingDay: '2026-12-01' }] }, true), ['2026-12-07', '2026-11-30']);
+  assert.deepEqual(cashOverviewWeeks('2026-12-07', { missingWeeks: ['2026-11-09'], recheckWeeks: ['2026-11-16'], drivers: [{ oldestPendingDay: '2026-11-04' }] }, true),
+    ['2026-12-07', '2026-11-30', '2026-11-09', '2026-11-16', '2026-11-02', '2026-11-23']);
+});
+
+test('cada abertura lê no máximo 10 semanas, na ordem de prioridade', async () => {
+  clearCashSyncCache();
+  assert.equal(CASH_OVERVIEW_MAX_WEEKS, 10);
+  const missing = ['2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26', '2026-11-02', '2026-11-09', '2026-11-16', '2026-11-23'];
+  const { rpc, syncs } = fakeRpc({
+    missingWeeks: missing, recheckWeeks: ['2026-11-23', '2026-11-16', '2026-09-28'], firstDrivers: [{ driverId: DRIVER_ID, oldestPendingDay: '2026-09-01' }],
+  });
+  const { deps, reads } = staffDeps({ t: T0 });
+  await readCashOverview(rpc, deps, { force: true });
+  const expected = ['2026-12-07', '2026-11-30', '2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26', '2026-11-02', '2026-11-09', '2026-11-23', '2026-11-16'];
+  assert.deepEqual(reads, expected);
+  assert.equal(syncs().length, 10);
+  // Sem semanas faltando, a sobra vai para as semanas a reler e depois para as do Atualizar.
+  assert.deepEqual(cashOverviewWeeks('2026-12-07', { recheckWeeks: ['2026-09-28'], drivers: [{ oldestPendingDay: '2026-09-01' }] }, true),
+    ['2026-12-07', '2026-11-30', '2026-09-28', '2026-08-31', '2026-09-07', '2026-09-14', '2026-09-21', '2026-10-05', '2026-10-12', '2026-10-19']);
 });
 
 test('as linhas mandadas ao banco usam as chaves camelCase, sem o nome do entregador', async () => {
@@ -144,16 +207,16 @@ test('uma segunda chamada em menos de 60 s não lê o Firestore de novo; com for
   const { rpc, syncs } = fakeRpc();
   const { deps, reads } = staffDeps(clock);
   await readCashOverview(rpc, deps, { force: false });
-  assert.deepEqual(reads, ['2026-11-30', '2026-12-07']);
+  assert.deepEqual(reads, ['2026-12-07', '2026-11-30']);
   clock.t = T0 + CASH_SYNC_TTL_MS - 1000;
   const cached = await readCashOverview(rpc, deps, { force: false });
-  assert.deepEqual(reads, ['2026-11-30', '2026-12-07']);
+  assert.deepEqual(reads, ['2026-12-07', '2026-11-30']);
   assert.equal(syncs().length, 2);
   assert.equal(cached.updatedAt, new Date(T0).toISOString());
   assert.deepEqual(cached.unlinked, [{ sourceUid: 'uid-x', name: 'Xavier', count: 2, cents: 3000 }]);
 
   await readCashOverview(rpc, deps, { force: true });
-  assert.deepEqual(reads, ['2026-11-30', '2026-12-07', '2026-11-30', '2026-12-07']);
+  assert.deepEqual(reads, ['2026-12-07', '2026-11-30', '2026-12-07', '2026-11-30']);
   assert.equal(syncs().length, 4);
 
   clock.t = T0 + 3 * CASH_SYNC_TTL_MS;
@@ -190,6 +253,18 @@ test('unlinked soma por uid as linhas devolvidas pelas sincronizações e leva o
   assert.equal(result.stale, false);
 });
 
+test('unlinked leva o nome da semana mais recente, mesmo lendo a semana atual primeiro', async () => {
+  clearCashSyncCache();
+  const { rpc } = fakeRpc();
+  const deps: CashStaffDeps = {
+    scopeId: SCOPE, now: () => T0,
+    readRoutes: async week => routesFor(week).map(route => route.id.startsWith('RX-') && week === '2026-11-30'
+      ? { ...route, data: { ...route.data, driverInfo: { name: 'Xavier Antigo' } } } : route),
+  };
+  const result = await syncCashWeeks(rpc, deps, ['2026-12-07', '2026-11-30'], false);
+  assert.deepEqual(result.unlinked, [{ sourceUid: 'uid-x', name: 'Xavier', count: 2, cents: 3000 }]);
+});
+
 test('se o Firestore falhar, devolve a cópia guardada com stale e grava o log sem dados de cliente', async () => {
   clearCashSyncCache();
   const clock = { t: T0 };
@@ -217,6 +292,48 @@ test('se o Firestore falhar, devolve a cópia guardada com stale e grava o log s
   assert.equal(empty.stale, true);
   assert.equal(empty.updatedAt, null);
   assert.deepEqual(empty.unlinked, []);
+});
+
+test('erro do sync de uma semana não derruba a visão: log só com a semana e o código, stale e a conta lida', async () => {
+  clearCashSyncCache();
+  const clock = { t: T0 };
+  let failWeek: string | null = null;
+  const { rpc, calls } = fakeRpc({ syncError: week => (week === failWeek ? 'earnings_invalid_cash_request' : undefined) });
+  const { deps, logs } = staffDeps(clock);
+  await readCashOverview(rpc, deps, { force: false });
+  failWeek = '2026-11-30';
+  clock.t = T0 + 2 * CASH_SYNC_TTL_MS;
+  const view = await readCashOverview(rpc, deps, { force: false });
+  assert.equal(view.stale, true);
+  assert.equal(calls.at(-1)![0], 'rota_earnings_cash_overview');
+  assert.deepEqual(view.drivers, [{ driverId: DRIVER_ID, name: 'Rafael' }]);
+  // A semana que falhou usa a última cópia; a atual foi lida agora.
+  assert.deepEqual(view.unlinked, [{ sourceUid: 'uid-x', name: 'Xavier', count: 2, cents: 3000 }]);
+  assert.equal(view.updatedAt, new Date(T0).toISOString());
+  assert.deepEqual(logs, [['earnings_cash_sync_failed', { weekStart: '2026-11-30', code: 'earnings_invalid_cash_request' }]]);
+
+  // Falha da chamada (rede): também stale, com código genérico e sem a mensagem do erro.
+  clearCashSyncCache();
+  const thrown = fakeRpc({ syncError: week => (week === '2026-12-07' ? new Error('fetch failed Ana Cliente P-100') : undefined) });
+  const cold = staffDeps({ t: T0 });
+  const coldView = await readCashOverview(thrown.rpc, cold.deps, { force: false });
+  assert.equal(coldView.stale, true);
+  assert.deepEqual(cold.logs, [['earnings_cash_sync_failed', { weekStart: '2026-12-07', code: 'unknown' }]]);
+  assert.deepEqual(coldView.unlinked, [{ sourceUid: 'uid-x', name: 'Xavier', count: 1, cents: 1500 }]);
+});
+
+test('erro de acesso ou caixa pausado no sync da visão ainda responde com o erro', async () => {
+  const cases: [string, number, string][] = [
+    ['platform_access_denied', 403, 'earnings_access_denied'], ['platform_session_revoked', 401, 'earnings_unauthorized'],
+    ['earnings_cash_paused', 404, 'earnings_cash_paused'], ['earnings_weekly_paused', 404, 'earnings_cash_paused'],
+  ];
+  for (const [code, status, mapped] of cases) {
+    clearCashSyncCache();
+    const { rpc } = fakeRpc({ syncError: () => code });
+    const { deps, logs } = staffDeps({ t: T0 });
+    await assert.rejects(readCashOverview(rpc, deps, { force: false }), { status, code: mapped }, code);
+    assert.deepEqual(logs, [], code);
+  }
 });
 
 test('caixa desligado no banco responde antes de ler o Firestore', async () => {
@@ -283,6 +400,29 @@ test('modo operador lê pela RPC do operador; Firestore fora devolve a conta gua
   assert.deepEqual(calls, [['rota_earnings_cash_assist_read', { p_source_uid: 'uid-a' }]]);
   assert.ok(logs.length > 0 && logs.every(entry => entry[0] === 'earnings_cash_routes_failed'));
   assert.ok(!JSON.stringify(logs).includes('Ana Cliente'));
+});
+
+test('no app do entregador, erro do sync vira stale e a conta ainda é lida; acesso e pausa derrubam', async () => {
+  clearCashSyncCache();
+  const { rpc, calls, syncs } = fakeRpc({ syncError: week => (week === '2026-11-30' ? 'earnings_invalid_cash_request' : undefined) });
+  const { deps, logs } = driverDeps({ t: T0 });
+  const cash = await readDriverCash(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.equal(cash.stale, true);
+  assert.equal(cash.pendingCents, 4500);
+  assert.deepEqual(calls.at(-1), ['rota_earnings_cash_driver_read', {}]);
+  assert.deepEqual(logs, [['earnings_cash_sync_failed', { weekStart: '2026-11-30', code: 'earnings_invalid_cash_request' }]]);
+  // A semana que falhou não entra no cache: a próxima abertura tenta de novo.
+  await readDriverCash(rpc, deps, { sourceUid: 'uid-a', assist: false });
+  assert.deepEqual(syncs().map(call => call[1].p_week_start), ['2026-11-30', '2026-12-07', '2026-11-30']);
+
+  const cases: [string, number][] = [['platform_access_denied', 403], ['platform_session_revoked', 401], ['earnings_cash_paused', 404]];
+  for (const [code, status] of cases) {
+    clearCashSyncCache();
+    const denied = fakeRpc({ syncError: () => code });
+    const reader = driverDeps({ t: T0 });
+    await assert.rejects(readDriverCash(denied.rpc, reader.deps, { sourceUid: 'uid-a', assist: true }), { status }, code);
+    assert.deepEqual(reader.logs, [], code);
+  }
 });
 
 test('erros do banco viram os status do caixa', () => {

@@ -85,7 +85,8 @@ export type CashDriverRow = {
   lastReceipt: CashReceipt | null;
 };
 
-// Entregador sem conta vinculada com dinheiro nas semanas lidas agora (não fica guardado; aviso da tela).
+// Entregador sem conta vinculada com dinheiro nas semanas lidas agora (não fica guardado; aviso da tela). As semanas com
+// entregador sem conta são relidas a cada abertura (recheckWeeks) até a conta ser vinculada, então o aviso não some.
 export type CashUnlinked = { sourceUid: string; name: string; count: number; cents: number };
 
 // Resposta de GET /api/financeiro/caixa.
@@ -95,13 +96,16 @@ export type CashOverview = {
   today: string;
   // Semanas desde o início que nunca foram lidas por inteiro, em ordem crescente (depois da leitura desta resposta).
   missingWeeks: string[];
+  // Semanas lidas que tinham entrega de entregador sem conta vinculada, da mais nova para a mais antiga (depois da leitura
+  // desta resposta). O servidor relê essas semanas a cada abertura, dentro do teto de 10 semanas.
+  recheckWeeks: string[];
   receivedTodayCents: number;
   receivedTodayCount: number;
   drivers: CashDriverRow[];
   unlinked: CashUnlinked[];
   // Hora (ISO) da cópia mais antiga entre as semanas lidas; null se nenhuma semana pôde ser lida neste servidor.
   updatedAt: string | null;
-  // true quando a leitura das rotas falhou em alguma semana e a resposta usa a última cópia guardada.
+  // true quando a leitura das rotas ou o sync falhou em alguma semana e a resposta usa a última cópia guardada.
   stale: boolean;
 };
 

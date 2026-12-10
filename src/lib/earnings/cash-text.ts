@@ -112,6 +112,7 @@ export const cashMessages: Record<string, string> = {
   earnings_invalid_cash_request: 'Confira o valor, a data e a observação.',
   earnings_cash_driver_not_found: 'Este entregador não está mais no caixa. Atualize a tela.',
   earnings_cash_receipt_not_found: 'Este recebimento não existe mais. Atualize a tela.',
+  earnings_cash_week_too_large: 'Esta semana tem entregas demais para ler de uma vez. Avise o suporte.',
   earnings_cash_not_found: unavailable,
   earnings_cash_paused: unavailable,
 };
@@ -119,6 +120,13 @@ export const cashMessages: Record<string, string> = {
 export function cashErrorText(error: unknown, fallback: (error: unknown) => string): string {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && Object.hasOwn(cashMessages, code) ? cashMessages[code] : fallback(error);
+}
+
+// App do entregador: caixa desligado ou pausado (404) tem texto próprio; o resto fica com a mensagem geral dos ganhos.
+export function driverCashErrorText(error: unknown, fallback: (error: unknown) => string): string {
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  return status === 404 && (code === 'earnings_cash_not_found' || code === 'earnings_cash_paused')
+    ? 'O controle de dinheiro ainda não está disponível.' : fallback(error);
 }
 
 export type CashDay = { day: string; items: CashCollection[] };

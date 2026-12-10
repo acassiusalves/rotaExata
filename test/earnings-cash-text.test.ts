@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
-  cashByDay, cashCardVisible, cashCreditLabel, cashDayLabel, cashErrorText, cashMessages, collectionState, driverCashCreditLabel, pendingSummary, receiveSummary,
+  cashByDay, cashCardVisible, cashCreditLabel, cashDayLabel, cashErrorText, cashMessages, collectionState, driverCashCreditLabel, driverCashErrorText,
+  pendingSummary, receiveSummary,
 } from '../src/lib/earnings/cash-text.ts';
 import { EarningsRequestError } from '../src/lib/earnings/session-request.ts';
 
@@ -43,6 +44,19 @@ test('mensagens de erro do caixa, com o texto combinado', () => {
   assert.equal(cashErrorText(new EarningsRequestError(404, 'earnings_cash_paused'), fallback), cashErrorText(new EarningsRequestError(404, 'earnings_cash_not_found'), fallback));
   assert.equal(cashErrorText(new EarningsRequestError(503, 'earnings_unavailable'), fallback), 'outro');
   assert.equal(cashErrorText(null, fallback), 'outro');
+});
+
+test('semana grande demais tem mensagem própria; no app, caixa desligado ou pausado diz que o controle não está disponível', () => {
+  const fallback = () => 'outro';
+  assert.equal(cashErrorText(new EarningsRequestError(503, 'earnings_cash_week_too_large'), fallback),
+    'Esta semana tem entregas demais para ler de uma vez. Avise o suporte.');
+  for (const code of ['earnings_cash_not_found', 'earnings_cash_paused']) {
+    assert.equal(driverCashErrorText(new EarningsRequestError(404, code), fallback), 'O controle de dinheiro ainda não está disponível.', code);
+  }
+  assert.equal(driverCashErrorText(new EarningsRequestError(404, 'earnings_cash_driver_not_found'), fallback), 'outro');
+  assert.equal(driverCashErrorText(new EarningsRequestError(503, 'earnings_unavailable'), fallback), 'outro');
+  assert.equal(driverCashErrorText(new EarningsRequestError(401, 'earnings_unauthorized'), fallback), 'outro');
+  assert.equal(driverCashErrorText(null, fallback), 'outro');
 });
 
 // Conta do Marcos na ordem do banco (abatimento): dia da rota, depois horário da entrega, depois a parada.
