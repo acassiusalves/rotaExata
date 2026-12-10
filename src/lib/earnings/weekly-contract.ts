@@ -7,6 +7,9 @@ export const weekStartSchema = z.string().refine(value => isRouteDate(value) && 
 const routeDate = z.string().refine(isRouteDate);
 const uuid = z.string().uuid();
 const reason = z.string().trim().min(1).max(600);
+export const weeklyPayoutMethods = ['pix', 'bank_transfer', 'cash', 'other'] as const;
+export type WeeklyPayoutMethod = typeof weeklyPayoutMethods[number];
+export const weeklyPayoutMethodLabel: Record<WeeklyPayoutMethod, string> = { pix: 'Pix', bank_transfer: 'Transferência', cash: 'Dinheiro', other: 'Outro' };
 const sourceUid = z.string().min(1).max(128).regex(/^[^\s/\\]+$/);
 const stopKey = z.string().min(3).max(300);
 const addressKeyField = z.string().min(3).max(300);
@@ -27,6 +30,12 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('void_advance'), weekStart: weekStartSchema, advanceId: uuid, reason }).strict(),
   z.object({ action: z.literal('save'), weekStart: weekStartSchema, sourceUid, expectedRevision: z.number().int().min(0), close: z.boolean() }).strict(),
   z.object({ action: z.literal('reopen'), weekStart: weekStartSchema, sourceUid, expectedRevision: z.number().int().min(1), reason }).strict(),
+  // O valor pago nunca vem do cliente: o banco usa o total do extrato fechado.
+  z.object({
+    action: z.literal('pay_week'), weekStart: weekStartSchema, sourceUid, expectedRevision: z.number().int().min(1),
+    method: z.enum(weeklyPayoutMethods), paidOn: routeDate, reference: z.string().trim().max(200).nullable(), requestId: uuid,
+  }).strict(),
+  z.object({ action: z.literal('void_payout'), weekStart: weekStartSchema, payoutId: uuid, reason }).strict(),
   // Conferência com o entregador: conferir, marcar divergência (com motivo) ou desfazer (pending) um lote de pedidos.
   z.object({
     action: z.literal('set_reviews'), weekStart: weekStartSchema, sourceUid,
@@ -36,6 +45,9 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
 ]).superRefine((command, context) => {
   if (command.action === 'set_reviews' && command.status === 'disputed' && !command.note) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'weekly_dispute_needs_note' });
+  }
+  if (command.action === 'pay_week' && command.paidOn < command.weekStart) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['paidOn'], message: 'weekly_payout_before_week' });
   }
 });
 export type WeeklyCommand = z.infer<typeof weeklyCommandSchema>;
@@ -53,6 +65,10 @@ export type WeeklyAdvanceRow = { id: string; driverId: string; paidOn: string; c
 export type WeeklyReviewRow = {
   driverId: string; stopKey: string; status: 'confirmed' | 'disputed'; feeCents: number | null; classification: string;
   note: string | null; actorName: string | null; updatedAt: string;
+};
+export type WeeklyPayoutRow = {
+  id: string; driverId: string; closingId: string; closingRevision: number; cents: number; method: WeeklyPayoutMethod;
+  reference: string | null; paidOn: string; actorName: string | null; createdAt: string; voidedAt: string | null; voidReason: string | null;
 };
 export type WeeklyClosingRow = {
   id: string; driverId: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement;
@@ -73,6 +89,8 @@ export type WeeklyContext = {
   paidBefore: string[];
   // Conferências da semana (sem linha = a conferir). Banco anterior à conferência não manda o campo.
   reviews?: WeeklyReviewRow[];
+  // Pagamentos da semana, inclusive os desfeitos; banco anterior ao SQL 11 não manda o campo.
+  payouts?: WeeklyPayoutRow[];
   // Regra em vigor na semana (definição ainda não validada). Nula sem versão publicada; banco anterior às regras não manda.
   rule?: { version: number; effectiveWeek: string; definition: unknown } | null;
 };
@@ -127,11 +145,19 @@ export type WeeklyDriverView = {
   closing: Omit<WeeklyClosingRow, 'statement' | 'driverId'> | null;
   marks: WeeklyMark[];
   advances: WeeklyAdvanceRow[];
+  // Pagamentos do entregador na semana, inclusive os desfeitos.
+  payouts: WeeklyPayoutRow[];
   addresses: WeeklyAddressRow[];
   stopDetails: Record<string, WeeklyStopDetail>;
   reviews: Record<string, WeeklyStopReview>;
   reviewSummary: WeeklyReviewSummary;
 };
+// Pagamento não desfeito do fechamento atual (um pagamento de fechamento anterior não vale para o reaberto).
+export function activePayout(driver: Pick<WeeklyDriverView, 'payouts' | 'closing'>): WeeklyPayoutRow | null {
+  const closing = driver.closing;
+  if (!closing) return null;
+  return driver.payouts.find(payout => payout.closingId === closing.id && payout.voidedAt === null) ?? null;
+}
 export type WeeklyWeekView = {
   weekStart: string; weekEnd: string; enabled: boolean; firstWeek: string | null;
   drivers: WeeklyDriverView[]; missingDistances: number;

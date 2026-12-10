@@ -222,6 +222,7 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
       closing: closing ? closingState as WeeklyDriverView['closing'] : null,
       marks: context.marks.filter(mark => driver.stops.some(stop => stop.stopKey === mark.stopKey)),
       advances: context.advances.filter(advance => advance.driverId === driverId),
+      payouts: (context.payouts ?? []).filter(payout => payout.driverId === driverId),
       addresses: frozen ? [] : addressRows(driver, live.get(driver.sourceUid), context),
       stopDetails: stopDetailsOf(driver.stops),
       reviews: review.reviews,
@@ -389,6 +390,19 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
       });
       break;
     }
+    case 'pay_week': {
+      const { driverId } = driverOf(loaded, command.sourceUid);
+      // O valor não vem do comando: o banco paga o total do extrato fechado na revisão informada.
+      await deps.rpc('rota_earnings_weekly_pay', {
+        p_driver_id: driverId, p_week_start: command.weekStart, p_expected_revision: command.expectedRevision,
+        p_method: command.method, p_paid_on: command.paidOn, p_reference: command.reference, p_request_id: command.requestId,
+      });
+      break;
+    }
+    case 'void_payout':
+      if (role !== 'admin' && role !== 'socio') throw new EarningsError(403, 'earnings_access_denied');
+      await deps.rpc('rota_earnings_weekly_void_payout', { p_payout_id: command.payoutId, p_reason: command.reason });
+      break;
   }
   return readWeeklyWeek(deps, command.weekStart);
 }

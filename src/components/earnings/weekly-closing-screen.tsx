@@ -16,6 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { earningsMessage } from '@/components/earnings/earnings-shell';
+import { WeeklyPayoutDialog } from '@/components/earnings/weekly-payout-dialog';
 import { WeeklyRouteDialog } from '@/components/earnings/weekly-route-dialog';
 import { today, weekLabel, WeekPicker } from '@/components/earnings/week-picker';
 import { WeeklyOrdersTable, reviewStamp } from '@/components/earnings/weekly-orders-table';
@@ -24,7 +25,10 @@ import { displayCents } from '@/lib/driver-statement';
 import { defaultBrlInput, parseBrlInput } from '@/lib/earnings/currency-input';
 import { addDays, foldText, MAX_MANUAL_FEE_CENTS, mondayOf, statementRules, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { policyFromRule, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
-import type { WeeklyAddressReason, WeeklyAddressRow, WeeklyCommand, WeeklyDriverView, WeeklyRouteTrace, WeeklyWeekView } from '@/lib/earnings/weekly-contract';
+import {
+  activePayout, weeklyPayoutMethodLabel,
+  type WeeklyAddressReason, type WeeklyAddressRow, type WeeklyCommand, type WeeklyDriverView, type WeeklyPayoutRow, type WeeklyRouteTrace, type WeeklyWeekView,
+} from '@/lib/earnings/weekly-contract';
 import { parseKmToMeters, parseReaisToCents } from '@/lib/earnings/weekly-money';
 
 const endpoint = '/api/financeiro/fechamento-semanal';
@@ -43,6 +47,12 @@ const weeklyMessages: Record<string, string> = {
   earnings_weekly_rule_changed_conflict: 'As regras de ganhos mudaram para esta semana. Atualize a tela e confira os valores antes de fechar.',
   earnings_weekly_rule_invalid: 'As regras de ganhos desta semana estão com um problema. Confira a página Regras de ganhos.',
   earnings_weekly_paid_order_conflict: 'Um pedido deste extrato já foi pago em outro fechamento (outro entregador ou outra semana). Atualize a tela e confira o extrato antes de fechar.',
+  earnings_weekly_paid_conflict: 'Esta semana já tem pagamento registrado. Desfaça o pagamento antes de reabrir ou de registrar outro.',
+  earnings_weekly_not_closed_conflict: 'Só dá para registrar pagamento de semana fechada.',
+  earnings_invalid_weekly_payout_balance: 'O saldo desta semana é zero ou negativo: não há o que pagar.',
+  earnings_invalid_weekly_payout_date: 'A data do pagamento precisa estar entre a segunda-feira da semana e hoje.',
+  earnings_weekly_request_conflict: 'Este envio já foi usado em outro registro. Atualize a tela e tente de novo.',
+  earnings_weekly_payout_not_found: 'Este pagamento não existe mais. Atualize a tela.',
 };
 function message(error: unknown) {
   const code = (error as { code?: string } | null)?.code;
@@ -382,7 +392,11 @@ function ProgressBar({ value, total }: { value: number; total: number }) {
 
 function driverState(driver: WeeklyDriverView): { label: string; className: string } {
   const summary = driver.reviewSummary;
-  if (driver.frozen) return { label: 'Fechada', className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' };
+  if (driver.frozen) {
+    if (activePayout(driver)) return { label: 'Paga', className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' };
+    if (driver.statement.totals.balanceCents <= 0) return { label: 'Fechada · nada a pagar', className: 'bg-muted text-muted-foreground' };
+    return { label: 'Fechada · a pagar', className: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-100' };
+  }
   if (summary.total > 0 && summary.confirmed === summary.total && !driver.statement.provisional) return { label: 'Pronta para fechar', className: 'bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200' };
   if (summary.confirmed + summary.disputed > 0) return { label: 'Em conferência', className: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200' };
   return { label: 'A conferir', className: 'bg-muted text-muted-foreground' };
@@ -452,7 +466,13 @@ function DriverCards({ drivers, selected, onSelect }: { drivers: WeeklyDriverVie
   </div>;
 }
 
+function payoutText(payout: WeeklyPayoutRow) {
+  return 'Pago em ' + weeklyDayLabel(payout.paidOn) + ' · ' + weeklyPayoutMethodLabel[payout.method] + ' · ' + displayCents(payout.cents)
+    + ' · registrado por ' + (payout.actorName ?? 'sistema');
+}
+
 function HistoryPanel({ driver }: { driver: WeeklyDriverView }) {
+  const payouts = [...driver.payouts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const stops = new Map(driver.statement.days.flatMap(day => day.stops).map(stop => [stop.stopKey, stop]));
   const rows = Object.entries(driver.reviews).filter(([, review]) => review.updatedAt)
     .sort(([, a], [, b]) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
@@ -461,6 +481,11 @@ function HistoryPanel({ driver }: { driver: WeeklyDriverView }) {
       {driver.closing.closedAt ? <>Semana fechada em {reviewStamp({ actorName: null, updatedAt: driver.closing.closedAt })}.</>
         : <>Prévia salva em {reviewStamp({ actorName: null, updatedAt: driver.closing.updatedAt })} (revisão {driver.closing.revision}).</>}
     </div>}
+    {payouts.length > 0 && <ul aria-label="Pagamentos da semana" className="divide-y rounded-md border">{payouts.map(payout => <li key={payout.id} className="px-3 py-2">
+      {payout.voidedAt
+        ? <><span className="text-muted-foreground line-through">{payoutText(payout)}</span> <span>desfeito: “{payout.voidReason}”</span></>
+        : <span>{payoutText(payout)}</span>}
+    </li>)}</ul>}
     {!rows.length ? <p className="text-muted-foreground">Nenhuma conferência registrada nesta semana.</p> :
       <ul className="divide-y rounded-md border">{rows.map(([key, review]) => <li key={key} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <span><span className="font-mono text-xs">{stops.get(key)?.orderNumber ?? key}</span>
@@ -525,6 +550,7 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
   const blockers = useMemo(() => driver ? closeBlockers(driver) : [], [driver]);
   const totals = driver?.statement.totals;
   const summary = driver?.reviewSummary;
+  const payout = driver ? activePayout(driver) : null;
   const rules = driver ? statementRules(driver.statement) : null;
   const target = rules ? Math.round(rules.bonusTargetBasisPoints / 100) : 0;
   const weekRule = view?.rule;
@@ -591,11 +617,25 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
                   + displayCents(totals.balanceCents) + '. O servidor recalcula na hora de fechar e recusa se algo tiver mudado.'}
                 trigger={<Button type="button" className="h-10 gap-2" disabled={busy || blockers.length > 0}><Lock className="size-4" aria-hidden="true" />Fechar semana</Button>}
                 onConfirm={() => send({ action: 'save', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing?.revision ?? 0, close: true })} />}
-              {driver.frozen && driver.closing && <ActionDialog askReason busy={busy} confirmLabel="Reabrir semana" title={'Reabrir a semana de ' + driver.name}
-                description="A semana volta a ser prévia e pode ser alterada. Só administrador ou sócio pode reabrir; o motivo fica no histórico."
-                trigger={<Button type="button" variant="outline" className="h-10 gap-2" disabled={busy}><LockOpen className="size-4" aria-hidden="true" />Reabrir semana</Button>}
-                onConfirm={reason => send({ action: 'reopen', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing!.revision, reason })} />}
+              {driver.frozen && !payout && totals.balanceCents > 0 && <WeeklyPayoutDialog key={driver.sourceUid + '|' + driver.statement.weekStart + '|' + (driver.closing?.revision ?? 0)} driver={driver} busy={busy} send={send} />}
+              {payout && <>
+                <span className="inline-flex h-10 items-center gap-2 rounded-md bg-emerald-100 px-3 text-sm font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+                  <BadgeDollarSign className="size-4" aria-hidden="true" />
+                  Pago em {weeklyDayLabel(payout.paidOn)} · {weeklyPayoutMethodLabel[payout.method]} · {displayCents(payout.cents)}</span>
+                <ActionDialog askReason busy={busy} confirmLabel="Desfazer pagamento" title="Desfazer pagamento"
+                  description={'O pagamento de ' + displayCents(payout.cents) + ' de ' + weeklyDayLabel(payout.paidOn) + ' deixa de valer e a semana volta a aparecer como a pagar. Só administrador ou sócio pode desfazer; o motivo fica no histórico.'}
+                  trigger={<Button type="button" variant="outline" className="h-10 gap-2" disabled={busy}><Undo2 className="size-4" aria-hidden="true" />Desfazer pagamento</Button>}
+                  onConfirm={reason => send({ action: 'void_payout', weekStart: view.weekStart, payoutId: payout.id, reason })} />
+              </>}
+              {driver.frozen && driver.closing && (payout
+                ? <Button type="button" variant="outline" className="h-10 gap-2" disabled><LockOpen className="size-4" aria-hidden="true" />Reabrir semana</Button>
+                : <ActionDialog askReason busy={busy} confirmLabel="Reabrir semana" title={'Reabrir a semana de ' + driver.name}
+                  description="A semana volta a ser prévia e pode ser alterada. Só administrador ou sócio pode reabrir; o motivo fica no histórico."
+                  trigger={<Button type="button" variant="outline" className="h-10 gap-2" disabled={busy}><LockOpen className="size-4" aria-hidden="true" />Reabrir semana</Button>}
+                  onConfirm={reason => send({ action: 'reopen', weekStart: view.weekStart, sourceUid: driver.sourceUid, expectedRevision: driver.closing!.revision, reason })} />)}
             </div>
+            {driver.frozen && !payout && totals.balanceCents <= 0 && <p className="text-xs text-muted-foreground">Saldo zero ou negativo: nada a pagar.</p>}
+            {payout && <p className="text-xs text-muted-foreground">Para reabrir: desfaça o pagamento.</p>}
             {!driver.frozen && blockers.length > 0 && <p className="text-xs text-muted-foreground">Para fechar: {blockers.join(', ')}.</p>}
           </div>
         </div>
