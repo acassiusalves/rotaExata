@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_IN_FORCE_V1, WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
-import { activePayout, weeklyCommandSchema, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
+import { activePayout, weeklyCommandSchema, weeklyPayoutVoidNote, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWallet, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
@@ -933,4 +933,11 @@ test('pagamento: comando vai para a RPC sem valor; desfazer exige admin ou sóci
   const view = await readWeeklyWeek(deps(context({ payouts: [{ ...row, driverId: DRIVER_ID }, { ...row, id: 'p2', driverId: other }] })), '2026-11-23');
   assert.deepEqual(view.drivers[0].payouts.map(p => p.id), ['p1']);
   assert.deepEqual((await readWeeklyWeek(deps(context()), '2026-11-23')).drivers[0].payouts, []); // banco anterior ao SQL 11
+});
+
+test('histórico do pagamento desfeito mostra quem desfez, quando o banco informa', () => {
+  assert.equal(weeklyPayoutVoidNote({ voidedByName: 'Ana', voidReason: 'valor errado' }), 'desfeito por Ana: “valor errado”');
+  assert.equal(weeklyPayoutVoidNote({ voidedByName: null, voidReason: 'valor errado' }), 'desfeito: “valor errado”');
+  assert.equal(weeklyPayoutVoidNote({ voidReason: 'valor errado' }), 'desfeito: “valor errado”');
+  assert.equal(weeklyPayoutVoidNote({ voidedByName: '', voidReason: 'valor errado' }), 'desfeito: “valor errado”');
 });

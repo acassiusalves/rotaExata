@@ -10,6 +10,11 @@ const reason = z.string().trim().min(1).max(600);
 export const weeklyPayoutMethods = ['pix', 'bank_transfer', 'cash', 'other'] as const;
 export type WeeklyPayoutMethod = typeof weeklyPayoutMethods[number];
 export const weeklyPayoutMethodLabel: Record<WeeklyPayoutMethod, string> = { pix: 'Pix', bank_transfer: 'Transferência', cash: 'Dinheiro', other: 'Outro' };
+// Texto do pagamento desfeito no histórico; banco anterior ao SQL 12 não manda quem desfez.
+export function weeklyPayoutVoidNote(row: Pick<WeeklyPayoutRow, 'voidedByName' | 'voidReason'>): string {
+  const who = row.voidedByName?.trim();
+  return (who ? `desfeito por ${who}` : 'desfeito') + `: “${row.voidReason ?? ''}”`;
+}
 const sourceUid = z.string().min(1).max(128).regex(/^[^\s/\\]+$/);
 const stopKey = z.string().min(3).max(300);
 const addressKeyField = z.string().min(3).max(300);
