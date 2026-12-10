@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_IN_FORCE_V1, WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
-import { activePayout, weeklyCommandSchema, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
+import { activePayout, weeklyCommandSchema, weeklyPayoutVoidNote, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
-import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
+import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWallet, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
 // 2026-11-24 00:00 em São Paulo = 03:00Z
@@ -191,7 +191,7 @@ test('marcação recusa parada de outro entregador e adiantamento fora da semana
 test('extrato do entregador valida a semana e chama a RPC própria', async () => {
   const calls: { name: string; body: Record<string, unknown> }[] = [];
   const rpc = async <T>(name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return { weeks: [], closing: null } as T; };
-  assert.deepEqual(await readDriverWeekly(rpc, null), { weeks: [], closing: null, rule: WEEKLY_RULE_IN_FORCE_V1 });
+  assert.deepEqual(await readDriverWeekly(rpc, null), { weeks: [], closing: null, rule: WEEKLY_RULE_IN_FORCE_V1, payout: null, adjustedVisits: [] });
   await readDriverWeekly(rpc, '2026-11-23');
   assert.deepEqual(calls.map(call => call.body), [{ p_week_start: null }, { p_week_start: '2026-11-23' }]);
   await assert.rejects(readDriverWeekly(rpc, '2026-11-25'), /earnings_invalid_weekly_request/);
@@ -858,6 +858,44 @@ test('a semana calcula com a regra publicada para ela; sem regra, vale a versão
     (error: unknown) => (error as { status?: number; code?: string }).status === 503 && (error as { code?: string }).code === 'earnings_weekly_rule_invalid');
 });
 
+test('extrato do entregador no formato antigo do banco ganha os campos novos vazios', async () => {
+  const old = { weeks: [{ weekStart: '2026-11-23', status: 'closed', provisional: false, revision: 1, balanceCents: 500 }], closing: null };
+  const page = await readDriverWeekly(async <T,>() => old as T, null);
+  assert.equal(page.payout, null);
+  assert.deepEqual(page.adjustedVisits, []);
+  assert.equal(page.weeks[0].grossCents, null);
+  assert.equal(page.weeks[0].closedAt, null);
+  assert.equal(page.weeks[0].payout, null);
+});
+
+test('o entregador nunca recebe a nota do adiantamento, mesmo que o banco ainda a mande', async () => {
+  const statement = { advances: [{ id: 'a1', paidOn: '2026-11-25', cents: 5000, note: 'vale combustível' }], advancesCents: 5000 };
+  const closing = { weekStart: '2026-11-23', status: 'closed', revision: 1, statement, updatedAt: '2026-11-30T10:00:00Z', closedAt: '2026-11-30T10:00:00Z' };
+  const page = await readDriverWeekly(async <T,>() => ({ weeks: [], closing }) as T, '2026-11-23');
+  assert.deepEqual(page.closing?.statement.advances, [{ id: 'a1', paidOn: '2026-11-25', cents: 5000 }]);
+  assert.equal(page.closing?.statement.advancesCents, 5000);
+  assert.equal(JSON.stringify(page).includes('vale combustível'), false);
+});
+
+test('leitura no modo operador chama a RPC do operador com o entregador do acesso', async () => {
+  const calls: { name: string; body: Record<string, unknown> }[] = [];
+  const rpc = async <T,>(name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return { weeks: [], closing: null } as T; };
+  await readDriverWeekly(rpc, null, 'uid-rafael');
+  assert.deepEqual(calls, [{ name: 'rota_earnings_weekly_assist_read', body: { p_source_uid: 'uid-rafael', p_week_start: null } }]);
+});
+
+test('carteira do entregador: RPC própria ou do operador, e campos ausentes viram vazios', async () => {
+  const calls: { name: string; body: Record<string, unknown> }[] = [];
+  const rpc = async <T,>(name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return { today: '2026-12-09' } as T; };
+  const wallet = await readDriverWallet(rpc);
+  assert.deepEqual(wallet, { today: '2026-12-09', weeks: [], advances: [] });
+  await readDriverWallet(rpc, 'uid-rafael');
+  assert.deepEqual(calls, [
+    { name: 'rota_earnings_weekly_driver_wallet', body: {} },
+    { name: 'rota_earnings_weekly_assist_wallet', body: { p_source_uid: 'uid-rafael' } },
+  ]);
+});
+
 test('o entregador recebe a regra da semana do extrato junto com ele', async () => {
   const definition = structuredClone(WEEKLY_RULE_V1);
   definition.weeklyBonusCents = 20000;
@@ -904,4 +942,11 @@ test('pagamento: comando vai para a RPC sem valor; desfazer exige admin ou sóci
   const view = await readWeeklyWeek(deps(context({ payouts: [{ ...row, driverId: DRIVER_ID }, { ...row, id: 'p2', driverId: other }] })), '2026-11-23');
   assert.deepEqual(view.drivers[0].payouts.map(p => p.id), ['p1']);
   assert.deepEqual((await readWeeklyWeek(deps(context()), '2026-11-23')).drivers[0].payouts, []); // banco anterior ao SQL 11
+});
+
+test('histórico do pagamento desfeito mostra quem desfez, quando o banco informa', () => {
+  assert.equal(weeklyPayoutVoidNote({ voidedByName: 'Ana', voidReason: 'valor errado' }), 'desfeito por Ana: “valor errado”');
+  assert.equal(weeklyPayoutVoidNote({ voidedByName: null, voidReason: 'valor errado' }), 'desfeito: “valor errado”');
+  assert.equal(weeklyPayoutVoidNote({ voidReason: 'valor errado' }), 'desfeito: “valor errado”');
+  assert.equal(weeklyPayoutVoidNote({ voidedByName: '', voidReason: 'valor errado' }), 'desfeito: “valor errado”');
 });

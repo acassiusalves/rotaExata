@@ -10,6 +10,11 @@ const reason = z.string().trim().min(1).max(600);
 export const weeklyPayoutMethods = ['pix', 'bank_transfer', 'cash', 'other'] as const;
 export type WeeklyPayoutMethod = typeof weeklyPayoutMethods[number];
 export const weeklyPayoutMethodLabel: Record<WeeklyPayoutMethod, string> = { pix: 'Pix', bank_transfer: 'Transferência', cash: 'Dinheiro', other: 'Outro' };
+// Texto do pagamento desfeito no histórico; banco anterior ao SQL 12 não manda quem desfez.
+export function weeklyPayoutVoidNote(row: Pick<WeeklyPayoutRow, 'voidedByName' | 'voidReason'>): string {
+  const who = row.voidedByName?.trim();
+  return (who ? `desfeito por ${who}` : 'desfeito') + `: “${row.voidReason ?? ''}”`;
+}
 const sourceUid = z.string().min(1).max(128).regex(/^[^\s/\\]+$/);
 const stopKey = z.string().min(3).max(300);
 const addressKeyField = z.string().min(3).max(300);
@@ -69,6 +74,7 @@ export type WeeklyReviewRow = {
 export type WeeklyPayoutRow = {
   id: string; driverId: string; closingId: string; closingRevision: number; cents: number; method: WeeklyPayoutMethod;
   reference: string | null; paidOn: string; actorName: string | null; createdAt: string; voidedAt: string | null; voidReason: string | null;
+  voidedByName?: string | null;
 };
 export type WeeklyClosingRow = {
   id: string; driverId: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement;
@@ -164,10 +170,18 @@ export type WeeklyWeekView = {
   // Regra usada nesta semana (extratos fechados guardam a versão com que foram calculados).
   rule: WeeklyRuleInForce;
 };
+export type WeeklyDriverPayout = { paidOn: string; method: WeeklyPayoutMethod; cents: number };
+// grossCents nulo: banco sem o SQL 12.
+export type WeeklyDriverWeek = {
+  weekStart: string; status: 'draft' | 'closed'; provisional: boolean; revision: number;
+  grossCents: number | null; balanceCents: number; closedAt: string | null; payout: WeeklyDriverPayout | null;
+};
 export type WeeklyDriverPage = {
-  weeks: { weekStart: string; status: 'draft' | 'closed'; balanceCents: number; provisional: boolean; revision: number }[];
+  weeks: WeeklyDriverWeek[];
   closing: { weekStart: string; status: 'draft' | 'closed'; revision: number; statement: WeeklyStatement; updatedAt: string; closedAt: string | null } | null;
   rule: WeeklyRuleInForce;
+  payout: WeeklyDriverPayout | null;
+  adjustedVisits: string[];
 };
 
 // Motivos de falha gravados pelo app do entregador (src/components/delivery/delivery-confirmation-dialog.tsx).

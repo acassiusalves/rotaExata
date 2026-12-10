@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { WeeklyContext } from '../src/lib/earnings/weekly-contract.ts';
 import type { WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
-import { WEEKLY_BODY_LIMIT, weeklyDriverGet, weeklyStaffGet, weeklyStaffPost, weeklyStaffTrace } from '../src/lib/server/earnings/weekly-http.ts';
+import { WEEKLY_BODY_LIMIT, weeklyDriverGet, weeklyDriverWalletGet, weeklyStaffGet, weeklyStaffPost, weeklyStaffTrace } from '../src/lib/server/earnings/weekly-http.ts';
+import { driverWeeklyHttpWith } from '../src/lib/server/earnings/driver-weekly-http.ts';
 import { EarningsError } from '../src/lib/server/earnings/transport.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
@@ -141,6 +142,7 @@ function driver(enabled = true) {
   const log = { actor: 0, rpc: [] as { name: string; body: Record<string, unknown> }[] };
   const http = {
     enabled: () => enabled,
+    assist: async () => null,
     actor: async () => { log.actor++; return { userId: 'driver-1' }; },
     rpc: () => async <T>(name: string, body: Record<string, unknown>) => { log.rpc.push({ name, body }); return { weeks: [], closing: null } as T; },
   };
@@ -168,13 +170,119 @@ test('entregador lê só a RPC própria: sem semana pega a última, com semana p
   const latest = await weeklyDriverGet(driverGet(''), http);
   assert.equal(latest.status, 200);
   assert.equal(latest.headers.get('cache-control'), 'no-store, private');
-  assert.deepEqual(await latest.json(), { weeks: [], closing: null, rule: WEEKLY_RULE_IN_FORCE_V1 });
+  assert.deepEqual(await latest.json(), { weeks: [], closing: null, rule: WEEKLY_RULE_IN_FORCE_V1, payout: null, adjustedVisits: [] });
   await weeklyDriverGet(driverGet('?week=2026-11-23'), http);
   assert.deepEqual(log.rpc, [
     { name: 'rota_earnings_weekly_driver_read', body: { p_week_start: null } },
     { name: 'rota_earnings_weekly_driver_read', body: { p_week_start: '2026-11-23' } },
   ]);
   assert.equal(log.actor, 2);
+});
+
+type RpcCall = [string, Record<string, unknown>];
+function driverHttp(options: { enabled?: boolean; assist?: { sourceUid: string }; assistError?: EarningsError } = {}) {
+  const log = { actor: [] as string[], assist: 0, rpc: [] as RpcCall[] };
+  const rpc = async <T>(name: string, body: Record<string, unknown>) => { log.rpc.push([name, body]); return { today: '2026-12-09', weeks: [], advances: [], closing: null } as T; };
+  const http = {
+    enabled: () => options.enabled ?? true,
+    assist: async () => {
+      log.assist++;
+      if (options.assistError) throw options.assistError;
+      return options.assist ? { rpc, sourceUid: options.assist.sourceUid } : null;
+    },
+    actor: async () => { log.actor.push('statement'); return { userId: 'driver-1' }; },
+    rpc: () => rpc,
+  };
+  return { http, log };
+}
+const walletGet = () => new Request(BASE + '/api/driver/earnings/pagamentos');
+
+test('modo operador: o cabeçalho leva à leitura do operador, sem a conta do entregador', async () => {
+  const { http, log } = driverHttp({ assist: { sourceUid: 'uid-rafael' } });
+  const response = await weeklyDriverWalletGet(walletGet(), http);
+  assert.equal(response.status, 200);
+  assert.deepEqual(log.actor, []);
+  assert.deepEqual(log.rpc, [['rota_earnings_weekly_assist_wallet', { p_source_uid: 'uid-rafael' }]]);
+  const week = driverHttp({ assist: { sourceUid: 'uid-rafael' } });
+  await weeklyDriverGet(driverGet('?week=2026-11-23'), week.http);
+  assert.deepEqual(week.log.actor, []);
+  assert.deepEqual(week.log.rpc, [['rota_earnings_weekly_assist_read', { p_source_uid: 'uid-rafael', p_week_start: '2026-11-23' }]]);
+});
+
+test('sem o cabeçalho, continua exigindo a conta do entregador', async () => {
+  const { http, log } = driverHttp();
+  const response = await weeklyDriverWalletGet(walletGet(), http);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store, private');
+  assert.equal(log.actor.length, 1);
+  assert.deepEqual(log.rpc, [['rota_earnings_weekly_driver_wallet', {}]]);
+});
+
+test('acesso vencido responde 403 com o código do acesso', async () => {
+  const { http, log } = driverHttp({ assistError: new EarningsError(403, 'assist_expired') });
+  for (const response of [await weeklyDriverGet(driverGet(''), http), await weeklyDriverWalletGet(walletGet(), http)]) {
+    assert.equal(response.status, 403);
+    assert.equal(await codeOf(response), 'assist_expired');
+  }
+  assert.deepEqual(log.actor, []);
+  assert.deepEqual(log.rpc, []);
+});
+
+test('fechamento desligado responde 404 antes do modo operador', async () => {
+  const { http, log } = driverHttp({ enabled: false, assist: { sourceUid: 'uid-rafael' } });
+  for (const response of [await weeklyDriverGet(driverGet(''), http), await weeklyDriverWalletGet(walletGet(), http)]) {
+    assert.equal(response.status, 404);
+  }
+  assert.equal(log.assist, 0);
+  assert.deepEqual(log.actor, []);
+  assert.deepEqual(log.rpc, []);
+});
+
+function assistFactory(options: { authorityError?: EarningsError } = {}) {
+  const calls: string[] = [];
+  const http = driverWeeklyHttpWith<{ who: string }>({
+    enabled: () => true,
+    assistHeader: 'x-assist',
+    assistAuthority: async () => {
+      calls.push('authority');
+      if (options.authorityError) throw options.authorityError;
+      return { sourceUid: 'uid-do-acesso' };
+    },
+    driverActor: async () => { calls.push('driverActor'); return { who: 'driver' }; },
+    staffActor: async () => { calls.push('staffActor'); return { who: 'staff' }; },
+    rpcFor: actor => async <T>(name: string) => { calls.push('rpc:' + actor.who + ':' + name); return {} as T; },
+  });
+  return { http, calls };
+}
+
+test('modo operador: sem o cabeçalho devolve null e não consulta nenhum acesso', async () => {
+  const { http, calls } = assistFactory();
+  assert.equal(await http.assist(new Request(BASE + '/api/driver/earnings/semanal')), null);
+  assert.deepEqual(calls, []);
+});
+
+test('modo operador: o acesso é conferido antes da conta do operador e o entregador vem do acesso', async () => {
+  const { http, calls } = assistFactory();
+  const assist = await http.assist(new Request(BASE + '/api/driver/earnings/semanal', { headers: { 'x-assist': 'token' } }));
+  assert.ok(assist);
+  assert.equal(assist.sourceUid, 'uid-do-acesso');
+  assert.deepEqual(calls, ['authority', 'staffActor']);
+  await assist.rpc('rota_earnings_weekly_assist_wallet', {});
+  assert.deepEqual(calls, ['authority', 'staffActor', 'rpc:staff:rota_earnings_weekly_assist_wallet']);
+});
+
+test('modo operador: o erro do acesso passa direto e a conta do operador nem é consultada', async () => {
+  const error = new EarningsError(403, 'assist_expired');
+  const { http, calls } = assistFactory({ authorityError: error });
+  await assert.rejects(http.assist(new Request(BASE + '/api/driver/earnings/semanal', { headers: { 'x-assist': 'token' } })), (thrown: unknown) => thrown === error);
+  assert.deepEqual(calls, ['authority']);
+});
+
+test('conta do entregador: a rota do entregador usa a conta própria e a mesma RPC de leitura', async () => {
+  const { http, calls } = assistFactory();
+  const actor = await http.actor(new Request(BASE + '/api/driver/earnings/semanal'));
+  await http.rpc(actor)('rota_earnings_weekly_driver_read', {});
+  assert.deepEqual(calls, ['driverActor', 'rpc:driver:rota_earnings_weekly_driver_read']);
 });
 
 test('as rotas do Next ligam os handlers testados às dependências reais', () => {
@@ -184,9 +292,11 @@ test('as rotas do Next ligam os handlers testados às dependências reais', () =
   assert.match(staffRoute, /enabled: weeklyClosingEnabled, actor: requireStaffEarningsActor, deps: weeklyDeps/);
   assert.match(staffRoute, /maxDuration = 60/);
   const driverRoute = readFileSync('src/app/api/driver/earnings/semanal/route.ts', 'utf8');
-  assert.match(driverRoute, /weeklyDriverGet\(request, http\)/);
-  assert.match(driverRoute, /requireEarningsActor\(request, 'statement'\)/);
-  assert.doesNotMatch(driverRoute, /weeklyDeps|readWeeklyRoutes|measure/);  const rulesRoute = readFileSync('src/app/api/financeiro/regras/semanal/route.ts', 'utf8');
+  assert.match(driverRoute, /weeklyDriverGet\(request, driverWeeklyHttp\)/);
+  assert.doesNotMatch(driverRoute, /weeklyDeps|readWeeklyRoutes|measure/);
+  const walletRoute = readFileSync('src/app/api/driver/earnings/pagamentos/route.ts', 'utf8');
+  assert.match(walletRoute, /weeklyDriverWalletGet\(request, driverWeeklyHttp\)/);
+  const rulesRoute = readFileSync('src/app/api/financeiro/regras/semanal/route.ts', 'utf8');
   assert.match(rulesRoute, /weeklyRulesGet\(request, http\)/);
   assert.match(rulesRoute, /weeklyRulesPost\(request, http\)/);
   assert.match(rulesRoute, /enabled: weeklyClosingEnabled,\s+actor: requireStaffEarningsActor,/);

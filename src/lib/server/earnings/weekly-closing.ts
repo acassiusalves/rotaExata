@@ -1,9 +1,10 @@
 // Orquestra a semana: rotas do Firestore + marcações, distâncias, adiantamentos e fechamentos do Supabase.
 import { addDays, computeWeeklyStatement, mondayOf, type WeeklyPolicy, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
 import { policyFromRule, WEEKLY_RULE_IN_FORCE_V1, weeklyRuleDefinitionSchema, type WeeklyRuleInForce } from '../../earnings/weekly-rule.ts';
+import type { DriverWallet } from '../../earnings/driver-wallet.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import type {
-  WeeklyAddressReason, WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyReviewSummary, WeeklyRouteTrace,
+  WeeklyAddressReason, WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyDriverWeek, WeeklyReviewSummary, WeeklyRouteTrace,
   WeeklyStopReview, WeeklyWeekView,
 } from '../../earnings/weekly-contract.ts';
 import type { DistanceAddress, DistanceMeasurement, RouteTrace } from './distance.ts';
@@ -407,8 +408,47 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
   return readWeeklyWeek(deps, command.weekStart);
 }
 
-export async function readDriverWeekly(rpc: WeeklyRpc, weekStart: string | null): Promise<WeeklyDriverPage> {
+// Sem sourceUid lê a conta do próprio entregador; com ele, é o modo operador lendo o entregador do acesso.
+// Normaliza o que o banco ainda não manda (payout, visitas ajustadas, bruto e fechamento por semana).
+export async function readDriverWeekly(rpc: WeeklyRpc, weekStart: string | null, sourceUid: string | null = null): Promise<WeeklyDriverPage> {
   if (weekStart !== null && !weekStartSchema.safeParse(weekStart).success) throw new EarningsError(422, 'earnings_invalid_weekly_request');
-  const page = await rpc<Omit<WeeklyDriverPage, 'rule'> & { rule?: WeeklyContext['rule'] }>('rota_earnings_weekly_driver_read', { p_week_start: weekStart });
-  return { ...page, rule: ruleInForce(page.rule) };
+  type RawPage = Omit<WeeklyDriverPage, 'rule' | 'payout' | 'adjustedVisits' | 'weeks'> & {
+    rule?: WeeklyContext['rule'];
+    payout?: WeeklyDriverPage['payout'];
+    adjustedVisits?: string[];
+    weeks?: Partial<WeeklyDriverWeek>[];
+  };
+  const page = sourceUid
+    ? await rpc<RawPage>('rota_earnings_weekly_assist_read', { p_source_uid: sourceUid, p_week_start: weekStart })
+    : await rpc<RawPage>('rota_earnings_weekly_driver_read', { p_week_start: weekStart });
+  return {
+    ...page,
+    // A nota do adiantamento é do financeiro: sai aqui também, para não depender de o banco já ter a correção.
+    closing: page.closing ? { ...page.closing, statement: withoutAdvanceNotes(page.closing.statement) } : (page.closing ?? null),
+    weeks: normalizeWeeks(page.weeks),
+    rule: ruleInForce(page.rule),
+    payout: page.payout ?? null,
+    adjustedVisits: page.adjustedVisits ?? [],
+  };
+}
+
+function withoutAdvanceNotes(statement: WeeklyStatement): WeeklyStatement {
+  if (!statement || !Array.isArray(statement.advances)) return statement;
+  return { ...statement, advances: statement.advances.map(({ note: _note, ...advance }) => advance) as WeeklyStatement['advances'] };
+}
+
+function normalizeWeeks(weeks: Partial<WeeklyDriverWeek>[] | undefined): WeeklyDriverWeek[] {
+  return (weeks ?? []).map(week => ({
+    ...week,
+    grossCents: week.grossCents ?? null,
+    closedAt: week.closedAt ?? null,
+    payout: week.payout ?? null,
+  }) as WeeklyDriverWeek);
+}
+
+export async function readDriverWallet(rpc: WeeklyRpc, sourceUid: string | null = null): Promise<DriverWallet> {
+  const wallet = sourceUid
+    ? await rpc<Partial<DriverWallet>>('rota_earnings_weekly_assist_wallet', { p_source_uid: sourceUid })
+    : await rpc<Partial<DriverWallet>>('rota_earnings_weekly_driver_wallet', {});
+  return { ...wallet, today: wallet.today as string, weeks: normalizeWeeks(wallet.weeks), advances: wallet.advances ?? [] };
 }

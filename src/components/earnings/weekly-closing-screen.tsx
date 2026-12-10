@@ -26,7 +26,7 @@ import { defaultBrlInput, parseBrlInput } from '@/lib/earnings/currency-input';
 import { addDays, foldText, MAX_MANUAL_FEE_CENTS, mondayOf, statementRules, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { policyFromRule, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import {
-  activePayout, weeklyPayoutMethodLabel,
+  activePayout, weeklyPayoutMethodLabel, weeklyPayoutVoidNote,
   type WeeklyAddressReason, type WeeklyAddressRow, type WeeklyCommand, type WeeklyDriverView, type WeeklyPayoutRow, type WeeklyRouteTrace, type WeeklyWeekView,
 } from '@/lib/earnings/weekly-contract';
 import { parseKmToMeters, parseReaisToCents } from '@/lib/earnings/weekly-money';
@@ -483,7 +483,7 @@ function HistoryPanel({ driver }: { driver: WeeklyDriverView }) {
     </div>}
     {payouts.length > 0 && <ul aria-label="Pagamentos da semana" className="divide-y rounded-md border">{payouts.map(payout => <li key={payout.id} className="px-3 py-2">
       {payout.voidedAt
-        ? <><span className="text-muted-foreground line-through">{payoutText(payout)}</span> <span>desfeito: “{payout.voidReason}”</span></>
+        ? <><span className="text-muted-foreground line-through">{payoutText(payout)}</span> <span>{weeklyPayoutVoidNote(payout)}</span></>
         : <span>{payoutText(payout)}</span>}
     </li>)}</ul>}
     {!rows.length ? <p className="text-muted-foreground">Nenhuma conferência registrada nesta semana.</p> :
