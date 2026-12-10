@@ -153,7 +153,6 @@ function EarningsShellView({children,driver=false,portal=false,returnTo,staffLog
         !ready ? <EarningsMfa key={session?.access_token} client={client} factors={factors} onCancel={() => void leave()} /> :
           <Context.Provider key={sessionId} value={{ client,userId,email:session?.user.email,request,signOut:leave }}>
             {!driver && <nav aria-label="Financeiro" className="mb-5 flex gap-2 border-b pb-3">
-              <Button asChild variant="ghost" size="sm"><Link href="/financeiro/pagamentos">Pagamentos</Link></Button>
               {weeklyClosingUiEnabled && <Button asChild variant="ghost" size="sm"><Link href="/financeiro/pagamentos/semanal">Fechamento semanal</Link></Button>}
               <Button asChild variant="ghost" size="sm"><Link href="/financeiro/regras">Regras de ganhos</Link></Button>
             </nav>}

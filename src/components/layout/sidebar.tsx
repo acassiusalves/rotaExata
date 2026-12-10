@@ -22,6 +22,7 @@ import {
   DollarSign,
   Activity,
   AlertCircle,
+  HandCoins,
 } from 'lucide-react';
 import { Logo } from '@/components/ui/logo';
 import {
@@ -98,9 +99,11 @@ export function Sidebar({ isOpen, onToggleSidebar }: SidebarProps) {
 
   const financialItems = [
     { href: '/financeiro/regras', icon: Settings, label: 'Regras de Ganhos' },
-    { href: '/financeiro/pagamentos', icon: DollarSign, label: 'Pagamentos' },
     ...(process.env.NEXT_PUBLIC_ROTA_EARNINGS_WEEKLY_ENABLED === 'true'
       ? [{ href: '/financeiro/pagamentos/semanal', icon: DollarSign, label: 'Fechamento semanal' }]
+      : []),
+    ...(process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED === 'true'
+      ? [{ href: '/financeiro/fechamento-de-caixa', icon: HandCoins, label: 'Fechamento de caixa' }]
       : []),
   ];
 

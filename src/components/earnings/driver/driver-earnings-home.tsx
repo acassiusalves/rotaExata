@@ -5,12 +5,20 @@ import { useDriverResource } from '@/hooks/use-driver-resource';
 import { currentWeekStart, driverWeekUrl, liveWeekOf, withLiveWeek } from '@/lib/earnings/driver-live-week';
 import { homeWeekState } from '@/lib/earnings/driver-earnings-text';
 import { weekStartSchema, type WeeklyDriverPage } from '@/lib/earnings/weekly-contract';
-import { earningsErrorText, useDriverLiveWeek, useDriverWallet } from './use-driver-earnings';
+import { cashCardVisible } from '@/lib/earnings/cash-text';
+import { earningsErrorText, useDriverCash, useDriverLiveWeek, useDriverWallet } from './use-driver-earnings';
 import { ScreenMessage, type LinkLike } from './earnings-ui';
+import { CashCard } from './cash-card';
 import { WalletCard } from './wallet-card';
 import { WeekSummary } from './week-summary';
 
 const Link: LinkLike = props => <NextLink {...props} />;
+
+// Só com a chave ligada. Erro do caixa (inclusive 404) esconde o cartão e nunca derruba a tela.
+function DriverCashSection() {
+  const cash = useDriverCash();
+  return cash.data && cashCardVisible(cash.data) ? <CashCard cash={cash.data} Link={Link} /> : null;
+}
 
 export function DriverEarningsHome() {
   const router = useRouter();
@@ -28,6 +36,7 @@ export function DriverEarningsHome() {
     {wallet.data ? <WalletCard wallet={wallet.data} Link={Link} liveWeek={liveWeekOf(livePage.data)} />
       : wallet.error ? <ScreenMessage title={earningsErrorText(wallet.error)} retry={wallet.refresh} />
         : <p role="status" className="text-sm text-muted-foreground">Carregando…</p>}
+    {process.env.NEXT_PUBLIC_ROTA_CASH_ENABLED === 'true' && <DriverCashSection />}
     {page && shown && homeWeekState(page) === 'shown' ? <WeekSummary page={page} week={shown} Link={Link} onWeek={weekStart => router.replace('/driver/earnings?semana=' + weekStart)} />
       : page && homeWeekState(page) === 'missing' ? <ScreenMessage title="Não encontramos esta semana." back={{ href: '/driver/earnings', label: 'Voltar para Meus ganhos' }} Link={Link} />
       : page ? <ScreenMessage title="Nenhuma semana ainda. Ela aparece aqui quando o financeiro salvar a primeira conferência." />
