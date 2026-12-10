@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  bonusGoal, dayLongLabel, homeWeekState, plural, validWeekDay, driverEarningsMessage, dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, monthLabel, weekRangeLabel, weekStateChip, weekTitle,
+  bonusGoal, dayLongLabel, homeWeekState, plural, validWeekDay, driverEarningsMessage, dayShortLabel, driverGoalNote, driverStopFacts, feeExplanation, monthLabel, weekRangeLabel, weekStateChip, weekTitle, pendingFeesNote, liveUpdatedLabel, liveWeekNote,
 } from '../src/lib/earnings/driver-earnings-text.ts';
+import { currentWeekStart, driverWeekUrl, liveWeekOf, withLiveWeek } from '../src/lib/earnings/driver-live-week.ts';
+import { liveWeekPage, page as savedPage } from './support/driver-earnings-fixtures.ts';
 import { EarningsRequestError } from '../src/lib/earnings/session-request.ts';
 import { computeWeeklyStatement, WEEKLY_POLICY_V1, type WeeklyStopInput, type WeeklyStopResult } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
@@ -93,6 +95,8 @@ test('meta do bônus', () => {
   assert.equal(result.met, false);
   assert.equal(result.message, 'Meta não batida: o bônus pede 95% de realizados');
   assert.equal(result.widthPercent, 50);
+  assert.equal(bonusGoal(missed, 'draft', true).message, 'Meta ainda não batida: o bônus pede 95% de realizados');
+  assert.equal(bonusGoal(met, 'draft', true).message, 'Meta batida até agora: o bônus entra no fechamento');
 });
 
 test('mensagens de erro das telas do entregador', () => {
@@ -130,4 +134,44 @@ test('homeWeekState: sem semanas, semana pedida inexistente e semana mostrada', 
   assert.equal(homeWeekState({ weeks, closing: null }), 'missing');
   assert.equal(homeWeekState({ weeks: [{ weekStart: '2026-11-23' }] as never, closing }), 'missing');
   assert.equal(homeWeekState({ weeks, closing }), 'shown');
+});
+
+// ---- prévia da semana atual (etapa 4, tarefa 5) ----
+test('currentWeekStart usa o dia de São Paulo', () => {
+  assert.equal(currentWeekStart(Date.parse('2026-12-07T02:30:00Z')), '2026-11-30');
+  assert.equal(currentWeekStart(Date.parse('2026-12-07T03:30:00Z')), '2026-12-07');
+});
+
+test('driverWeekUrl: semana atual ou nenhuma vai para a prévia', () => {
+  assert.equal(driverWeekUrl(null, '2026-12-07'), '/api/driver/earnings/semana-atual');
+  assert.equal(driverWeekUrl('2026-12-07', '2026-12-07'), '/api/driver/earnings/semana-atual');
+  assert.equal(driverWeekUrl('2026-11-30', '2026-12-07'), '/api/driver/earnings/semanal?week=2026-11-30');
+});
+
+test('withLiveWeek põe a semana ao vivo na lista e não mexe no fechamento', () => {
+  const past = { ...savedPage, weeks: savedPage.weeks.filter(item => item.weekStart !== '2026-12-07') };
+  const merged = withLiveWeek(past, liveWeekPage);
+  assert.equal(merged.weeks[0].weekStart, '2026-12-07');
+  assert.equal(merged.weeks[0].live, true);
+  assert.equal(merged.weeks.length, past.weeks.length + 1);
+  assert.equal(merged.closing!.weekStart, '2026-11-30');
+  const replaced = withLiveWeek(savedPage, liveWeekPage);
+  assert.equal(replaced.weeks.filter(item => item.weekStart === '2026-12-07').length, 1);
+  assert.equal(replaced.weeks[0].live, true);
+  assert.deepEqual(withLiveWeek(past, { ...liveWeekPage, weeks: liveWeekPage.weeks.map(item => ({ ...item, live: undefined })) }).weeks, past.weeks);
+  assert.equal(withLiveWeek(past, undefined).weeks, past.weeks);
+  assert.equal(liveWeekOf(liveWeekPage)!.weekStart, '2026-12-07');
+  assert.equal(liveWeekOf(savedPage), null);
+  assert.equal(liveWeekOf(undefined), null);
+});
+
+test('textos da prévia', () => {
+  const live = { status: 'draft' as const, balanceCents: 100, payout: null, live: true as const };
+  assert.deepEqual(weekStateChip(live), { label: 'Prévia · semana em andamento', tone: 'gray' });
+  assert.deepEqual(weekStateChip(live, true), { label: 'Prévia', tone: 'gray' });
+  assert.equal(pendingFeesNote(0), null);
+  assert.equal(pendingFeesNote(1), '+ 1 pedido a confirmar');
+  assert.equal(pendingFeesNote(2), '+ 2 pedidos a confirmar');
+  assert.equal(liveUpdatedLabel('2026-12-09T17:32:00.000Z'), 'Prévia atualizada às 14:32');
+  assert.equal(liveWeekNote, 'Prévia da semana em andamento: os valores mudam com as entregas e só valem depois do fechamento.');
 });

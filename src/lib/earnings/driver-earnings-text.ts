@@ -42,9 +42,10 @@ export function monthLabel(month: string, today: string): string {
 }
 
 export function weekStateChip(
-  week: Pick<WeeklyDriverWeek, 'status' | 'balanceCents' | 'payout'>,
+  week: Pick<WeeklyDriverWeek, 'status' | 'balanceCents' | 'payout'> & { live?: true },
   short = false,
 ): { label: string; tone: 'amber' | 'green' | 'red' | 'gray' } {
+  if (week.live) return { label: short ? 'Prévia' : 'Prévia · semana em andamento', tone: 'gray' };
   switch (weekPaymentState(week)) {
     case 'review': return { label: 'Em conferência', tone: 'gray' };
     case 'awaiting': return { label: short ? 'Aguardando pagamento' : 'Fechada · aguardando pagamento', tone: 'amber' };
@@ -104,7 +105,7 @@ export function feeExplanation(stop: WeeklyStopResult, rule: WeeklyRuleDefinitio
   }
 }
 
-export function bonusGoal(statement: WeeklyStatement, status: 'draft' | 'closed'): {
+export function bonusGoal(statement: WeeklyStatement, status: 'draft' | 'closed', live = false): {
   percentLabel: string; targetLabel: string; widthPercent: number; met: boolean; message: string;
 } {
   const rules = statementRules(statement);
@@ -112,7 +113,8 @@ export function bonusGoal(statement: WeeklyStatement, status: 'draft' | 'closed'
   const target = percent(rules.bonusTargetBasisPoints).replace(/,0%$/, '%');
   const message = realizedBasisPoints === null ? 'Sem pedidos nesta semana'
     : targetMet ? (status === 'closed' ? 'Meta batida: bônus de ' + displayCents(bonusCents) : 'Meta batida até agora: o bônus entra no fechamento')
-      : 'Meta não batida: o bônus pede ' + target + ' de realizados';
+      : live ? 'Meta ainda não batida: o bônus pede ' + target + ' de realizados'
+        : 'Meta não batida: o bônus pede ' + target + ' de realizados';
   return {
     percentLabel: percent(realizedBasisPoints),
     targetLabel: target,
@@ -120,6 +122,17 @@ export function bonusGoal(statement: WeeklyStatement, status: 'draft' | 'closed'
     met: targetMet,
     message,
   };
+}
+
+export const liveWeekNote = 'Prévia da semana em andamento: os valores mudam com as entregas e só valem depois do fechamento.';
+
+export function pendingFeesNote(count: number): string | null {
+  return count > 0 ? '+ ' + plural(count, 'pedido', 'pedidos') + ' a confirmar' : null;
+}
+
+const clock = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export function liveUpdatedLabel(computedAt: string): string {
+  return 'Prévia atualizada às ' + clock.format(new Date(computedAt));
 }
 
 // Mensagem de erro das telas do entregador. O fallback traduz os demais erros (earningsMessage, que mora num arquivo React).

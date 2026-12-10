@@ -3,6 +3,7 @@ import { earningsMessage } from '@/components/earnings/earnings-shell';
 import { useDriverResource } from '@/hooks/use-driver-resource';
 import type { DriverWallet } from '@/lib/earnings/driver-wallet';
 import { driverEarningsMessage } from '@/lib/earnings/driver-earnings-text';
+import { currentWeekStart, driverWeekUrl, DRIVER_LIVE_URL } from '@/lib/earnings/driver-live-week';
 import type { WeeklyDriverPage } from '@/lib/earnings/weekly-contract';
 
 export function earningsErrorText(error: unknown): string {
@@ -15,5 +16,9 @@ export function useDriverWallet() {
 }
 
 export function useDriverWeek(week: string | null) {
-  return useDriverResource<WeeklyDriverPage>('/api/driver/earnings/semanal' + (week ? '?week=' + week : ''), 0);
+  return useDriverResource<WeeklyDriverPage>(driverWeekUrl(week, currentWeekStart(Date.now())), 0);
+}
+
+export function useDriverLiveWeek() {
+  return useDriverResource<WeeklyDriverPage>(DRIVER_LIVE_URL, 0);
 }

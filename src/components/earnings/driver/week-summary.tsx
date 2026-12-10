@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronLeft, ChevronRight, CircleCheck } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
-import { bonusGoal, plural, weekRangeLabel, weekStateChip } from '@/lib/earnings/driver-earnings-text';
+import { bonusGoal, liveUpdatedLabel, liveWeekNote, pendingFeesNote, plural, weekRangeLabel, weekStateChip } from '@/lib/earnings/driver-earnings-text';
 import type { WeeklyDriverPage, WeeklyDriverWeek } from '@/lib/earnings/weekly-contract';
 import { statementRules } from '@/lib/earnings/weekly';
 import { DayChart } from './day-chart';
@@ -18,7 +18,9 @@ export function WeekSummary({ page, week, Link = PlainLink, onWeek }: { page: We
   const older = index >= 0 ? page.weeks[index + 1] : undefined;
   const newer = index > 0 ? page.weeks[index - 1] : undefined;
   const chip = weekStateChip(week);
-  const goal = bonusGoal(statement, week.status);
+  const live = week.live === true && !!page.live;
+  const goal = bonusGoal(statement, week.status, live);
+  const pending = pendingFeesNote(totals.pendingFees);
   const rules = statementRules(statement);
   const orders = totals.realized + totals.failures;
   const workedDays = statement.days.filter(day => day.stops.length > 0);
@@ -42,10 +44,12 @@ export function WeekSummary({ page, week, Link = PlainLink, onWeek }: { page: We
     </div>
     <p className="mt-2 text-center text-3xl font-bold tracking-tight tabular-nums text-foreground">{displayCents(totals.grossCents)}</p>
     <p className="mt-1 text-center text-xs text-muted-foreground">Total bruto da semana</p>
+    {pending && <p className="mt-1 text-center text-xs text-muted-foreground">{pending}</p>}
     <p className="mt-1 text-center">
       <StateChip tone={chip.tone} label={chip.label} />
     </p>
-    {week.status === 'draft' && <p className="mt-2 text-center text-xs text-muted-foreground">Semana em conferência: os valores podem mudar até o fechamento.</p>}
+    {live && <p className="mt-2 text-center text-xs text-muted-foreground">{liveWeekNote + ' ' + liveUpdatedLabel(page.live!.computedAt)}</p>}
+    {!live && week.status === 'draft' && <p className="mt-2 text-center text-xs text-muted-foreground">Semana em conferência: os valores podem mudar até o fechamento.</p>}
     <DayChart days={statement.days} weekStart={week.weekStart} Link={Link} />
 
     <h2 className="mt-6 text-base font-semibold">Estatísticas</h2>
@@ -70,13 +74,14 @@ export function WeekSummary({ page, week, Link = PlainLink, onWeek }: { page: We
     <div className="mt-1 divide-y">
       <MoneyRow label="Taxas de entrega" value={displayCents(totals.feesCents)} hint={plural(totals.realized, 'pedido realizado', 'pedidos realizados')} />
       <MoneyRow label="Ajuda de custo" value={displayCents(totals.allowanceCents)} hint={plural(totals.daysWorked, 'dia', 'dias') + ' × ' + displayCents(rules.allowancePerDayCents)} />
-      <MoneyRow label="Bônus de entregas realizadas" value={displayCents(totals.bonusCents)} />
-      <MoneyRow label="Total bruto" value={displayCents(totals.grossCents)} strong />
+      {!live && <MoneyRow label="Bônus de entregas realizadas" value={displayCents(totals.bonusCents)} />}
+      <MoneyRow label="Total bruto" value={displayCents(totals.grossCents)} hint={live ? 'Sem o bônus, que entra no fechamento' : undefined} strong />
       {statement.advances.map(advance => <MoneyRow key={advance.id} label="Adiantamento" value={displayCents(advance.cents)} hint={'Pago em ' + ddmm(advance.paidOn)} minus />)}
       <MoneyRow label={totals.balanceCents < 0 ? 'Saldo negativo' : 'Saldo da semana'} value={displayCents(totals.balanceCents)} strong />
     </div>
 
     <h2 className="mt-6 text-base font-semibold">Dias</h2>
+    {workedDays.length === 0 && <p className="mt-2 text-sm text-muted-foreground">Nenhum pedido ainda nesta semana.</p>}
     <ul className="mt-1 divide-y text-sm">
       {workedDays.map(day => <li key={day.date}>
         <Link href={'/driver/earnings/semana/' + week.weekStart + '/' + day.date}

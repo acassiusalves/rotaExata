@@ -2,17 +2,19 @@ import { ChevronRight } from 'lucide-react';
 import { displayCents } from '@/lib/driver-statement';
 import { monthLabel, weekTitle } from '@/lib/earnings/driver-earnings-text';
 import { receivedInMonth, toReceive, type DriverWallet } from '@/lib/earnings/driver-wallet';
+import type { WeeklyDriverWeek } from '@/lib/earnings/weekly-contract';
 import { mondayOf, routeDayFromInstant } from '@/lib/earnings/weekly';
 import { PlainLink, type LinkLike } from './earnings-ui';
 
 const ddmm = (date: string) => date.slice(8, 10) + '/' + date.slice(5, 7);
 
-export function WalletCard({ wallet, Link = PlainLink }: { wallet: DriverWallet; Link?: LinkLike }) {
+export function WalletCard({ wallet, Link = PlainLink, liveWeek }: { wallet: DriverWallet; Link?: LinkLike; liveWeek?: WeeklyDriverWeek | null }) {
   const receivable = toReceive(wallet);
   const only = receivable.weeks.length === 1 ? receivable.weeks[0] : null;
   const subtitle = only ? weekTitle(only.weekStart) + (only.closedAt ? ' · fechada em ' + ddmm(routeDayFromInstant(only.closedAt)) : '')
     : receivable.weeks.length > 1 ? receivable.weeks.length + ' semanas fechadas' : 'Nada a receber agora';
-  const current = wallet.weeks.find(week => week.status === 'draft' && week.weekStart === mondayOf(wallet.today) && week.grossCents !== null);
+  const saved = wallet.weeks.find(week => week.status === 'draft' && week.weekStart === mondayOf(wallet.today) && week.grossCents !== null);
+  const current = liveWeek && liveWeek.grossCents !== null ? liveWeek : saved;
   const month = wallet.today.slice(0, 7);
   return <section className="rounded-2xl bg-primary p-5 text-white shadow-sm" aria-label="Saldo">
     <p className="text-sm text-white">A receber</p>
