@@ -4,7 +4,7 @@ import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_IN_FORCE_V1, WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 import { activePayout, weeklyCommandSchema, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
-import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
+import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWallet, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
 // 2026-11-24 00:00 em São Paulo = 03:00Z
@@ -191,7 +191,7 @@ test('marcação recusa parada de outro entregador e adiantamento fora da semana
 test('extrato do entregador valida a semana e chama a RPC própria', async () => {
   const calls: { name: string; body: Record<string, unknown> }[] = [];
   const rpc = async <T>(name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return { weeks: [], closing: null } as T; };
-  assert.deepEqual(await readDriverWeekly(rpc, null), { weeks: [], closing: null, rule: WEEKLY_RULE_IN_FORCE_V1 });
+  assert.deepEqual(await readDriverWeekly(rpc, null), { weeks: [], closing: null, rule: WEEKLY_RULE_IN_FORCE_V1, payout: null, adjustedVisits: [] });
   await readDriverWeekly(rpc, '2026-11-23');
   assert.deepEqual(calls.map(call => call.body), [{ p_week_start: null }, { p_week_start: '2026-11-23' }]);
   await assert.rejects(readDriverWeekly(rpc, '2026-11-25'), /earnings_invalid_weekly_request/);
@@ -856,6 +856,35 @@ test('a semana calcula com a regra publicada para ela; sem regra, vale a versão
 
   await assert.rejects(readWeeklyWeek(pairDeps(route, pairContext({ rule: { version: 2, effectiveWeek: '2026-11-23', definition: { distanceBands: [] } } })), '2026-11-23'),
     (error: unknown) => (error as { status?: number; code?: string }).status === 503 && (error as { code?: string }).code === 'earnings_weekly_rule_invalid');
+});
+
+test('extrato do entregador no formato antigo do banco ganha os campos novos vazios', async () => {
+  const old = { weeks: [{ weekStart: '2026-11-23', status: 'closed', provisional: false, revision: 1, balanceCents: 500 }], closing: null };
+  const page = await readDriverWeekly(async <T,>() => old as T, null);
+  assert.equal(page.payout, null);
+  assert.deepEqual(page.adjustedVisits, []);
+  assert.equal(page.weeks[0].grossCents, null);
+  assert.equal(page.weeks[0].closedAt, null);
+  assert.equal(page.weeks[0].payout, null);
+});
+
+test('leitura no modo operador chama a RPC do operador com o entregador do acesso', async () => {
+  const calls: { name: string; body: Record<string, unknown> }[] = [];
+  const rpc = async <T,>(name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return { weeks: [], closing: null } as T; };
+  await readDriverWeekly(rpc, null, 'uid-rafael');
+  assert.deepEqual(calls, [{ name: 'rota_earnings_weekly_assist_read', body: { p_source_uid: 'uid-rafael', p_week_start: null } }]);
+});
+
+test('carteira do entregador: RPC própria ou do operador, e campos ausentes viram vazios', async () => {
+  const calls: { name: string; body: Record<string, unknown> }[] = [];
+  const rpc = async <T,>(name: string, body: Record<string, unknown>) => { calls.push({ name, body }); return { today: '2026-12-09' } as T; };
+  const wallet = await readDriverWallet(rpc);
+  assert.deepEqual(wallet, { today: '2026-12-09', weeks: [], advances: [] });
+  await readDriverWallet(rpc, 'uid-rafael');
+  assert.deepEqual(calls, [
+    { name: 'rota_earnings_weekly_driver_wallet', body: {} },
+    { name: 'rota_earnings_weekly_assist_wallet', body: { p_source_uid: 'uid-rafael' } },
+  ]);
 });
 
 test('o entregador recebe a regra da semana do extrato junto com ele', async () => {

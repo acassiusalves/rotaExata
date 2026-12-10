@@ -1,7 +1,7 @@
 // HTTP das rotas do fechamento semanal com as dependências injetadas: as rotas do Next só ligam as reais,
 // e os testes cobrem chave desligada, semana inválida, corpo grande e a rota do entregador sem Firestore nem Maps.
 import { weeklyCommandSchema, weekStartSchema } from '../../earnings/weekly-contract.ts';
-import { applyWeeklyCommand, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps, type WeeklyRpc } from './weekly-closing.ts';
+import { applyWeeklyCommand, readDriverWallet, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps, type WeeklyRpc } from './weekly-closing.ts';
 import { privateJson } from './store.ts';
 import { EarningsError, earningsErrorResponse, readJsonBody } from './transport.ts';
 
@@ -16,6 +16,8 @@ export type WeeklyStaffHttp<Actor extends { role: string }> = {
 
 export type WeeklyDriverHttp<Actor> = {
   enabled: () => boolean;
+  // Modo operador: devolve a leitura do operador e o entregador do acesso, ou null quando o pedido não traz o cabeçalho.
+  assist: (request: Request) => Promise<{ rpc: WeeklyRpc; sourceUid: string } | null>;
   actor: (request: Request) => Promise<Actor>;
   rpc: (actor: Actor) => WeeklyRpc;
 };
@@ -55,13 +57,27 @@ export async function weeklyStaffPost<Actor extends { role: string }>(request: R
 }
 
 // O entregador só lê os fechamentos salvos pela RPC própria: nada de Firestore nem de Maps.
+// Com o modo operador, a leitura vai pela RPC do operador e a conta do entregador nem é consultada.
 export async function weeklyDriverGet<Actor>(request: Request, http: WeeklyDriverHttp<Actor>) {
   try {
     if (!http.enabled()) throw new EarningsError(404, 'earnings_weekly_not_found');
-    const actor = await http.actor(request);
+    const assist = await http.assist(request);
+    const actor = assist ? null : await http.actor(request);
     const raw = new URL(request.url).searchParams.get('week');
     const week = raw === null ? null : weekStartSchema.safeParse(raw);
     if (week && !week.success) throw new EarningsError(422, 'earnings_invalid_weekly_request');
-    return privateJson(await readDriverWeekly(http.rpc(actor), week ? week.data : null));
+    const weekStart = week ? week.data : null;
+    if (assist) return privateJson(await readDriverWeekly(assist.rpc, weekStart, assist.sourceUid));
+    return privateJson(await readDriverWeekly(http.rpc(actor as Actor), weekStart));
+  } catch (error) { return earningsErrorResponse(error); }
+}
+
+// Pagamentos do entregador (saldo e lista por mês), pelo mesmo caminho do extrato semanal.
+export async function weeklyDriverWalletGet<Actor>(request: Request, http: WeeklyDriverHttp<Actor>): Promise<Response> {
+  try {
+    if (!http.enabled()) throw new EarningsError(404, 'earnings_weekly_not_found');
+    const assist = await http.assist(request);
+    if (assist) return privateJson(await readDriverWallet(assist.rpc, assist.sourceUid));
+    return privateJson(await readDriverWallet(http.rpc(await http.actor(request))));
   } catch (error) { return earningsErrorResponse(error); }
 }
