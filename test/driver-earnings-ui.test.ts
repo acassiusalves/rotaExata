@@ -46,3 +46,84 @@ test('telas novas leem só com o request do app (modo operador)', () => {
     'src/app/(earnings)/driver/earnings/semana/[semana]/[dia]/pedido/page.tsx'].filter(existsSync);
   for (const file of files) assert.ok(!readFileSync(file, 'utf8').includes('useEarnings('), file);
 });
+
+// ---- Meus ganhos (tarefa 4) ----
+import { page as samplePage, statement as sampleStatement, wallet as sampleWallet, weekByStart } from './support/driver-earnings-fixtures.ts';
+
+type Props = Record<string, unknown>;
+const walletCard = 'src/components/earnings/driver/wallet-card.tsx';
+const WalletCard = component<(props: Props) => unknown>(walletCard, 'WalletCard');
+const DayChart = component<(props: Props) => unknown>('src/components/earnings/driver/day-chart.tsx', 'DayChart');
+const WeekSummary = component<(props: Props) => unknown>('src/components/earnings/driver/week-summary.tsx', 'WeekSummary');
+const render = (node: unknown) => (renderToStaticMarkup(node) as string).replace(/ /g, ' ');
+
+test('WalletCard mostra o a receber, a semana, o recebido no mês e o link de pagamentos', () => {
+  const html = render(React.createElement(WalletCard, { wallet: sampleWallet }));
+  assert.match(html, /R\$ 920,00/);
+  assert.match(html, /Semana de 30\/11 a 06\/12 · fechada em 08\/12/);
+  assert.match(html, /Recebido em dezembro/);
+  assert.match(html, /R\$ 912,00/);
+  assert.match(html, /href="\/driver\/earnings\/pagamentos"/);
+  assert.match(html, /Semana atual, até agora/);
+  assert.match(html, /R\$ 385,00/);
+});
+
+test('WalletCard com duas semanas a receber e sem nenhuma', () => {
+  const second = { ...weekByStart('2026-11-30'), weekStart: '2026-11-23', payout: null };
+  const two = { ...sampleWallet, weeks: [weekByStart('2026-11-30'), second] };
+  assert.match(render(React.createElement(WalletCard, { wallet: two })), /2 semanas fechadas/);
+  const none = { ...sampleWallet, weeks: [weekByStart('2026-11-23')], advances: [] };
+  const html = render(React.createElement(WalletCard, { wallet: none }));
+  assert.match(html, /Nada a receber agora/);
+  assert.match(html, /R\$ 0,00/);
+  assert.ok(!html.includes('Semana atual'));
+});
+
+test('DayChart zerado não tem NaN e tem 7 links com R$ 0,00', () => {
+  const html = render(React.createElement(DayChart, { days: [], weekStart: '2026-11-30' }));
+  assert.ok(!html.includes('NaN'));
+  assert.equal((html.match(/<a [^>]*aria-label="[^"]*R\$ 0,00"/g) ?? []).length, 7);
+  assert.equal((html.match(/height:3px/g) ?? []).length, 7);
+});
+
+test('DayChart com valores: link por dia, rótulo acessível e altura proporcional', () => {
+  const html = render(React.createElement(DayChart, { days: sampleStatement.days, weekStart: '2026-11-30', selected: '2026-12-03' }));
+  assert.match(html, /href="\/driver\/earnings\/semana\/2026-11-30\/2026-12-03"/);
+  assert.match(html, /aria-label="Quinta, R\$ \d+,\d\d"/);
+  assert.match(html, /height:120px/);
+  assert.match(html, /height:3px/);
+});
+
+test('WeekSummary de semana fechada sem pagamento', () => {
+  const html = render(React.createElement(WeekSummary, { page: samplePage, week: weekByStart('2026-11-30'), onWeek() {} }));
+  assert.match(html, /Fechada · aguardando pagamento/);
+  assert.match(html, /Meta batida/);
+  assert.match(html, /Saldo a receber/);
+  assert.match(html, /href="\/driver\/earnings\/semana\/2026-11-30\/2026-12-03"/);
+  assert.match(html, /Adiantamento/);
+  assert.match(html, /Pago em 03\/12/);
+  assert.match(html, /Quinta, 03\/12/);
+  assert.match(html, /1 falha/);
+  assert.ok(!html.includes('Semana em conferência'));
+});
+
+test('WeekSummary de semana em conferência avisa que os valores mudam', () => {
+  const draft = weekByStart('2026-12-07');
+  const draftPage = { ...samplePage, closing: { ...samplePage.closing!, weekStart: '2026-12-07', status: 'draft' as const, closedAt: null } };
+  const html = render(React.createElement(WeekSummary, { page: draftPage, week: draft, onWeek() {} }));
+  assert.match(html, /Em conferência/);
+  assert.match(html, /Semana em conferência: os valores podem mudar até o fechamento\./);
+});
+
+test('WeekSummary de semana fechada com saldo negativo', () => {
+  const negative = weekByStart('2026-11-09');
+  const negativePage = { ...samplePage, closing: { ...samplePage.closing!, weekStart: '2026-11-09' } };
+  const html = render(React.createElement(WeekSummary, { page: negativePage, week: negative, onWeek() {} }));
+  assert.match(html, /Saldo negativo de R\$ 20,00/);
+});
+
+test('WeekSummary: setas desabilitadas nas pontas e seletor com todas as semanas', () => {
+  const newest = render(React.createElement(WeekSummary, { page: samplePage, week: weekByStart('2026-12-07'), onWeek() {} }));
+  assert.match(newest, /<button[^>]*aria-label="Próxima semana"[^>]*disabled|<button[^>]*disabled[^>]*aria-label="Semana mais recente"/);
+  assert.equal((newest.match(/<option /g) ?? []).length, 5);
+});
