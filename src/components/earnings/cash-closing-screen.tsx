@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { CashReceiveDialog, type CashPostResult } from '@/components/earnings/cash-receive-dialog';
+import { CashReceiveDialog, type CashLedgerState, type CashPostResult } from '@/components/earnings/cash-receive-dialog';
 import { displayCents } from '@/lib/driver-statement';
 import type {
   CashCollection, CashCommand, CashDriverDetail, CashDriverRow, CashOverview, CashReceiveInput, CashStaffReceipt, CashUnlinked,
@@ -21,8 +21,9 @@ import { foldText } from '@/lib/earnings/weekly';
 
 const endpoint = '/api/financeiro/caixa';
 export type CashRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
-export type CashFilter = 'open' | 'all';
-export type CashDetailState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; detail: CashDriverDetail };
+// Filtros da prévia: com valor a repassar, com crédito, em dia e todos.
+export type CashFilter = 'pending' | 'credit' | 'settled' | 'all';
+export type CashDetailState = CashLedgerState;
 
 const count = (n: number, one: string, many: string) => n + ' ' + (n === 1 ? one : many);
 // Pendente desde há tantos dias ou mais ganha o selo de atraso.
@@ -253,7 +254,7 @@ function DriverRows({ driver, overview, expanded, detail, canVoid, busy, onToggl
         {last ? (last.receivedOn === overview.today ? 'Hoje' : cashShortDay(last.receivedOn)) + ' · ' + displayCents(last.cents) : 'Nenhum ainda'}</td>
       <td className="px-3 py-3 text-right">
         {driver.pendingCents > 0
-          ? <CashReceiveDialog key={driver.driverId + '|' + driver.pendingCents} driver={driver} ledger={detail?.status === 'ready' ? detail.detail : null}
+          ? <CashReceiveDialog key={driver.driverId + '|' + driver.pendingCents} driver={driver} ledger={detail}
             startDay={overview.startDay} today={overview.today} busy={busy} onOpen={() => onOpenReceive(driver.driverId)} post={onReceive} />
           : driver.pendingCents < 0 ? <span className="text-xs text-muted-foreground">Uma entrega mudou depois do repasse</span> : null}
       </td>
@@ -266,6 +267,13 @@ function DriverRows({ driver, overview, expanded, detail, canVoid, busy, onToggl
   </>;
 }
 
+const emptyText: Record<CashFilter, string> = {
+  pending: 'Nenhum entregador com dinheiro a repassar.',
+  credit: 'Nenhum entregador com crédito.',
+  settled: 'Nenhum entregador em dia.',
+  all: 'Nenhuma entrega em dinheiro desde o início do controle.',
+};
+
 function FilterChip({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
   return <button type="button" aria-pressed={active} onClick={onClick}
     className={'rounded-full border px-3 py-1 text-xs font-medium transition-colors ' + (active ? 'border-foreground bg-foreground text-background' : 'bg-background hover:bg-muted')}>
@@ -276,9 +284,15 @@ export function CashClosingView({ overview, filter, query, expanded, details, on
   overview: CashOverview; filter: CashFilter; query: string; expanded: string | null; details: Record<string, CashDetailState>;
   onFilter: (filter: CashFilter) => void; onQuery: (query: string) => void;
 }) {
-  // "Com valor a repassar" mostra também o crédito: alguém precisa olhar a entrega que mudou depois do repasse.
-  const open = overview.drivers.filter(driver => driver.pendingCents !== 0);
-  const base = filter === 'open' ? open : overview.drivers;
+  const groups: Record<CashFilter, CashDriverRow[]> = {
+    pending: overview.drivers.filter(driver => driver.pendingCents > 0),
+    credit: overview.drivers.filter(driver => driver.pendingCents < 0),
+    settled: overview.drivers.filter(driver => driver.pendingCents === 0),
+    all: overview.drivers,
+  };
+  // O chip Crédito só aparece com alguém nele; se o crédito acabar com ele escolhido, a lista volta para "A repassar".
+  const active: CashFilter = filter === 'credit' && !groups.credit.length ? 'pending' : filter;
+  const base = groups[active];
   const folded = foldText(query);
   const rows = folded ? base.filter(driver => foldText(driver.name).includes(folded)) : base;
   const missing = overview.missingWeeks.length;
@@ -292,8 +306,10 @@ export function CashClosingView({ overview, filter, query, expanded, details, on
     <section aria-label="Entregadores" className="rounded-lg border bg-card shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
         <div role="group" aria-label="Filtrar entregadores" className="flex flex-wrap items-center gap-2">
-          <FilterChip active={filter === 'open'} label={'Com valor a repassar ' + open.length} onClick={() => onFilter('open')} />
-          <FilterChip active={filter === 'all'} label={'Todos ' + overview.drivers.length} onClick={() => onFilter('all')} />
+          <FilterChip active={active === 'pending'} label={'A repassar ' + groups.pending.length} onClick={() => onFilter('pending')} />
+          {groups.credit.length > 0 && <FilterChip active={active === 'credit'} label={'Crédito ' + groups.credit.length} onClick={() => onFilter('credit')} />}
+          <FilterChip active={active === 'settled'} label={'Em dia ' + groups.settled.length} onClick={() => onFilter('settled')} />
+          <FilterChip active={active === 'all'} label={'Todos ' + groups.all.length} onClick={() => onFilter('all')} />
         </div>
         <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -319,7 +335,7 @@ export function CashClosingView({ overview, filter, query, expanded, details, on
           </tbody>
         </table>
       </div> : <p className="p-6 text-sm text-muted-foreground">{folded ? 'Nenhum entregador com esse nome.'
-        : overview.drivers.length ? 'Nenhum entregador com dinheiro a repassar.' : 'Nenhuma entrega em dinheiro desde o início do controle.'}</p>}
+        : !overview.drivers.length ? 'Nenhuma entrega em dinheiro desde o início do controle.' : emptyText[active]}</p>}
     </section>
   </>;
 }
@@ -336,7 +352,7 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  const [filter, setFilter] = useState<CashFilter>('open');
+  const [filter, setFilter] = useState<CashFilter>('pending');
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [details, setDetails] = useState<Record<string, CashDetailState>>({});

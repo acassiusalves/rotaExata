@@ -128,18 +128,35 @@ test('indicadores: a repassar, recebido hoje e pendente mais antigo', () => {
   assert.match(html, /Diego Ramos · há 3 dias/);
 });
 
-test('filtro "Com valor a repassar" esconde quem está em dia e a busca acha sem acento', () => {
-  const open = view({ filter: 'open' });
-  assert.match(open, /Com valor a repassar 4/);
-  assert.match(open, /Todos 5/);
-  assert.ok(!open.includes('data-driver="' + ids.joana + '"'));
-  assert.match(open, new RegExp('data-driver="' + ids.rafael + '"'));
-  const found = view({ query: 'MARCOS' });
-  assert.match(found, new RegExp('data-driver="' + ids.marcos + '"'));
-  assert.ok(!found.includes('data-driver="' + ids.diego + '"'));
-  const folded = view({ query: 'ána  páula' });
-  assert.match(folded, new RegExp('data-driver="' + ids.ana + '"'));
-  assert.ok(!folded.includes('data-driver="' + ids.marcos + '"'));
+const chips = (html: string) => [...html.matchAll(/aria-pressed="(true|false)"[^>]*>([^<]+)<\/button>/g)].map(m => (m[1] === 'true' ? '*' : '') + m[2]);
+const drivers = (html: string) => [...html.matchAll(/data-driver="([^"]+)"/g)].map(m => m[1]);
+
+test('filtros da prévia: A repassar (padrão), Crédito, Em dia e Todos, com as contagens', () => {
+  assert.deepEqual(chips(view({ filter: 'pending' })), ['*A repassar 3', 'Crédito 1', 'Em dia 1', 'Todos 5']);
+  // "A repassar" bate com o indicador: só quem tem pendente positivo, sem o crédito.
+  assert.deepEqual(drivers(view({ filter: 'pending' })), [ids.ana, ids.diego, ids.marcos]);
+  assert.match(view({ filter: 'pending' }), /3 entregadores com dinheiro a repassar/);
+  assert.deepEqual(drivers(view({ filter: 'credit' })), [ids.rafael]);
+  assert.deepEqual(chips(view({ filter: 'credit' })), ['A repassar 3', '*Crédito 1', 'Em dia 1', 'Todos 5']);
+  assert.deepEqual(drivers(view({ filter: 'settled' })), [ids.joana]);
+  assert.deepEqual(drivers(view({ filter: 'all' })), [ids.ana, ids.diego, ids.joana, ids.marcos, ids.rafael]);
+  // A tela abre em "A repassar".
+  assert.match(readFileSync('src/components/earnings/cash-closing-screen.tsx', 'utf8'), /useState<CashFilter>\('pending'\)/);
+});
+
+test('o chip Crédito só aparece com alguém com crédito', () => {
+  const noCredit = { ...overview, drivers: overview.drivers.filter(driver => driver.pendingCents >= 0) };
+  assert.deepEqual(chips(view({ overview: noCredit, filter: 'pending' })), ['*A repassar 3', 'Em dia 1', 'Todos 4']);
+  // Com "Crédito" escolhido e o crédito zerado depois de atualizar, a lista volta para "A repassar".
+  const html = view({ overview: noCredit, filter: 'credit' });
+  assert.deepEqual(chips(html), ['*A repassar 3', 'Em dia 1', 'Todos 4']);
+  assert.deepEqual(drivers(html), [ids.ana, ids.diego, ids.marcos]);
+  assert.match(view({ overview: { ...overview, drivers: overview.drivers.filter(d => d.pendingCents !== 0) }, filter: 'settled' }), /Nenhum entregador em dia\./);
+});
+
+test('a busca acha sem acento e sem diferença de maiúsculas', () => {
+  assert.deepEqual(drivers(view({ query: 'MARCOS' })), [ids.marcos]);
+  assert.deepEqual(drivers(view({ query: 'ána  páula' })), [ids.ana]);
   assert.match(view({ query: 'Lúcia' }), /Nenhum entregador com esse nome\./);
 });
 
@@ -177,19 +194,31 @@ test('linha aberta carregando e com erro', () => {
   assert.match(view({ expanded: ids.marcos, details: { [ids.marcos]: { status: 'error', message: 'Falhou aqui.' } } }), /Falhou aqui\./);
 });
 
-test('resumo do diálogo: valor igual ao pendente e valor menor', () => {
-  const summary = (cents: number | null, ledger: unknown = marcos, pendingCents = 41240) =>
-    render(React.createElement(ReceiveSummary, { ledger, pendingCents, cents }));
+test('resumo do diálogo: valor igual ao pendente, valor menor, carregando e erro', () => {
+  const ready = { status: 'ready', detail: marcos };
+  // Passar undefined de propósito testa a conta ainda não pedida (sem o padrão "ready").
+  const summary = (cents: number | null, ...ledger: unknown[]) =>
+    render(React.createElement(ReceiveSummary, { ledger: ledger.length ? ledger[0] : ready, pendingCents: 41240, cents, onRetry: noop }));
   const full = summary(41240);
   assert.match(full, /Quita as 6 entregas de 08\/12 a 10\/12\./);
   assert.match(full, /Fica a repassar: R\$ 0,00\./);
   const partial = summary(30000);
-  assert.match(partial, /Quita as entregas até 09\/12\./);
+  assert.match(partial, /Quita as entregas até 09\/12 e parte de 10\/12\./);
   assert.match(partial, /Fica a repassar: R\$ 112,40\./);
+  assert.match(summary(10550), /Quita as entregas até 08\/12 e parte de 09\/12\./);
   assert.match(summary(50000), /O valor é maior que o que falta repassar\./);
-  assert.match(summary(41240, null), /Carregando as entregas/);
-  assert.match(summary(41240, { ...marcos, pendingCents: 30000 }), /O valor a repassar mudou\. Atualize a tela e confira de novo\./);
+  assert.match(summary(41240, undefined), /Carregando as entregas/);
+  assert.match(summary(41240, { status: 'loading' }), /Carregando as entregas/);
+  assert.match(summary(41240, { status: 'ready', detail: { ...marcos, pendingCents: 30000 } }), /O valor a repassar mudou\. Atualize a tela e confira de novo\./);
   assert.equal(summary(null), '');
+  // Erro ao ler a conta: mostra o erro e deixa tentar de novo, em vez de "Carregando" para sempre.
+  for (const cents of [41240, null]) {
+    const failed = summary(cents, { status: 'error', message: 'O serviço está indisponível. Tente novamente.' });
+    assert.match(failed, /As entregas não carregaram\. O serviço está indisponível\. Tente novamente\./);
+    assert.match(failed, /role="alert"/);
+    assert.match(failed, />Tentar de novo</);
+    assert.ok(!failed.includes('Carregando'), failed);
+  }
 });
 
 test('a página usa a chave do caixa, a sessão do financeiro e o papel para o Desfazer', () => {
@@ -220,13 +249,17 @@ const stubs: Record<string, string> = {
   // O menu do celular fica numa gaveta (portal); aqui ela abre no lugar para o teste ler os itens.
   '@/components/ui/sheet': "import * as React from 'react'; const Pass = ({ children }) => React.createElement(React.Fragment, null, children);"
     + ' export const Sheet = Pass, SheetTrigger = Pass, SheetContent = Pass, SheetHeader = Pass, SheetTitle = Pass, SheetDescription = Pass;',
+  // Diálogos (portal) abertos no lugar, para o teste ler o conteúdo do "Confirmar recebimento".
+  '@/components/ui/dialog': "import * as React from 'react'; const Pass = ({ children }) => React.createElement(React.Fragment, null, children);"
+    + ' export const Dialog = Pass, DialogTrigger = Pass, DialogContent = Pass, DialogHeader = Pass, DialogFooter = Pass, DialogTitle = Pass,'
+    + ' DialogDescription = Pass, DialogClose = Pass;',
 };
 async function menu(file: string, name: string) {
   const result = await esbuild.build({ ...options, entryPoints: [resolve(file)], plugins: [{ name: 'stubs', setup(build: {
     onResolve: (o: { filter: RegExp }, f: (a: { path: string }) => unknown) => void;
     onLoad: (o: { filter: RegExp; namespace: string }, f: (a: { path: string }) => unknown) => void;
   }) {
-    build.onResolve({ filter: /^(next\/(navigation|link|image)|@\/components\/staff\/staff-session|@\/components\/ui\/sheet)$/ }, args => ({ path: args.path, namespace: 'stub' }));
+    build.onResolve({ filter: /^(next\/(navigation|link|image)|@\/components\/staff\/staff-session|@\/components\/ui\/(sheet|dialog))$/ }, args => ({ path: args.path, namespace: 'stub' }));
     build.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({ contents: stubs[args.path], loader: 'js', resolveDir: process.cwd() }));
   } }] });
   return load(result.outputFiles[0].text)[name];
@@ -249,4 +282,23 @@ test('o item Fechamento de caixa some do menu sem a chave', async () => {
     assert.match(on, /href="\/financeiro\/fechamento-de-caixa"[^>]*>[\s\S]*?Fechamento de caixa/);
     for (const off of [undefined, 'false', '1']) assert.ok(!withCash(off, draw).includes('fechamento-de-caixa'), String(off));
   }
+});
+
+test('o diálogo da linha recebe a conta: valor e data preenchidos, resumo, carregando e erro com Tentar de novo', async () => {
+  const OpenView = await menu('src/components/earnings/cash-closing-screen.tsx', 'CashClosingView');
+  const draw = (details: Props) => render(React.createElement(OpenView, {
+    overview, filter: 'all', query: '', expanded: null, details, canVoid: true, busy: false,
+    onFilter: noop, onQuery: noop, onToggle: noop, onOpenReceive: noop, onReceive: reject, onVoid: reject,
+  }));
+  const ready = row(draw({ [ids.marcos]: { status: 'ready', detail: marcos } }), ids.marcos);
+  assert.match(ready, /value="412,40"/);
+  assert.match(ready, /value="2026-12-10"/);
+  assert.match(ready, /Marcos Silva · R\$ 412,40 a repassar em 6 entregas/);
+  assert.match(ready, /Quita as 6 entregas de 08\/12 a 10\/12\./);
+  assert.match(row(draw({}), ids.marcos), /Carregando as entregas/);
+  const failed = row(draw({ [ids.marcos]: { status: 'error', message: 'Falhou aqui.' } }), ids.marcos);
+  assert.match(failed, /As entregas não carregaram\. Falhou aqui\./);
+  assert.match(failed, />Tentar de novo</);
+  assert.match(failed, />Cancelar</);
+  assert.ok(!failed.includes('Carregando'), failed);
 });

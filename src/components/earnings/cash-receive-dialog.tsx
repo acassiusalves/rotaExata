@@ -16,15 +16,24 @@ import { parseReaisToCents } from '@/lib/earnings/weekly-money';
 
 // Resultado de um envio: o diálogo mostra a mensagem quando o servidor recusa.
 export type CashPostResult = { ok: true } | { ok: false; message: string; code: string | null };
+// Conta do entregador pedida pela tela (linha aberta ou diálogo).
+export type CashLedgerState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; detail: CashDriverDetail };
 
-// Quais entregas o valor digitado quita e quanto fica a repassar.
-export function ReceiveSummary({ ledger, pendingCents, cents }: { ledger: CashDriverDetail | null; pendingCents: number; cents: number | null }) {
+// Quais entregas o valor digitado quita e quanto fica a repassar. Sem a conta do entregador (erro ao ler), mostra o erro e
+// deixa tentar de novo; o recebimento pode ser confirmado mesmo assim, porque o servidor confere o pendente.
+export function ReceiveSummary({ ledger, pendingCents, cents, onRetry }: {
+  ledger: CashLedgerState | undefined; pendingCents: number; cents: number | null; onRetry?: () => void;
+}) {
+  if (cents !== null && cents > pendingCents) return <p className="text-sm text-destructive">{cashMessages.earnings_cash_amount_too_high}</p>;
+  if (ledger?.status === 'error') return <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
+    <p>{'As entregas não carregaram. ' + ledger.message}</p>
+    {onRetry && <Button type="button" variant="outline" size="sm" onClick={onRetry}>Tentar de novo</Button>}
+  </div>;
   if (cents === null || cents < 1) return null;
-  if (cents > pendingCents) return <p className="text-sm text-destructive">{cashMessages.earnings_cash_amount_too_high}</p>;
-  if (!ledger) return <p role="status" className="text-xs text-muted-foreground">Carregando as entregas…</p>;
-  if (ledger.pendingCents !== pendingCents) return <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+  if (!ledger || ledger.status === 'loading') return <p role="status" className="text-xs text-muted-foreground">Carregando as entregas…</p>;
+  if (ledger.detail.pendingCents !== pendingCents) return <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
     {cashMessages.earnings_cash_pending_changed}</p>;
-  const summary = receiveSummary(ledger.collections, pendingCents, cents);
+  const summary = receiveSummary(ledger.detail.collections, pendingCents, cents);
   if (!summary) return null;
   return <div aria-live="polite" className={summary.full
     ? 'rounded-md bg-emerald-50 p-3 text-sm text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100'
@@ -35,8 +44,8 @@ export function ReceiveSummary({ ledger, pendingCents, cents }: { ledger: CashDr
 }
 
 export function CashReceiveDialog({ driver, ledger, startDay, today, busy, onOpen, post }: {
-  driver: CashDriverRow; ledger: CashDriverDetail | null; startDay: string; today: string; busy: boolean;
-  // Abrir pede a conta do entregador (para o resumo), se a tela ainda não tem.
+  driver: CashDriverRow; ledger: CashLedgerState | undefined; startDay: string; today: string; busy: boolean;
+  // Abrir (ou "Tentar de novo" no resumo) pede a conta do entregador, se a tela ainda não tem ou deu erro.
   onOpen: () => void; post: (command: CashReceiveInput) => Promise<CashPostResult>;
 }) {
   const ids = useId();
@@ -96,7 +105,7 @@ export function CashReceiveDialog({ driver, ledger, startDay, today, busy, onOpe
           <Textarea id={ids + 'note'} rows={2} maxLength={300} className="min-h-16" placeholder="Ex.: entregou no fim do turno" value={note}
             onChange={event => setNote(event.target.value)} disabled={busy} />
         </div>
-        <ReceiveSummary ledger={ledger} pendingCents={driver.pendingCents} cents={cents} />
+        <ReceiveSummary ledger={ledger} pendingCents={driver.pendingCents} cents={cents} onRetry={onOpen} />
         {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
         <DialogFooter>
           <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>

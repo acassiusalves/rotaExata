@@ -69,29 +69,36 @@ export function cashReceiptStamp(receipt: { receivedOn: string; createdAt: strin
 }
 
 // Resumo ao vivo do diálogo "Confirmar recebimento". As entregas vêm na ordem do abatimento (a do banco): o valor quita da
-// mais antiga para a mais nova. Null quando não há o que resumir (valor zero, acima do pendente ou nada a repassar).
+// mais antiga para a mais nova. "Até DD/MM" só vale para o último dia com todas as entregas em aberto quitadas; quando o valor
+// para no meio de um dia, o resumo diz "e parte de DD/MM". Null quando não há o que resumir (valor zero, acima do pendente
+// ou nada a repassar).
 export function receiveSummary(
   collections: readonly Pick<CashCollection, 'routeDay' | 'cents' | 'coveredCents'>[], pendingCents: number, cents: number,
 ): { settled: string; remaining: string; full: boolean } | null {
   const open = collections.filter(c => c.coveredCents < c.cents);
   if (!open.length || cents <= 0 || cents > pendingCents) return null;
   const remaining = 'Fica a repassar: ' + displayCents(pendingCents - cents) + '.';
-  if (cents === pendingCents) {
+  const due = (c: (typeof open)[number]) => c.cents - c.coveredCents;
+  // Quantas entregas em aberto o valor quita por inteiro (sempre as primeiras) e quanto sobra para a seguinte.
+  let left = cents;
+  let paid = 0;
+  while (paid < open.length && left >= due(open[paid])) { left -= due(open[paid]); paid += 1; }
+  if (cents === pendingCents || paid === open.length) {
     const first = cashShortDay(open[0].routeDay);
     const last = cashShortDay(open[open.length - 1].routeDay);
     const settled = open.length === 1 ? 'Quita a entrega de ' + first + '.'
       : 'Quita as ' + open.length + ' entregas de ' + (first === last ? first : first + ' a ' + last) + '.';
     return { settled, remaining, full: true };
   }
-  let left = cents;
-  let lastDay: string | null = null;
-  for (const c of open) {
-    const due = c.cents - c.coveredCents;
-    if (left < due) break;
-    left -= due;
-    lastDay = c.routeDay;
-  }
-  const settled = lastDay ? 'Quita as entregas até ' + cashShortDay(lastDay) + '.' : 'Abate parte da entrega de ' + cashShortDay(open[0].routeDay) + '.';
+  const stopDay = open[paid].routeDay;
+  const before = open.slice(0, paid).filter(c => c.routeDay < stopDay);
+  const lastDay = before.length ? before[before.length - 1].routeDay : null;
+  // O dia em que o valor para fica em parte quitado quando sobra valor para a entrega seguinte ou quando outra entrega dele já foi quitada.
+  const partDay = left > 0 || open.slice(0, paid).some(c => c.routeDay === stopDay);
+  const part = (open.filter(c => c.routeDay === stopDay).length === 1 ? 'parte da entrega de ' : 'parte das entregas de ') + cashShortDay(stopDay);
+  const settled = lastDay
+    ? 'Quita as entregas até ' + cashShortDay(lastDay) + (partDay ? ' e parte de ' + cashShortDay(stopDay) : '') + '.'
+    : 'Quita ' + part + '.';
   return { settled, remaining, full: false };
 }
 

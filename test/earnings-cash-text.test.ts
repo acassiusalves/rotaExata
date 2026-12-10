@@ -64,12 +64,27 @@ test('resumo do recebimento com o valor igual ao pendente', () => {
   assert.deepEqual(summary(41240), { settled: 'Quita as 6 entregas de 08/12 a 10/12.', remaining: 'Fica a repassar: R$ 0,00.', full: true });
 });
 
-test('resumo do recebimento com valor menor: quita as mais antigas', () => {
-  assert.deepEqual(summary(30000), { settled: 'Quita as entregas até 09/12.', remaining: 'Fica a repassar: R$ 112,40.', full: false });
+test('resumo do recebimento com valor menor: quita as mais antigas e diz quando para no meio de um dia', () => {
+  // 105,50 quita a parcial de 08/12 (60,50) e a P5133 (45,00); P5140 e P5144, também de 09/12, continuam em aberto.
+  assert.deepEqual(summary(10550), { settled: 'Quita as entregas até 08/12 e parte de 09/12.', remaining: 'Fica a repassar: R$ 306,90.', full: false });
+  // 300,00 quita 08/12 e 09/12 inteiros e sobra 7,60 para a P5162, de 10/12.
+  assert.deepEqual(summary(30000), { settled: 'Quita as entregas até 09/12 e parte de 10/12.', remaining: 'Fica a repassar: R$ 112,40.', full: false });
+  // 292,40 fecha exatamente em 09/12.
+  assert.deepEqual(summary(29240), { settled: 'Quita as entregas até 09/12.', remaining: 'Fica a repassar: R$ 120,00.', full: false });
   // 60,50 quita só a entrega parcial de 08/12.
   assert.deepEqual(summary(6050), { settled: 'Quita as entregas até 08/12.', remaining: 'Fica a repassar: R$ 351,90.', full: false });
-  // Menos que a entrega mais antiga: abate parte dela.
-  assert.deepEqual(summary(3000), { settled: 'Abate parte da entrega de 08/12.', remaining: 'Fica a repassar: R$ 382,40.', full: false });
+  // Menos que a entrega mais antiga: quita só parte dela (08/12 tem uma entrega em aberto).
+  assert.deepEqual(summary(3000), { settled: 'Quita parte da entrega de 08/12.', remaining: 'Fica a repassar: R$ 382,40.', full: false });
+});
+
+test('resumo do recebimento que não fecha nem o dia mais antigo, com várias entregas nele', () => {
+  // Sem 08/12: 09/12 tem três entregas em aberto.
+  const later = collections.slice(2);
+  const part = (cents: number) => plain(receiveSummary(later, 35190, cents)!.settled);
+  assert.equal(part(1000), 'Quita parte das entregas de 09/12.');
+  // 45,00 quita a P5133 inteira, mas 09/12 ainda tem duas em aberto.
+  assert.equal(part(4500), 'Quita parte das entregas de 09/12.');
+  assert.equal(plain(receiveSummary(later, 35190, 4500)!.remaining), 'Fica a repassar: R$ 306,90.');
 });
 
 test('resumo do recebimento: sem resumo para valor zero ou acima do pendente', () => {
