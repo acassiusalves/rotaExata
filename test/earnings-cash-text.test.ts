@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
-  cashCreditLabel, cashDayLabel, cashErrorText, cashMessages, collectionState, driverCashCreditLabel, pendingSummary, receiveSummary,
+  cashByDay, cashCardVisible, cashCreditLabel, cashDayLabel, cashErrorText, cashMessages, collectionState, driverCashCreditLabel, pendingSummary, receiveSummary,
 } from '../src/lib/earnings/cash-text.ts';
 import { EarningsRequestError } from '../src/lib/earnings/session-request.ts';
 
@@ -97,4 +97,20 @@ test('resumo do recebimento de uma entrega só, ou de várias no mesmo dia', () 
   assert.equal(one.settled, 'Quita a entrega de 10/12.');
   const sameDay = receiveSummary(collections.slice(5), 12000, 12000)!;
   assert.equal(sameDay.settled, 'Quita as 2 entregas de 10/12.');
+});
+
+test('cashByDay: dia mais novo primeiro e a ordem do banco dentro do dia', () => {
+  const item = (stopKey: string, routeDay: string) => ({ stopKey, routeDay, routeCode: null, orderNumber: null, customerName: null, deliveredAt: null, cents: 100, coveredCents: 0, settledOn: null });
+  const days = cashByDay([item('a', '2026-12-08'), item('b', '2026-12-10'), item('c', '2026-12-08'), item('d', '2026-12-10')]);
+  assert.deepEqual(days.map(d => d.day), ['2026-12-10', '2026-12-08']);
+  assert.deepEqual(days.map(d => d.items.map(i => i.stopKey)), [['b', 'd'], ['a', 'c']]);
+});
+
+test('cashCardVisible (R7): pendente diferente de zero ou movimento nos 60 dias', () => {
+  const base = { pendingCents: 0, collectedCents: 0, receivedCents: 0, collections: [], receipts: [] };
+  assert.equal(cashCardVisible(base), false);
+  assert.equal(cashCardVisible({ ...base, pendingCents: 500 }), true);
+  assert.equal(cashCardVisible({ ...base, pendingCents: -500 }), true);
+  assert.equal(cashCardVisible({ ...base, receipts: [{ receivedOn: '2026-12-09', cents: 100 }] }), true);
+  assert.equal(cashCardVisible({ ...base, collections: [{ stopKey: 'a', routeDay: '2026-12-09', routeCode: null, orderNumber: null, customerName: null, deliveredAt: null, cents: 100, coveredCents: 100, settledOn: '2026-12-09' }] }), true);
 });

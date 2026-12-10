@@ -14,7 +14,7 @@ import type {
   CashCollection, CashCommand, CashDriverDetail, CashDriverRow, CashOverview, CashReceiveInput, CashStaffReceipt, CashUnlinked,
 } from '@/lib/earnings/cash-contract';
 import {
-  cashAgeLabel, cashClock, cashCreditLabel, cashDayLabel, cashDaysSince, cashErrorText, cashReceiptStamp, cashShortDay, cashUnlinkedText,
+  cashAgeLabel, cashByDay, type CashDay, cashClock, cashCreditLabel, cashDayLabel, cashDaysSince, cashErrorText, cashReceiptStamp, cashShortDay, cashUnlinkedText,
   collectionState, type CashTone,
 } from '@/lib/earnings/cash-text';
 import { foldText } from '@/lib/earnings/weekly';
@@ -80,13 +80,8 @@ function PendingCell({ cents }: { cents: number }) {
   return <Chip tone="green">Em dia</Chip>;
 }
 
-type Day = { day: string; items: CashCollection[] };
-// Entregas por dia da rota, do dia mais novo ao mais antigo; dentro do dia, na ordem do abatimento (a do banco).
-function byDay(collections: CashCollection[]): Day[] {
-  const days = new Map<string, CashCollection[]>();
-  for (const item of collections) days.set(item.routeDay, [...(days.get(item.routeDay) ?? []), item]);
-  return [...days].map(([day, items]) => ({ day, items })).sort((a, b) => b.day.localeCompare(a.day));
-}
+type Day = CashDay;
+const byDay = cashByDay;
 const settled = (item: CashCollection) => item.coveredCents >= item.cents;
 
 function DayRows({ day }: { day: Day }) {

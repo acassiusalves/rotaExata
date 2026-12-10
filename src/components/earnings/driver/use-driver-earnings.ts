@@ -4,6 +4,7 @@ import { useDriverResource } from '@/hooks/use-driver-resource';
 import type { DriverWallet } from '@/lib/earnings/driver-wallet';
 import { driverEarningsMessage } from '@/lib/earnings/driver-earnings-text';
 import { currentWeekStart, driverWeekUrl, DRIVER_LIVE_URL } from '@/lib/earnings/driver-live-week';
+import type { CashDriverCash } from '@/lib/earnings/cash-contract';
 import type { WeeklyDriverPage } from '@/lib/earnings/weekly-contract';
 
 export function earningsErrorText(error: unknown): string {
@@ -21,4 +22,9 @@ export function useDriverWeek(week: string | null) {
 
 export function useDriverLiveWeek() {
   return useDriverResource<WeeklyDriverPage>(DRIVER_LIVE_URL, 0);
+}
+
+// Dinheiro das entregas a repassar. Erro (inclusive 404, caixa desligado) só esconde o cartão.
+export function useDriverCash() {
+  return useDriverResource<CashDriverCash>('/api/driver/earnings/caixa', 0);
 }

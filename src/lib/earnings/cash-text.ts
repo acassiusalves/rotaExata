@@ -1,7 +1,7 @@
 // Textos do fechamento de caixa: a tela do financeiro e o app do entregador. Funções puras, sem React nem servidor
 // (o node --test importa); datas como texto AAAA-MM-DD (dia da rota em São Paulo), valores em centavos inteiros.
 import { displayCents } from '../driver-statement.ts';
-import type { CashCollection } from './cash-contract.ts';
+import type { CashCollection, CashLedger } from './cash-contract.ts';
 import { weekdayName } from './weekly.ts';
 
 export type CashTone = 'green' | 'amber' | 'gray';
@@ -119,4 +119,19 @@ export const cashMessages: Record<string, string> = {
 export function cashErrorText(error: unknown, fallback: (error: unknown) => string): string {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && Object.hasOwn(cashMessages, code) ? cashMessages[code] : fallback(error);
+}
+
+export type CashDay = { day: string; items: CashCollection[] };
+
+// Entregas por dia da rota, do dia mais novo ao mais antigo; dentro do dia, na ordem do abatimento (a do banco).
+export function cashByDay(collections: readonly CashCollection[]): CashDay[] {
+  const days = new Map<string, CashCollection[]>();
+  for (const item of collections) days.set(item.routeDay, [...(days.get(item.routeDay) ?? []), item]);
+  return [...days].map(([day, items]) => ({ day, items })).sort((a, b) => b.day.localeCompare(a.day));
+}
+
+// R7: o cartão do entregador só aparece com pendente diferente de zero ou movimento nos últimos 60 dias.
+// O servidor já devolve só esse período, então basta haver entrega ou recebimento na resposta.
+export function cashCardVisible(ledger: Pick<CashLedger, 'pendingCents' | 'collections' | 'receipts'>): boolean {
+  return ledger.pendingCents !== 0 || ledger.collections.length > 0 || ledger.receipts.length > 0;
 }
