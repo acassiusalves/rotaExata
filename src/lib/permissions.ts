@@ -57,7 +57,7 @@ export const permissionGroups = [
     pages: [
       { path: '/financeiro', name: 'Financeiro', description: 'Menu principal do financeiro' },
       { path: '/financeiro/regras', name: 'Regras de Ganhos', description: 'Configurar regras de cálculo de ganhos' },
-      { path: '/financeiro/pagamentos', name: 'Pagamentos', description: 'Gerenciar pagamentos aos motoristas' },
+      { path: '/financeiro/pagamentos', name: 'Fechamento semanal', description: 'Fechar a semana e pagar os entregadores' },
     ],
   },
   {

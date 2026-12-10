@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
 
-export default function FinanceIndex() {
-  redirect('/financeiro/pagamentos');
+export default function Page() {
+  redirect('/financeiro/pagamentos/semanal');
 }

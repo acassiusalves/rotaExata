@@ -41,7 +41,6 @@ async function main() {
   const runtime=await import('../src/app/api/driver/runtime/route.ts');
   const photos=await import('../src/app/api/driver/media/[id]/route.ts');
   const pushes=await import('../src/app/api/driver/push-delivery/route.ts');
-  const payment = await import('../src/app/api/financeiro/pagamentos/route.ts');
   const statement = await import('../src/app/api/driver/earnings/route.ts');
   const rules = await import('../src/app/api/financeiro/regras/route.ts');
 
@@ -139,32 +138,22 @@ async function main() {
     const window = req('/api/driver/earnings?month='+month,driver.token);
     const statementRead = await statement.GET(window);
     assert.equal(statementRead.status,200);
-    const panel = await payment.GET(req('/api/financeiro/pagamentos?month='+month,operator.token));
-    const result = (await panel.json()).rows.find((row: { logical_route_id: string }) => row.logical_route_id===routeId);
+    const rows = (await statementRead.json()).rows as { id: string; total_cents: number; status: string }[];
+    assert.equal(rows.length,1,'The statement shows the single issued earning');
+    const result = rows[0];
     assert.equal(result.status,'pending');
-    assert.ok((await statementRead.json()).rows.some((row: { id: string; total_cents: number; status: string }) =>
-      row.id===result.id && row.total_cents===result.total_cents && row.status==='pending'));
-
-    stage = 'commands';
-    const command = (token: string,kind: string,rev: number,payload: unknown) => payment.PATCH(req('/api/financeiro/pagamentos',token,'PATCH',{
-      paymentId:result.id,expectedRevision:rev,requestId:randomUUID(),kind,payload,
-    }));
-    assert.equal((await command(driver.token,'approve',1,{})).status,403);
-    assert.equal((await command(operator.token,'approve',1,{})).status,200);
-    assert.equal((await command(operator.token,'pay',2,{ method:'pix',reference:'homologacao-local' })).status,200);
-    assert.equal((await command(operator.token,'cancel',2,{ reason:'Corrida simulada' })).status,409);
 
     stage = 'isolation';
     const [visible, invisible] = await Promise.all([driver,other].map(user =>
       user.client.from('driver_earning_statement').select('id,status,total_cents,revision').eq('id',result.id)));
     assert.ok(!visible.error && !invisible.error);
-    assert.equal(visible.data?.[0]?.status,'paid');
-    assert.equal(visible.data?.[0]?.revision,3);
+    assert.equal(visible.data?.[0]?.status,'pending');
+    assert.equal(visible.data?.[0]?.revision,1);
     assert.equal(visible.data?.[0]?.total_cents,result.total_cents);
     assert.equal(invisible.data?.length,0);
     const deadline=Date.now()+10000;
-    while (received<3 && Date.now()<deadline) await new Promise(resolve => setTimeout(resolve,150));
-    assert.ok(received>=3,`Own Realtime INSERT and UPDATE events (own: ${received}, other: ${denied})`);
+    while (received<1 && Date.now()<deadline) await new Promise(resolve => setTimeout(resolve,150));
+    assert.ok(received>=1,`Own Realtime INSERT event (own: ${received}, other: ${denied})`);
     assert.equal(denied,0,'Other driver receipts invisible in Realtime');
     stage='push session and media revocation';
     const prefs=await (await runtime.GET(req('/api/driver/runtime?resource=preferences',driver.token))).json();
@@ -179,7 +168,7 @@ async function main() {
     assert.equal(revoked.error,null);
     assert.equal((await getPhoto(driver.token)).status,401);
     assert.equal((await validate()).status,404);
-    console.log(JSON.stringify({ receiptProtected:true,idempotentConfirmation:true,detachedExcluded:true,boundPushRevoked:true,start:true,confirm:true,finish:true,proof:true,exactCents:result.total_cents,statuses:['pending','approved','paid'],
+    console.log(JSON.stringify({ receiptProtected:true,idempotentConfirmation:true,detachedExcluded:true,boundPushRevoked:true,start:true,confirm:true,finish:true,proof:true,exactCents:result.total_cents,statuses:['pending'],
       pendingOnce:true,otherDriverRestRows:invisible.data?.length,ownRealtimeEvents:received,otherRealtimeEvents:denied }));
   } catch (error) {
     console.error('Homologação local falhou na etapa',stage,error instanceof Error ? error.message : 'erro');

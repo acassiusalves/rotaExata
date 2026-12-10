@@ -51,7 +51,7 @@ export function Header({}: HeaderProps) {
   const navItems = [
     { href: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
     { href: '/permissions', icon: Users, label: 'Usuários' },
-    { href: '/financeiro/pagamentos', icon: LineChart, label: 'Pagamentos' },
+    { href: '/financeiro/pagamentos/semanal', icon: LineChart, label: 'Fechamento semanal' },
     { href: '/drivers', icon: Users, label: 'Motoristas' },
     { href: '/history', icon: History, label: 'Histórico' },
     { href: '/reports', icon: LineChart, label: 'Relatórios' },
