@@ -651,7 +651,7 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
           <StatCard title="Saldo a receber" icon={<Wallet className="size-4 text-primary" aria-hidden="true" />} tone="text-primary" value={displayCents(totals.balanceCents)}
             hint={totals.advancesCents ? 'já descontados ' + displayCents(totals.advancesCents) + ' de adiantamento' : totals.pendingFees ? `sem as ${totals.pendingFees} taxa(s) a confirmar` : 'sem adiantamentos'} />
           <StatCard title="Taxas de entrega" icon={<Package className="size-4 text-muted-foreground" aria-hidden="true" />} value={displayCents(totals.feesCents)}
-            hint={`${totals.realized - totals.pendingFees} de ${totals.realized} entrega(s) com taxa`} />
+            hint={`${(totals.paid ?? totals.realized) - totals.pendingFees} de ${totals.paid ?? totals.realized} entrega(s) com taxa`} />
           <StatCard title="Ajuda de custo" icon={<CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />} value={displayCents(totals.allowanceCents)}
             hint={`${totals.daysWorked} dia(s) × ${displayCents(rules?.allowancePerDayCents ?? 0)}`} />
           <StatCard title="Bônus" icon={<Award className="size-4 text-muted-foreground" aria-hidden="true" />} value={displayCents(totals.bonusCents)}

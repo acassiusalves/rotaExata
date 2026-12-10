@@ -73,7 +73,7 @@ export function DayView({ day, weekStart, status, filter, onFilter, live = false
     {live ? <p className="mt-2 text-xs text-muted-foreground">{liveWeekNote}</p>
       : status === 'draft' && <p className="mt-2 text-xs text-muted-foreground">Semana em conferência: os valores podem mudar até o fechamento.</p>}
     <div className="mt-4 divide-y rounded-2xl border bg-background px-4 text-sm">
-      <MoneyRow label="Taxas de entrega" value={displayCents(day.feesCents)} hint={plural(day.realized, 'realizado', 'realizados')} />
+      <MoneyRow label="Taxas de entrega" value={displayCents(day.feesCents)} hint={plural(day.paid ?? day.realized, 'pedido com taxa', 'pedidos com taxa')} />
       <MoneyRow label="Ajuda de custo do dia" value={displayCents(day.allowanceCents)} />
       <MoneyRow label="Total do dia" value={displayCents(day.totalCents)} strong />
     </div>

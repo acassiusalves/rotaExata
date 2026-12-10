@@ -72,7 +72,7 @@ export function WeekSummary({ page, week, Link = PlainLink, onWeek }: { page: We
 
     <h2 className="mt-6 text-base font-semibold">Detalhamento</h2>
     <div className="mt-1 divide-y">
-      <MoneyRow label="Taxas de entrega" value={displayCents(totals.feesCents)} hint={plural(totals.realized, 'pedido realizado', 'pedidos realizados')} />
+      <MoneyRow label="Taxas de entrega" value={displayCents(totals.feesCents)} hint={plural(totals.paid ?? totals.realized, 'pedido com taxa', 'pedidos com taxa')} />
       <MoneyRow label="Ajuda de custo" value={displayCents(totals.allowanceCents)} hint={plural(totals.daysWorked, 'dia', 'dias') + ' × ' + displayCents(rules.allowancePerDayCents)} />
       {!live && <MoneyRow label="Bônus de entregas realizadas" value={displayCents(totals.bonusCents)} />}
       <MoneyRow label="Total bruto" value={displayCents(totals.grossCents)} hint={live ? 'Sem o bônus, que entra no fechamento' : undefined} strong />

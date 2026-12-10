@@ -267,13 +267,15 @@ export function weeklyStopFacts(
         open: 'Sem taxa: entrega sem resultado',
       }[stop.classification as string] ?? 'Sem taxa',
     };
-  const goal = stop.payable ? 'Conta como realizada'
-    : stop.classification === 'failure' ? (stop.unknownVisit ? 'Conta como falha até confirmar a ida ao local' : 'Conta como falha')
-      : stop.classification === 'paid_elsewhere' ? 'Não conta: o pedido já conta na outra parada' : 'Não conta';
+  const goal = stop.classification === 'delivered' && stop.payable ? 'Conta como realizada'
+    : stop.classification === 'visited_absent' || stop.classification === 'visited_refused' ? 'Conta como falha (a taxa é paga pela ida ao local)'
+      : stop.classification === 'failure' ? 'Conta como falha'
+        : stop.classification === 'paid_elsewhere' ? (stop.status === 'failed' ? 'Conta como falha' : 'Não conta: o pedido já conta na outra parada')
+          : 'Não conta';
   return { visit, fee, goal };
 }
 
-// Contagem do dia pelo resultado no app: falha com ida ao local é paga e conta como realizada na meta, mas falhou.
+// Contagem do dia pelo resultado no app: falha com ida ao local é paga, mas conta como falha na meta do bônus.
 export function weeklyOutcomeCounts(stops: Pick<WeeklyStopResult, 'status' | 'classification' | 'wentToLocation'>[]) {
   const counted = stops.filter(stop => stop.classification !== 'cancelled' && stop.classification !== 'not_order');
   const failed = counted.filter(stop => stop.status === 'failed');

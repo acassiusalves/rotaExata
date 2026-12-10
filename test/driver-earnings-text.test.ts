@@ -55,12 +55,13 @@ test('fatos da parada escritos para o entregador', () => {
 
 test('nota da meta do bônus', () => {
   assert.equal(driverGoalNote(stopOf({})), 'Conta como realizada na meta do bônus.');
-  assert.equal(driverGoalNote(stopOf({ status: 'failed', failureReason: 'ausente', wentToLocation: true })), 'Falha com ida ao local paga a taxa e conta como realizada na meta do bônus.');
-  assert.equal(driverGoalNote(stopOf({ status: 'failed', failureReason: 'recusou', wentToLocation: true })), 'Falha com ida ao local paga a taxa e conta como realizada na meta do bônus.');
+  assert.equal(driverGoalNote(stopOf({ status: 'failed', failureReason: 'ausente', wentToLocation: true })), 'Falha com ida ao local: a taxa é paga, mas conta como falha na meta do bônus.');
+  assert.equal(driverGoalNote(stopOf({ status: 'failed', failureReason: 'recusou', wentToLocation: true })), 'Falha com ida ao local: a taxa é paga, mas conta como falha na meta do bônus.');
   assert.equal(driverGoalNote(stopOf({ status: 'failed', wentToLocation: false })), 'Conta como falha na meta do bônus.');
-  assert.equal(driverGoalNote(stopOf({ status: 'failed', wentToLocation: null })), 'Conta como falha na meta do bônus até confirmar a ida ao local.');
+  assert.equal(driverGoalNote(stopOf({ status: 'failed', wentToLocation: null })), 'Conta como falha na meta do bônus.');
   assert.equal(driverGoalNote(stopOf({ status: 'open' })), 'Não conta na meta do bônus.');
   assert.equal(driverGoalNote({ ...stopOf({}), classification: 'paid_elsewhere' }), 'Não conta de novo na meta: o pedido já conta na outra parada.');
+  assert.equal(driverGoalNote({ ...stopOf({ status: 'failed', failureReason: 'ausente', wentToLocation: true }), classification: 'paid_elsewhere' }), 'Conta como falha na meta do bônus.');
 });
 
 test('explicação da taxa', () => {

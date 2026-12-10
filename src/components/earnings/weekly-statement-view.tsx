@@ -126,7 +126,7 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
           <div key={label} className="flex flex-col-reverse rounded-lg bg-muted p-3"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-mono text-xl font-semibold tabular-nums">{value}</dd></div>)}
       </dl>
       <div className="flex flex-col">
-        <Row label="Taxas de entrega" hint={`${t.realized - t.pendingFees} entregas com taxa definida`} value={displayCents(t.feesCents)} />
+        <Row label="Taxas de entrega" hint={`${(t.paid ?? t.realized) - t.pendingFees} entregas com taxa definida`} value={displayCents(t.feesCents)} />
         <Row label="Ajuda de custo" hint={`${t.daysWorked} dia(s) × ${displayCents(policy.allowancePerDayCents)}`} value={displayCents(t.allowanceCents)} />
         <Row label="Bônus de entregas realizadas" value={displayCents(t.bonusCents)} hint={t.targetMet
           ? `Meta de ${target}% atingida (${percent(t.realizedBasisPoints)}). Proporcional: ${displayCents(policy.weeklyBonusCents)} ÷ ${policy.bonusBaseDays} dias × ${t.bonusDays} dia(s).`
