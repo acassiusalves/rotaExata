@@ -8,7 +8,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 let native: SupabaseClient | undefined;
 export const nativeEarningsEnabled = process.env.NEXT_PUBLIC_ROTA_EARNINGS_ENABLED === 'true';
 export const weeklyClosingUiEnabled = process.env.NEXT_PUBLIC_ROTA_EARNINGS_WEEKLY_ENABLED === 'true';
-export const driverEarningsHomeEnabled = process.env.NEXT_PUBLIC_ROTA_EARNINGS_DRIVER_HOME_ENABLED === 'true';
+// As telas novas usam a sessão nova do app e o fechamento semanal: só valem com as três condições.
+export const driverEarningsHomeEnabled = process.env.NEXT_PUBLIC_ROTA_EARNINGS_DRIVER_HOME === 'true' && nativeDriverEnabled && weeklyClosingUiEnabled;
 
 export function earningsBrowserClient() {
   if (typeof window === 'undefined' || (!nativeEarningsEnabled && !nativeDriverEnabled && !nativeStaffEnabled)) return undefined;
