@@ -95,3 +95,24 @@ test('a tela inicial só monta o cartão com a chave ligada e esconde erro do ca
   assert.match(home, /cash\.data && cashCardVisible\(cash\.data\)/);
   assert.ok(!/cash\.error/.test(home));
 });
+
+test('cartão em crédito não diz "Dinheiro a repassar" nem usa o ícone âmbar de dívida', () => {
+  const out = html(CashCard, { cash: { ...zero, pendingCents: -1200 } });
+  assert.ok(!out.includes('Dinheiro a repassar'), out);
+  assert.match(out, /Crédito/);
+  assert.match(out, /Você repassou R\$ 12,00 a mais/);
+  assert.ok(!out.includes('bg-amber-100'));
+});
+
+test('página em crédito mostra Crédito e não A repassar', () => {
+  const out = html(CashView, { cash: { ...zero, pendingCents: -1200 } });
+  assert.match(out, /Crédito/);
+  assert.match(out, /Você repassou R\$ 12,00 a mais/);
+  assert.ok(!out.includes('A repassar</p>'), out);
+});
+
+test('página com saldo zerado mostra Tudo repassado, sem A repassar R$ 0,00', () => {
+  const out = html(CashView, { cash: zero });
+  assert.match(out, /Tudo repassado/);
+  assert.ok(!out.includes('A repassar</p>') && !out.includes('R$ 0,00'), out);
+});

@@ -12,8 +12,10 @@ export function CashView({ cash }: { cash: CashDriverCash }) {
   return <div className="space-y-4">
     <h1 className="text-xl font-semibold tracking-tight text-foreground">Dinheiro das entregas</h1>
     <section className="rounded-2xl border bg-background p-4" aria-label="Total a repassar">
-      <p className="text-xs text-muted-foreground">{cash.pendingCents < 0 ? 'Crédito' : 'A repassar'}</p>
-      <p className="mt-1 text-3xl font-bold tabular-nums text-foreground">{displayCents(Math.abs(cash.pendingCents))}</p>
+      {cash.pendingCents === 0 ? <p className="text-2xl font-bold text-foreground">Tudo repassado</p> : <>
+        <p className="text-xs text-muted-foreground">{cash.pendingCents < 0 ? 'Crédito' : 'A repassar'}</p>
+        <p className="mt-1 text-3xl font-bold tabular-nums text-foreground">{displayCents(Math.abs(cash.pendingCents))}</p>
+      </>}
       {cash.pendingCents < 0 ? <p className="mt-1 text-xs text-muted-foreground">{driverCashCreditLabel(cash.pendingCents)}</p>
         : pending.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{pendingSummary(pending.length, oldest)}</p>}
       {last && <p className="mt-1 text-xs text-muted-foreground">{last}</p>}

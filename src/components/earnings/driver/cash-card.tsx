@@ -16,14 +16,14 @@ export function CashCard({ cash, Link = PlainLink }: { cash: CashDriverCash; Lin
   const pending = cash.collections.filter(item => item.coveredCents < item.cents);
   const oldest = pending.reduce<string | null>((day, item) => day === null || item.routeDay < day ? item.routeDay : day, null);
   const last = lastReceiptText(cash);
-  return <section className="rounded-2xl border bg-background p-4" aria-label="Dinheiro a repassar">
+  return <section className="rounded-2xl border bg-background p-4" aria-label="Dinheiro das entregas">
     <div className="flex items-start gap-3">
-      <span className={'flex size-9 shrink-0 items-center justify-center rounded-full ' + (settled ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700')}>
-        {settled ? <CircleCheck className="size-5" aria-hidden="true" /> : <Banknote className="size-5" aria-hidden="true" />}
+      <span className={'flex size-9 shrink-0 items-center justify-center rounded-full ' + (settled || credit ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700')}>
+        {settled || credit ? <CircleCheck className="size-5" aria-hidden="true" /> : <Banknote className="size-5" aria-hidden="true" />}
       </span>
       <div className="min-w-0 flex-1">
         {settled ? <p className="font-semibold text-foreground">Tudo repassado</p> : <>
-          <p className="text-xs text-muted-foreground">Dinheiro a repassar</p>
+          <p className="text-xs text-muted-foreground">{credit ? 'Crédito' : 'Dinheiro a repassar'}</p>
           <p className="mt-0.5 text-2xl font-bold tabular-nums text-foreground">{displayCents(Math.abs(cash.pendingCents))}</p>
         </>}
         {credit ? <p className="mt-1 text-xs text-muted-foreground">{driverCashCreditLabel(cash.pendingCents)}</p>
