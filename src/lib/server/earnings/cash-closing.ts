@@ -2,9 +2,10 @@
 // RPCs do caixa. E/S injetada (RPC e leitura das rotas chegam por parâmetro) e sem imports de '@/', para os testes de nó.
 // A RPC chega sem tradução de erros: os códigos do banco viram status aqui (cashError).
 import { currentWeekStart } from '../../earnings/driver-live-week.ts';
-import type {
-  CashCollection, CashDriverCash, CashDriverDetail, CashLedger, CashOverview, CashReceiveInput, CashReceiveResult, CashUnlinked,
-  CashVoidInput, CashVoidResult,
+import {
+  CASH_LIST_MAX_DAYS, CASH_LIST_PAGE_SIZE, type CashCollection, type CashDeliveriesPage, type CashDriverCash, type CashDriverDetail,
+  type CashLedger, type CashListPageInfo, type CashListQuery, type CashOverview, type CashReceiptsPage, type CashReceiveInput,
+  type CashReceiveResult, type CashUnlinked, type CashVoidInput, type CashVoidResult,
 } from '../../earnings/cash-contract.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import { addDays, isRouteDate, mondayOf, routeDayFromInstant } from '../../earnings/weekly.ts';
@@ -227,6 +228,91 @@ export async function readCashOverview(rpc: CashRpc, deps: CashStaffDeps, option
   return {
     ...overview, recheckWeeks: Array.isArray(overview.recheckWeeks) ? overview.recheckWeeks : [],
     unlinked: sync.unlinked, updatedAt: sync.updatedAt, stale: sync.stale,
+  };
+}
+
+// Teto de semanas lidas do Firestore por página da lista de entregas (93 dias tocam até 15 semanas).
+export const CASH_LIST_MAX_WEEKS = 14;
+
+// Semanas (segundas) que cobrem o período, da mais nova para a mais antiga, no máximo 14: a lista vem do mais novo, e a
+// semana que sobra é a mais antiga, que só toca o primeiro dia do período.
+export function cashListWeeks(from: string, to: string): string[] {
+  const first = mondayOf(from);
+  const weeks: string[] = [];
+  for (let week = mondayOf(to); week >= first && weeks.length < CASH_LIST_MAX_WEEKS; week = addDays(week, -7)) weeks.push(week);
+  return weeks;
+}
+
+// Dias do período contando o primeiro e o último.
+function periodDays(from: string, to: string): number {
+  return Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86_400_000) + 1;
+}
+
+type CashListWindow = { from: string; to: string; startDay: string };
+
+// Confere o período pedido antes de qualquer RPC e o corta pela data de início e por hoje, os dois lidos da visão (o
+// banco diz o dia em America/Sao_Paulo). A visão também recusa o caixa desligado (earnings_cash_paused).
+async function cashListWindow(rpc: CashRpc, deps: CashStaffDeps, query: CashListQuery): Promise<CashListWindow> {
+  if (!isRouteDate(query.de) || !isRouteDate(query.ate) || query.de > query.ate) {
+    throw new EarningsError(400, 'earnings_invalid_cash_request');
+  }
+  if (periodDays(query.de, query.ate) > CASH_LIST_MAX_DAYS) throw new EarningsError(400, 'earnings_cash_period_too_long');
+  const view = await call<RawOverview>(rpc, 'rota_earnings_cash_overview', {});
+  if (typeof view.startDay !== 'string' || !isRouteDate(view.startDay)) throw new EarningsError(503, 'earnings_unavailable');
+  const today = typeof view.today === 'string' && isRouteDate(view.today)
+    ? view.today : routeDayFromInstant(new Date((deps.now ?? Date.now)()).toISOString());
+  return {
+    from: query.de < view.startDay ? view.startDay : query.de,
+    to: query.ate > today ? today : query.ate,
+    startDay: view.startDay,
+  };
+}
+
+const CASH_LIST_STATUS = { aberto: 'open', repassado: 'settled', todas: 'all' } as const;
+
+function listInfo(query: CashListQuery, window: CashListWindow, stale: boolean): CashListPageInfo {
+  return { page: query.pagina, pageSize: CASH_LIST_PAGE_SIZE, stale, from: window.from, to: window.to, startDay: window.startDay };
+}
+
+const listOffset = (query: CashListQuery) => (query.pagina - 1) * CASH_LIST_PAGE_SIZE;
+
+type RawDeliveries = Omit<CashDeliveriesPage, keyof CashListPageInfo>;
+type RawReceipts = Omit<CashReceiptsPage, keyof CashListPageInfo>;
+
+// Aba Entregas: corta o período, atualiza a cópia das semanas dele (cache de 60 s; Firestore fora marca stale e a lista
+// sai com a última cópia) e lê a página. Período todo fora da janela do caixa devolve a página vazia sem ler nada.
+export async function readCashDeliveries(rpc: CashRpc, deps: CashStaffDeps, query: CashListQuery): Promise<CashDeliveriesPage> {
+  const window = await cashListWindow(rpc, deps, query);
+  if (window.from > window.to) {
+    return {
+      total: 0, counts: { open: 0, settled: 0, all: 0 }, openCents: 0, settledCents: 0, collectedCents: 0, deliveries: 0, drivers: 0,
+      rows: [], ...listInfo(query, window, false),
+    };
+  }
+  const sync = await syncCashWeeks(rpc, deps, cashListWeeks(window.from, window.to), false);
+  const raw = await call<RawDeliveries>(rpc, 'rota_earnings_cash_collections_list', {
+    p_from: window.from, p_to: window.to, p_status: CASH_LIST_STATUS[query.situacao], p_driver_id: query.entregador ?? null,
+    p_search: query.busca ?? null, p_offset: listOffset(query), p_limit: CASH_LIST_PAGE_SIZE,
+  });
+  return {
+    total: raw.total, counts: raw.counts, openCents: raw.openCents, settledCents: raw.settledCents, collectedCents: raw.collectedCents,
+    deliveries: raw.deliveries, drivers: raw.drivers, rows: Array.isArray(raw.rows) ? raw.rows : [], ...listInfo(query, window, sync.stale),
+  };
+}
+
+// Aba Recebimentos: só lê o banco (os recebimentos não vêm das rotas), com o mesmo corte do período. Situação e busca
+// não se aplicam.
+export async function readCashReceipts(rpc: CashRpc, deps: CashStaffDeps, query: CashListQuery): Promise<CashReceiptsPage> {
+  const window = await cashListWindow(rpc, deps, query);
+  if (window.from > window.to) {
+    return { total: 0, activeCount: 0, activeCents: 0, voidedCount: 0, rows: [], ...listInfo(query, window, false) };
+  }
+  const raw = await call<RawReceipts>(rpc, 'rota_earnings_cash_receipts_list', {
+    p_from: window.from, p_to: window.to, p_driver_id: query.entregador ?? null, p_offset: listOffset(query), p_limit: CASH_LIST_PAGE_SIZE,
+  });
+  return {
+    total: raw.total, activeCount: raw.activeCount, activeCents: raw.activeCents, voidedCount: raw.voidedCount,
+    rows: Array.isArray(raw.rows) ? raw.rows : [], ...listInfo(query, window, false),
   };
 }
 
