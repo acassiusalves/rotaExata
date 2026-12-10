@@ -111,3 +111,76 @@ export type CashOverview = {
 
 export type CashReceiveResult = { status: 'ok'; receiptId: string };
 export type CashVoidResult = { status: 'ok' };
+
+// Listas do caixa por período (abas Entregas e Recebimentos): 50 linhas por página, período de até 93 dias contando o
+// primeiro e o último dia.
+export const CASH_LIST_PAGE_SIZE = 50;
+export const CASH_LIST_MAX_DAYS = 93;
+// Teto da página pedida, para o deslocamento caber num inteiro do banco.
+export const CASH_LIST_MAX_PAGE = 100_000;
+
+// Página da URL: só dígitos ("1.5", "1e2", "0x10" e " 2" são recusados).
+const listPage = z.preprocess(
+  value => (typeof value === 'string' && /^\d{1,7}$/.test(value) ? Number(value) : value),
+  z.number().int().min(1).max(CASH_LIST_MAX_PAGE),
+);
+
+// Parâmetros de GET /api/financeiro/caixa?lista=... (os valores chegam como texto da URL; os outros parâmetros são
+// ignorados). A busca vale só para as entregas; a situação também. O limite de 93 dias é conferido no servidor, com
+// erro próprio (earnings_cash_period_too_long).
+export const cashListQuerySchema = z.object({
+  lista: z.enum(['entregas', 'recebimentos']),
+  de: day,
+  ate: day,
+  situacao: z.enum(['aberto', 'repassado', 'todas']).default('todas'),
+  entregador: uuid.optional(),
+  // Número do pedido ou nome do cliente, sem os espaços das pontas; vazia é recusada (a tela não manda o parâmetro).
+  busca: z.string().trim().min(1).max(100).optional(),
+  pagina: listPage.default(1),
+}).refine(query => query.de <= query.ate, 'cash_invalid_period');
+export type CashListQuery = z.infer<typeof cashListQuerySchema>;
+
+// Campos comuns das duas páginas. from e to são o período efetivo, depois do corte pela data de início (startDay) e por
+// hoje; se o período pedido cai todo fora dessa janela, from > to e a página vem vazia.
+export type CashListPageInfo = {
+  page: number;
+  pageSize: typeof CASH_LIST_PAGE_SIZE;
+  // true quando a leitura das rotas ou o sync de alguma semana do período falhou e a lista usa a última cópia guardada.
+  // Sempre false nos recebimentos (não dependem das rotas).
+  stale: boolean;
+  from: string;
+  to: string;
+  startDay: string;
+};
+
+// Entrega em dinheiro na lista do período. Em aberto quando coveredCents < cents (inclusive a parcial); repassada quando
+// coveredCents = cents.
+export type CashListDelivery = CashCollection & { driverId: string; driverName: string };
+
+// Resposta de GET /api/financeiro/caixa?lista=entregas. total conta as linhas com o filtro de situação (é a base da
+// paginação); counts e os totais em centavos seguem período, entregador e busca, mas ignoram a situação. openCents soma o
+// que falta das abertas; settledCents, o valor das repassadas. counts.partial conta as abertas com parte repassada
+// (0 < coveredCents < cents): collectedCents = openCents + settledCents + o que já foi repassado dessas entregas.
+export type CashDeliveriesPage = CashListPageInfo & {
+  total: number;
+  counts: { open: number; settled: number; all: number; partial: number };
+  openCents: number;
+  settledCents: number;
+  collectedCents: number;
+  deliveries: number;
+  drivers: number;
+  rows: CashListDelivery[];
+};
+
+// Recebimento na lista do período, inclusive os desfeitos (voidedAt preenchido).
+export type CashListReceipt = CashStaffReceipt & { driverId: string; driverName: string };
+
+// Resposta de GET /api/financeiro/caixa?lista=recebimentos. total conta todas as linhas (ativas e desfeitas); activeCount
+// e activeCents contam só as ativas.
+export type CashReceiptsPage = CashListPageInfo & {
+  total: number;
+  activeCount: number;
+  activeCents: number;
+  voidedCount: number;
+  rows: CashListReceipt[];
+};

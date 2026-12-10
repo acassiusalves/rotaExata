@@ -1,7 +1,8 @@
 // Textos do fechamento de caixa: a tela do financeiro e o app do entregador. Funções puras, sem React nem servidor
 // (o node --test importa); datas como texto AAAA-MM-DD (dia da rota em São Paulo), valores em centavos inteiros.
 import { displayCents } from '../driver-statement.ts';
-import type { CashCollection, CashLedger } from './cash-contract.ts';
+import type { CashCollection, CashLedger, CashStaffReceipt } from './cash-contract.ts';
+import type { CashPreset } from './cash-period.ts';
 import { weekdayName } from './weekly.ts';
 
 export type CashTone = 'green' | 'amber' | 'gray';
@@ -9,6 +10,16 @@ export type CashTone = 'green' | 'amber' | 'gray';
 // '2026-12-08' -> '08/12'
 export function cashShortDay(day: string): string {
   return day.slice(8, 10) + '/' + day.slice(5, 7);
+}
+
+// '2026-12-08' -> '08/12/2026'
+export function cashFullDay(day: string): string {
+  return cashShortDay(day) + '/' + day.slice(0, 4);
+}
+
+// '2 entregas', '1 entrega'.
+export function cashCount(n: number, one: string, many: string): string {
+  return n + ' ' + (n === 1 ? one : many);
 }
 
 // '2026-12-08' -> 'Terça, 08/12'
@@ -68,6 +79,21 @@ export function cashReceiptStamp(receipt: { receivedOn: string; createdAt: strin
   return 'Confirmado' + (who ? ' por ' + who : '') + (day === receipt.receivedOn ? '' : ' em ' + cashShortDay(day)) + ' às ' + cashClock(receipt.createdAt);
 }
 
+// Coluna "Confirmado por" da aba Recebimentos: "Carla às 18:40" (ou "Carla em 09/12 às 18:40"; sem nome, "Às 18:40").
+export function cashReceiptBy(receipt: { receivedOn: string; createdAt: string; createdByName: string | null }): string {
+  const who = receipt.createdByName?.trim();
+  const day = localDay.format(new Date(receipt.createdAt));
+  const when = (day === receipt.receivedOn ? '' : 'em ' + cashShortDay(day) + ' ') + 'às ' + cashClock(receipt.createdAt);
+  return who ? who + ' ' + when : when.charAt(0).toUpperCase() + when.slice(1);
+}
+
+// "Desfeito por Ana: valor digitado errado." (o ponto final só entra se o motivo não termina com pontuação).
+export function cashVoidNote(receipt: Pick<CashStaffReceipt, 'voidedByName' | 'voidReason'>): string {
+  const who = receipt.voidedByName?.trim();
+  const reason = (receipt.voidReason ?? '').trim();
+  return 'Desfeito' + (who ? ' por ' + who : '') + (reason ? ': ' + reason + (/[.!?]$/.test(reason) ? '' : '.') : '.');
+}
+
 // Resumo ao vivo do diálogo "Confirmar recebimento". As entregas vêm na ordem do abatimento (a do banco): o valor quita da
 // mais antiga para a mais nova. "Até DD/MM" só vale para o último dia com todas as entregas em aberto quitadas; quando o valor
 // para no meio de um dia, o resumo diz "e parte de DD/MM". Null quando não há o que resumir (valor zero, acima do pendente
@@ -113,6 +139,7 @@ export const cashMessages: Record<string, string> = {
   earnings_cash_driver_not_found: 'Este entregador não está mais no caixa. Atualize a tela.',
   earnings_cash_receipt_not_found: 'Este recebimento não existe mais. Atualize a tela.',
   earnings_cash_week_too_large: 'Esta semana tem entregas demais para ler de uma vez. Avise o suporte.',
+  earnings_cash_period_too_long: 'Escolha um período de até 93 dias.',
   earnings_cash_not_found: unavailable,
   earnings_cash_paused: unavailable,
 };
@@ -122,6 +149,13 @@ export function cashErrorText(error: unknown, fallback: (error: unknown) => stri
   return typeof code === 'string' && Object.hasOwn(cashMessages, code) ? cashMessages[code] : fallback(error);
 }
 
+// Abas Entregas e Recebimentos: o pedido só leva filtros, então o pedido recusado fala dos filtros (o texto de
+// cashMessages vale para o diálogo de recebimento). Os demais códigos seguem cashErrorText.
+export function cashListErrorText(error: unknown, fallback: (error: unknown) => string): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'earnings_invalid_cash_request' ? 'Confira os filtros e tente de novo.' : cashErrorText(error, fallback);
+}
+
 // App do entregador: caixa desligado ou pausado (404) tem texto próprio; o resto fica com a mensagem geral dos ganhos.
 export function driverCashErrorText(error: unknown, fallback: (error: unknown) => string): string {
   const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
@@ -129,11 +163,11 @@ export function driverCashErrorText(error: unknown, fallback: (error: unknown) =
     ? 'O controle de dinheiro ainda não está disponível.' : fallback(error);
 }
 
-export type CashDay = { day: string; items: CashCollection[] };
+export type CashDay<T extends CashCollection = CashCollection> = { day: string; items: T[] };
 
-// Entregas por dia da rota, do dia mais novo ao mais antigo; dentro do dia, na ordem do abatimento (a do banco).
-export function cashByDay(collections: readonly CashCollection[]): CashDay[] {
-  const days = new Map<string, CashCollection[]>();
+// Entregas por dia da rota, do dia mais novo ao mais antigo; dentro do dia, na ordem do abatimento (a do banco) ou da lista.
+export function cashByDay<T extends CashCollection>(collections: readonly T[]): CashDay<T>[] {
+  const days = new Map<string, T[]>();
   for (const item of collections) days.set(item.routeDay, [...(days.get(item.routeDay) ?? []), item]);
   return [...days].map(([day, items]) => ({ day, items })).sort((a, b) => b.day.localeCompare(a.day));
 }
@@ -142,4 +176,51 @@ export function cashByDay(collections: readonly CashCollection[]): CashDay[] {
 // O servidor já devolve só esse período, então basta haver entrega ou recebimento na resposta.
 export function cashCardVisible(ledger: Pick<CashLedger, 'pendingCents' | 'collections' | 'receipts'>): boolean {
   return ledger.pendingCents !== 0 || ledger.collections.length > 0 || ledger.receipts.length > 0;
+}
+
+// Abas Entregas e Recebimentos: período, paginação e estados vazios.
+export const cashPresetLabels: Record<CashPreset | 'custom', string> = {
+  hoje: 'Hoje', semana: 'Esta semana', 'semana-passada': 'Semana passada', mes: 'Este mês', 'mes-passado': 'Mês passado', custom: 'Personalizado',
+};
+
+export const cashPeriodProblems: Record<'missing' | 'order' | 'too_long', string> = {
+  missing: 'Escolha as duas datas.',
+  order: 'Escolha uma data inicial antes da final.',
+  too_long: 'Escolha um período de até 93 dias.',
+};
+
+export const cashListTexts = {
+  noDeliveries: 'Nenhuma entrega neste período.',
+  noReceipts: 'Nenhum recebimento neste período.',
+  previous: 'Anterior',
+  next: 'Próxima',
+  stale: 'Não foi possível ler as rotas agora. Os valores podem estar desatualizados. Tente atualizar em instantes.',
+};
+
+// Cartão "Em aberto no período": '7 entregas, 1 com parte repassada' ('1 entrega' no singular; sem a segunda parte quando
+// nenhuma tem parte repassada). Explica por que em aberto + repassado não dá o total: as entregas com "Falta R$ X" já têm
+// parte repassada, que entra no total mas não nos outros dois cartões.
+export function cashOpenHint(open: number, partial: number): string {
+  if (!open) return 'Nenhuma entrega em aberto';
+  return cashCount(open, 'entrega', 'entregas') + (partial ? ', ' + partial + ' com parte repassada' : '');
+}
+
+// 'O controle começa em 07/12/2026.'
+export function cashStartNotice(startDay: string): string {
+  return 'O controle começa em ' + cashFullDay(startDay) + '.';
+}
+
+// '07/12 a 10/12' (ou só '10/12' quando o período é um dia).
+export function cashRangeLabel(range: { from: string; to: string }): string {
+  return range.from === range.to ? cashShortDay(range.from) : cashShortDay(range.from) + ' a ' + cashShortDay(range.to);
+}
+
+// 'Mostrando 51 a 70 de 70 recebimentos': shown é quantas linhas a página trouxe.
+export function cashShowing(page: number, pageSize: number, shown: number, total: number, one: string, many: string): string {
+  const first = (page - 1) * pageSize + 1;
+  return 'Mostrando ' + first + ' a ' + (first + shown - 1) + ' de ' + cashCount(total, one, many);
+}
+
+export function cashPageOf(page: number, pages: number): string {
+  return 'Página ' + page + ' de ' + pages;
 }

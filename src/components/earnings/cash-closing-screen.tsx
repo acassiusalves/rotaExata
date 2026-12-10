@@ -1,51 +1,39 @@
 'use client';
-// Tela Fechamento de caixa do financeiro: o dinheiro que cada entregador recebeu nas entregas e os repasses confirmados.
-// Recebe da página a função que fala com a API e a mensagem geral de erro (as duas vêm da sessão do financeiro); a parte
-// visual (CashClosingView) recebe os dados prontos, e os testes de tela usam dados de exemplo.
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Banknote, ChevronDown, ChevronRight, CircleCheck, Clock, HandCoins, RefreshCw, Search, TriangleAlert, Undo2 } from 'lucide-react';
+// Tela Fechamento de caixa do financeiro: o dinheiro que cada entregador recebeu nas entregas e os repasses confirmados, em
+// três abas (Entregadores, Entregas e Recebimentos; as duas últimas em arquivos próprios). Recebe da página a função que fala
+// com a API e a mensagem geral de erro (as duas vêm da sessão do financeiro); a parte visual (CashClosingView) recebe os dados
+// prontos, e os testes de tela usam dados de exemplo.
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Banknote, ChevronDown, ChevronRight, CircleCheck, Clock, HandCoins, RefreshCw, Search, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { CashDeliveriesTab } from '@/components/earnings/cash-deliveries-tab';
+import { CashReceiptsTab } from '@/components/earnings/cash-receipts-tab';
 import { CashReceiveDialog, type CashLedgerState, type CashPostResult } from '@/components/earnings/cash-receive-dialog';
+import { CASH_ENDPOINT, Chip, FilterChip, StaleNotice, StatCard, type CashRequest } from '@/components/earnings/cash-shared';
+import { VoidReceiptDialog } from '@/components/earnings/cash-void-dialog';
 import { displayCents } from '@/lib/driver-statement';
 import type {
   CashCollection, CashCommand, CashDriverDetail, CashDriverRow, CashOverview, CashReceiveInput, CashStaffReceipt, CashUnlinked,
 } from '@/lib/earnings/cash-contract';
+import { cashListChange, initialCashListFilters, type CashListFilters } from '@/lib/earnings/cash-period';
 import {
-  cashAgeLabel, cashByDay, type CashDay, cashClock, cashCreditLabel, cashDayLabel, cashDaysSince, cashErrorText, cashReceiptStamp, cashShortDay, cashUnlinkedText,
-  collectionState, type CashTone,
+  cashAgeLabel, cashByDay, type CashDay, cashClock, cashCount, cashCreditLabel, cashDayLabel, cashDaysSince, cashErrorText, cashListErrorText,
+  cashReceiptStamp, cashShortDay, cashUnlinkedText, cashVoidNote, collectionState,
 } from '@/lib/earnings/cash-text';
 import { foldText } from '@/lib/earnings/weekly';
 
-const endpoint = '/api/financeiro/caixa';
-export type CashRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
+const endpoint = CASH_ENDPOINT;
+export type { CashRequest };
 // Filtros da prévia: com valor a repassar, com crédito, em dia e todos.
 export type CashFilter = 'pending' | 'credit' | 'settled' | 'all';
 export type CashDetailState = CashLedgerState;
+type CashTab = 'entregadores' | 'entregas' | 'recebimentos';
 
-const count = (n: number, one: string, many: string) => n + ' ' + (n === 1 ? one : many);
+const count = cashCount;
 // Pendente desde há tantos dias ou mais ganha o selo de atraso.
 const LATE_DAYS = 3;
-
-const toneClass: Record<CashTone, string> = {
-  green: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
-  amber: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-100',
-  gray: 'bg-muted text-muted-foreground',
-};
-function Chip({ tone, children }: { tone: CashTone | 'sky'; children: ReactNode }) {
-  const className = tone === 'sky' ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200' : toneClass[tone];
-  return <span className={'inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ' + className}>{children}</span>;
-}
-
-function StatCard({ title, icon, value, hint }: { title: string; icon: ReactNode; value: ReactNode; hint: ReactNode }) {
-  return <div className="rounded-lg border bg-card p-5 shadow-sm">
-    <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{title}</p>{icon}</div>
-    <div className="mt-2 text-2xl font-bold tabular-nums">{value}</div>
-    <div className="text-xs text-muted-foreground">{hint}</div>
-  </div>;
-}
 
 function CashIndicators({ overview }: { overview: CashOverview }) {
   const owing = overview.drivers.filter(driver => driver.pendingCents > 0);
@@ -141,51 +129,6 @@ function CollectionsTable({ collections }: { collections: CashCollection[] }) {
   </div>;
 }
 
-function voidNote(receipt: CashStaffReceipt) {
-  const who = receipt.voidedByName?.trim();
-  const reason = (receipt.voidReason ?? '').trim();
-  return 'Desfeito' + (who ? ' por ' + who : '') + (reason ? ': ' + reason + (/[.!?]$/.test(reason) ? '' : '.') : '.');
-}
-
-// Desfazer um recebimento: só admin e sócio (o servidor confere de novo), com motivo.
-function VoidReceiptDialog({ receipt, busy, onVoid }: {
-  receipt: CashStaffReceipt; busy: boolean; onVoid: (receiptId: string, reason: string) => Promise<CashPostResult>;
-}) {
-  const reasonId = useId();
-  const [open, setOpen] = useState(false);
-  const [problem, setProblem] = useState('');
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
-    if (!reason) { setProblem('Informe o motivo.'); return; }
-    if (busy) return;
-    setProblem('');
-    const result = await onVoid(receipt.id, reason);
-    if (result.ok) setOpen(false); else setProblem(result.message);
-  }
-  return <Dialog open={open} onOpenChange={next => { if (!busy) { setOpen(next); setProblem(''); } }}>
-    <DialogTrigger asChild>
-      <Button type="button" variant="outline" size="sm" className="mt-2 h-7 gap-1 px-2 text-xs" disabled={busy}><Undo2 className="size-3.5" aria-hidden="true" />Desfazer</Button>
-    </DialogTrigger>
-    <DialogContent>
-      <form onSubmit={submit} noValidate className="space-y-4">
-        <DialogHeader>
-          <DialogTitle>Desfazer recebimento</DialogTitle>
-          <DialogDescription>{'O recebimento de ' + displayCents(receipt.cents) + ' de ' + cashShortDay(receipt.receivedOn)
-            + ' deixa de valer, e as entregas que ele quitava voltam a ficar a repassar. O motivo fica no histórico.'}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-1"><Label htmlFor={reasonId}>Motivo</Label>
-          <Input id={reasonId} name="reason" maxLength={600} autoFocus disabled={busy} placeholder="Ex.: valor digitado errado" /></div>
-        {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
-        <DialogFooter>
-          <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>
-          <Button type="submit" disabled={busy}>Desfazer recebimento</Button>
-        </DialogFooter>
-      </form>
-    </DialogContent>
-  </Dialog>;
-}
-
 function ReceiptsList({ receipts, canVoid, busy, onVoid }: {
   receipts: CashStaffReceipt[]; canVoid: boolean; busy: boolean; onVoid: (receiptId: string, reason: string) => Promise<CashPostResult>;
 }) {
@@ -196,7 +139,7 @@ function ReceiptsList({ receipts, canVoid, busy, onVoid }: {
       ? <div key={receipt.id} className="rounded-lg border border-dashed bg-background p-3 text-sm text-muted-foreground">
         <div className="flex items-center justify-between gap-2"><span className="line-through">{cashDayLabel(receipt.receivedOn)}</span>
           <span className="tabular-nums line-through">{displayCents(receipt.cents)}</span></div>
-        <p className="mt-0.5 text-xs">{voidNote(receipt)}</p>
+        <p className="mt-0.5 text-xs">{cashVoidNote(receipt)}</p>
       </div>
       : <div key={receipt.id} className="rounded-lg border bg-background p-3 text-sm">
         <div className="flex items-center justify-between gap-2"><span className="font-medium">{cashDayLabel(receipt.receivedOn)}</span>
@@ -269,12 +212,6 @@ const emptyText: Record<CashFilter, string> = {
   all: 'Nenhuma entrega em dinheiro desde o início do controle.',
 };
 
-function FilterChip({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
-  return <button type="button" aria-pressed={active} onClick={onClick}
-    className={'rounded-full border px-3 py-1 text-xs font-medium transition-colors ' + (active ? 'border-foreground bg-foreground text-background' : 'bg-background hover:bg-muted')}>
-    {label}</button>;
-}
-
 export function CashClosingView({ overview, filter, query, expanded, details, onFilter, onQuery, ...actions }: RowActions & {
   overview: CashOverview; filter: CashFilter; query: string; expanded: string | null; details: Record<string, CashDetailState>;
   onFilter: (filter: CashFilter) => void; onQuery: (query: string) => void;
@@ -292,8 +229,7 @@ export function CashClosingView({ overview, filter, query, expanded, details, on
   const rows = folded ? base.filter(driver => foldText(driver.name).includes(folded)) : base;
   const missing = overview.missingWeeks.length;
   return <>
-    {overview.stale && <p role="status" className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
-      <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />Não foi possível ler as rotas agora. Os valores podem estar desatualizados. Tente atualizar em instantes.</p>}
+    {overview.stale && <StaleNotice />}
     {missing > 0 && <p role="status" className="rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground">
       {'Ainda falta ler ' + count(missing, 'semana', 'semanas') + ' desde o início do controle. Atualize a tela para continuar.'}</p>}
     <CashIndicators overview={overview} />
@@ -351,7 +287,15 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [details, setDetails] = useState<Record<string, CashDetailState>>({});
+  const [tab, setTab] = useState<CashTab>('entregadores');
+  // Filtros das abas Entregas e Recebimentos (o período e o entregador valem para as duas); trocar um filtro volta para a página 1.
+  const [lists, setLists] = useState<CashListFilters>(initialCashListFilters);
+  const changeLists = useCallback((change: Partial<CashListFilters>) => setLists(previous => cashListChange(previous, change)), []);
+  // Muda depois de confirmar ou desfazer um recebimento e no Atualizar: a lista aberta é relida, para os totais baterem.
+  const [refresh, setRefresh] = useState(0);
   const message = useCallback((error: unknown) => cashErrorText(error, fallbackMessage), [fallbackMessage]);
+  // As abas Entregas e Recebimentos só mandam filtros: o pedido recusado pede para conferir os filtros.
+  const listMessage = useCallback((error: unknown) => cashListErrorText(error, fallbackMessage), [fallbackMessage]);
   // Cada leitura da visão ganha um número: resposta de leitura antiga (visão ou conta) é descartada.
   const generation = useRef(0);
 
@@ -399,6 +343,7 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
     setNotice(done);
     // O POST não devolve a visão: relê antes de liberar os botões, para ninguém confirmar com o pendente antigo.
     await load(false);
+    setRefresh(n => n + 1);
     setBusy(false);
     return { ok: true };
   }, [request, load, message]);
@@ -427,7 +372,8 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
       </div>
       <div className="ml-auto flex items-center gap-3">
         {overview?.updatedAt && <span className="text-xs text-muted-foreground">{'Atualizado às ' + cashClock(overview.updatedAt)}</span>}
-        <Button type="button" variant="outline" className="h-10 gap-2" disabled={loading || busy} onClick={() => { setNotice(''); void load(true); }}>
+        <Button type="button" variant="outline" className="h-10 gap-2" disabled={loading || busy}
+          onClick={() => { setNotice(''); void load(true).then(() => setRefresh(n => n + 1)); }}>
           <RefreshCw className={'size-4 ' + (loading ? 'animate-spin' : '')} aria-hidden="true" />Atualizar</Button>
       </div>
     </div>
@@ -440,9 +386,25 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
     </div>}
     {!overview && !error && <p role="status" className="text-sm text-muted-foreground">Carregando o caixa…</p>}
 
-    {overview && <CashClosingView overview={overview} filter={filter} query={query} expanded={expanded} details={details}
-      canVoid={canVoid} busy={busy} onFilter={setFilter} onQuery={setQuery}
-      onToggle={toggle}
-      onOpenReceive={openReceive} onReceive={receive} onVoid={voidReceipt} />}
+    {overview && <Tabs value={tab} onValueChange={value => setTab(value as CashTab)} className="flex flex-col gap-6">
+      <TabsList className="self-start">
+        <TabsTrigger value="entregadores" className="px-4">Entregadores</TabsTrigger>
+        <TabsTrigger value="entregas" className="px-4">Entregas</TabsTrigger>
+        <TabsTrigger value="recebimentos" className="px-4">Recebimentos</TabsTrigger>
+      </TabsList>
+      <TabsContent value="entregadores" className="mt-0"><div className="flex flex-col gap-6">
+        <CashClosingView overview={overview} filter={filter} query={query} expanded={expanded} details={details}
+          canVoid={canVoid} busy={busy} onFilter={setFilter} onQuery={setQuery}
+          onToggle={toggle}
+          onOpenReceive={openReceive} onReceive={receive} onVoid={voidReceipt} />
+      </div></TabsContent>
+      <TabsContent value="entregas" className="mt-0"><div className="flex flex-col gap-5">
+        <CashDeliveriesTab request={request} message={listMessage} overview={overview} filters={lists} onChange={changeLists} refresh={refresh} />
+      </div></TabsContent>
+      <TabsContent value="recebimentos" className="mt-0"><div className="flex flex-col gap-5">
+        <CashReceiptsTab request={request} message={listMessage} overview={overview} filters={lists} onChange={changeLists} refresh={refresh}
+          canVoid={canVoid} busy={busy} onVoid={voidReceipt} />
+      </div></TabsContent>
+    </Tabs>}
   </div>;
 }

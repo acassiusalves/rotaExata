@@ -1,9 +1,9 @@
 // HTTP das rotas do fechamento de caixa com as dependências injetadas: as rotas do Next só ligam as reais
 // (cash-firestore.ts), e os testes cobrem chave desligada, corpo inválido, papel e modo operador com dependências falsas.
-import { cashCommandSchema } from '../../earnings/cash-contract.ts';
+import { cashCommandSchema, cashListQuerySchema } from '../../earnings/cash-contract.ts';
 import {
-  readCashDriverDetail, readCashOverview, readDriverCash, receiveCash, voidCashReceipt, type CashDriverDeps, type CashRpc,
-  type CashStaffDeps,
+  readCashDeliveries, readCashDriverDetail, readCashOverview, readCashReceipts, readDriverCash, receiveCash, voidCashReceipt,
+  type CashDriverDeps, type CashRpc, type CashStaffDeps,
 } from './cash-closing.ts';
 import { privateJson } from './store.ts';
 import { EarningsError, earningsErrorResponse, readJsonBody } from './transport.ts';
@@ -25,11 +25,18 @@ function requireEnabled(enabled: () => boolean) {
 }
 
 // GET /api/financeiro/caixa: a visão (com ?atualizar=1 relê as rotas sem cache) ou, com ?entregador=<uuid>, a conta dele.
+// Com ?lista=entregas|recebimentos, a página da lista do período (cashListQuerySchema; ali entregador é o filtro).
 export async function cashStaffGet<Actor extends { role: string }>(request: Request, http: CashStaffHttp<Actor>): Promise<Response> {
   try {
     requireEnabled(http.enabled);
     const actor = await http.actor(request, 'payment:read');
     const params = new URL(request.url).searchParams;
+    if (params.has('lista')) {
+      const query = cashListQuerySchema.safeParse(Object.fromEntries(params));
+      if (!query.success) throw new EarningsError(400, 'earnings_invalid_cash_request');
+      const read = query.data.lista === 'entregas' ? readCashDeliveries : readCashReceipts;
+      return privateJson(await read(http.rpc(actor), http.deps(actor), query.data));
+    }
     const driverId = params.get('entregador');
     if (driverId !== null) return privateJson(await readCashDriverDetail(http.rpc(actor), driverId));
     return privateJson(await readCashOverview(http.rpc(actor), http.deps(actor), { force: params.get('atualizar') === '1' }));
