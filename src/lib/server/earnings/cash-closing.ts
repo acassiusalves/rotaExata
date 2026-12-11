@@ -7,6 +7,7 @@ import {
   type CashReceiptsPage, type CashReceiptsQuery, type CashReceiveInput, type CashReceiveResult, type CashUnlinked, type CashVoidInput,
   type CashVoidResult,
 } from '../../earnings/cash-contract.ts';
+import { cashCreditCents, cashOpenCents } from '../../earnings/cash-open.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import { addDays, isRouteDate, mondayOf, routeDayFromInstant } from '../../earnings/weekly.ts';
 import { cashRowsFromDrivers, type CashSourceRow } from './cash-source.ts';
@@ -45,7 +46,7 @@ export function cashError(code: string): EarningsError {
   if (code === 'earnings_cash_paused' || code === 'earnings_weekly_paused') return new EarningsError(404, 'earnings_cash_paused');
   if (code.endsWith('_not_found')) return new EarningsError(404, code);
   if (code.endsWith('_conflict') || code.endsWith('_pending_changed')) return new EarningsError(409, code);
-  if (code.startsWith('earnings_invalid_') || code.endsWith('_too_high')) return new EarningsError(400, code);
+  if (code.startsWith('earnings_invalid_')) return new EarningsError(400, code);
   return new EarningsError(503, 'earnings_unavailable');
 }
 
@@ -260,7 +261,8 @@ export async function voidCashReceipt(rpc: CashRpc, input: CashVoidInput): Promi
   return { status: 'ok' };
 }
 
-// Só os campos que o entregador pode ver, mesmo se o banco mandar mais (observação e nomes são do financeiro).
+// Só os campos que o entregador pode ver, mesmo se o banco mandar mais (observação e nomes são do financeiro). Sem
+// openCents e creditCents (banco ainda sem a migration do recebimento por entrega), valem os do pendente.
 function driverLedger(raw: CashLedger): CashLedger {
   const collections: CashCollection[] = (Array.isArray(raw.collections) ? raw.collections : []).map(item => ({
     stopKey: item.stopKey, routeDay: item.routeDay, routeCode: item.routeCode ?? null, orderNumber: item.orderNumber ?? null,
@@ -270,7 +272,7 @@ function driverLedger(raw: CashLedger): CashLedger {
   const receipts = (Array.isArray(raw.receipts) ? raw.receipts : []).map(item => ({ receivedOn: item.receivedOn, cents: item.cents }));
   return {
     pendingCents: raw.pendingCents, collectedCents: raw.collectedCents, receivedCents: raw.receivedCents,
-    openCents: Number(raw.openCents) || 0, creditCents: Number(raw.creditCents) || 0, collections, receipts,
+    openCents: cashOpenCents(raw), creditCents: cashCreditCents(raw), collections, receipts,
   };
 }
 

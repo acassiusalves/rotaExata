@@ -1,6 +1,17 @@
 // Regras da tela de recebimento por entrega: o que está em aberto por dia, o que cada marcação recebe e o que sobra.
-// Funções puras (o node --test importa); valores em centavos inteiros, dias como AAAA-MM-DD.
+// Funções puras (o node --test importa; o servidor também usa); valores em centavos inteiros, dias como AAAA-MM-DD.
 import type { CashCollection } from './cash-contract.ts';
+
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+// Em aberto e crédito a conferir de uma conta ou de uma linha da visão. Sem o campo (banco ainda sem a migration do
+// recebimento por entrega), vale o significado antigo: o pendente positivo está em aberto e o negativo é crédito.
+export function cashOpenCents(value: { pendingCents?: unknown; openCents?: unknown }): number {
+  return finite(value.openCents) ? value.openCents : Math.max(finite(value.pendingCents) ? value.pendingCents : 0, 0);
+}
+export function cashCreditCents(value: { pendingCents?: unknown; creditCents?: unknown }): number {
+  return finite(value.creditCents) ? value.creditCents : Math.max(finite(value.pendingCents) ? -value.pendingCents : 0, 0);
+}
 
 export type CashOpenItem = CashCollection & { dueCents: number };
 export type CashOpenDay = { day: string; items: CashOpenItem[]; dueCents: number; received: { count: number; cents: number } };

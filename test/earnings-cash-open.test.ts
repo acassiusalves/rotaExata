@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { cashDaySelection, cashOpenDays, cashReceiveItems, cashRemainingAfter } from '../src/lib/earnings/cash-open.ts';
+import { cashCreditCents, cashDaySelection, cashOpenCents, cashOpenDays, cashReceiveItems, cashRemainingAfter } from '../src/lib/earnings/cash-open.ts';
 import type { CashCollection } from '../src/lib/earnings/cash-contract.ts';
 
 const item = (stopKey: string, routeDay: string, orderNumber: string, deliveredAt: string | null, cents: number, coveredCents = 0, settledOn: string | null = null): CashCollection =>
@@ -57,4 +57,14 @@ test('cashRemainingAfter: o que continua em aberto, com os dias em ordem crescen
   assert.deepEqual(cashRemainingAfter(days, new Set(['d1', 'd2'])), { count: 1, cents: 10990, days: ['2026-12-09'] });
   assert.deepEqual(cashRemainingAfter(days, 'all'), { count: 0, cents: 0, days: [] });
   assert.deepEqual(cashRemainingAfter(days, new Set()), { count: 3, cents: 27370, days: ['2026-12-08', '2026-12-09'] });
+});
+
+test('cashOpenCents e cashCreditCents: os campos do banco; sem eles, o pendente positivo em aberto e o negativo crédito', () => {
+  assert.deepEqual([cashOpenCents({ pendingCents: 10290, openCents: 10990 }), cashCreditCents({ pendingCents: 10290, creditCents: 700 })], [10990, 700]);
+  assert.deepEqual([cashOpenCents({ pendingCents: 11690 }), cashCreditCents({ pendingCents: 11690 })], [11690, 0]);
+  assert.deepEqual([cashOpenCents({ pendingCents: -700 }), cashCreditCents({ pendingCents: -700 })], [0, 700]);
+  assert.deepEqual([cashOpenCents({ pendingCents: 0 }), cashCreditCents({ pendingCents: 0 })], [0, 0]);
+  // null, texto ou número inválido contam como campo que não veio.
+  assert.deepEqual([cashOpenCents({ pendingCents: 11690, openCents: null }), cashCreditCents({ pendingCents: -700, creditCents: '700' })], [11690, 700]);
+  assert.deepEqual([cashOpenCents({ pendingCents: 11690, openCents: Number.NaN }), cashCreditCents({})], [11690, 0]);
 });

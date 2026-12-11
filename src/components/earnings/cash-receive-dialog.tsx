@@ -128,7 +128,8 @@ function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, onClose
 type Shown = { receiving: CashReceiving; driver: CashReceiveDriver; ledger: CashLedgerState | undefined };
 
 export function CashReceiveDialog({ receiving, driver, ledger, ...props }: Omit<FormProps, 'ledger'> & {
-  // null: janela fechada. O entregador vem da visão (null se ele saiu dela).
+  // null: janela fechada. O entregador vem da visão (null se ele saiu dela; a tela então limpa receiving, e a janela não volta
+  // sozinha se ele reaparecer).
   receiving: CashReceiving | null; driver: CashReceiveDriver | null; ledger: CashLedgerState | undefined;
 }) {
   const current: Shown | null = receiving && driver ? { receiving, driver, ledger } : null;

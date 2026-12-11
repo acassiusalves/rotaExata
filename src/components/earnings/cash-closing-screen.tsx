@@ -105,6 +105,13 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
       if (driverId && !details[driverId]) loadDetail(driverId);
     }
   }, [expanded, receiving, overview, details, loadDetail]);
+  // O entregador da janela saiu da visão relida: a janela fecha de vez (não volta sozinha se ele reaparecer) e não relê ao
+  // fechar.
+  useEffect(() => {
+    if (!receiving || !overview || overview.drivers.some(driver => driver.driverId === receiving.driverId)) return;
+    reloadOnClose.current = false;
+    setReceiving(null);
+  }, [receiving, overview]);
 
   const post = useCallback(async (command: CashCommand, done: string): Promise<CashPostResult> => {
     setBusy(true); setNotice(''); setError('');

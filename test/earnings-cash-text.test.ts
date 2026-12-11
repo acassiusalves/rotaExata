@@ -2,9 +2,10 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
   cashByDay, cashCardVisible, cashCreditChip, cashCreditLine, cashCreditNotice, cashDayLabel, cashDayReceivedHint, cashDaysLabel, cashErrorText,
-  cashListErrorText, cashListTexts, cashMessages, cashReceiptItemsText, cashRemainingText, cashSelectionText, collectionState,
-  driverCashCreditLabel, driverCashErrorText, pendingSummary,
+  cashItemMarkLabel, cashListErrorText, cashListTexts, cashMessages, cashReceiptItemsText, cashReceiptUnlinkedText, cashRemainingText,
+  cashSelectionText, collectionState, driverCashCreditLabel, driverCashErrorText, pendingSummary,
 } from '../src/lib/earnings/cash-text.ts';
+import * as cashText from '../src/lib/earnings/cash-text.ts';
 import { EarningsRequestError } from '../src/lib/earnings/session-request.ts';
 
 // displayCents usa o espaço fixo do Intl entre "R$" e o número.
@@ -125,4 +126,21 @@ test('crédito a conferir: selo, aviso e linha', () => {
 test('textos das listas: sem recebimentos', () => {
   assert.equal(cashListTexts.noReceipts, 'Nenhum recebimento ainda.');
   assert.equal(cashListTexts.noReceiptsFound, 'Nenhum recebimento desse entregador.');
+  // Textos do modelo antigo (abas Entregas e Recebimentos, carimbo do recebimento) saíram.
+  assert.equal((cashListTexts as Record<string, unknown>).noDeliveries, undefined);
+  assert.equal((cashText as Record<string, unknown>).cashReceiptStamp, undefined);
+  assert.equal((cashText as Record<string, unknown>).cashFullDay, undefined);
+});
+
+test('cashItemMarkLabel: o pedido; sem pedido, o cliente e o horário diferenciam as entregas', () => {
+  const item = { orderNumber: 'P5197', customerName: 'Helena Prado', deliveredAt: '2026-12-09T17:10:00Z' };
+  assert.equal(cashItemMarkLabel(item), 'Marcar a entrega P5197');
+  assert.equal(cashItemMarkLabel({ ...item, orderNumber: null }), 'Marcar a entrega sem pedido de Helena Prado às 14:10');
+  assert.equal(cashItemMarkLabel({ ...item, orderNumber: null, deliveredAt: '2026-12-09T19:45:00Z' }), 'Marcar a entrega sem pedido de Helena Prado às 16:45');
+  assert.equal(cashItemMarkLabel({ ...item, orderNumber: null, customerName: '  ' }), 'Marcar a entrega sem pedido às 14:10');
+  assert.equal(cashItemMarkLabel({ orderNumber: null, customerName: 'Simone Rocha', deliveredAt: null }), 'Marcar a entrega sem pedido de Simone Rocha');
+});
+
+test('cashReceiptUnlinkedText: a parte do recebimento sem entrega', () => {
+  assert.equal(plain(cashReceiptUnlinkedText(500)), 'R$ 5,00 sem entrega ligada');
 });

@@ -11,11 +11,6 @@ export function cashShortDay(day: string): string {
   return day.slice(8, 10) + '/' + day.slice(5, 7);
 }
 
-// '2026-12-08' -> '08/12/2026'
-export function cashFullDay(day: string): string {
-  return cashShortDay(day) + '/' + day.slice(0, 4);
-}
-
 // '2 entregas', '1 entrega'.
 export function cashCount(n: number, one: string, many: string): string {
   return n + ' ' + (n === 1 ? one : many);
@@ -66,14 +61,7 @@ export function cashClock(iso: string): string {
   return clock.format(new Date(iso));
 }
 
-// "Confirmado por Carla às 18:40" (ou "em 09/12 às 18:40" quando foi registrado em outro dia que o do recebimento).
-export function cashReceiptStamp(receipt: { receivedOn: string; createdAt: string; createdByName: string | null }): string {
-  const who = receipt.createdByName?.trim();
-  const day = localDay.format(new Date(receipt.createdAt));
-  return 'Confirmado' + (who ? ' por ' + who : '') + (day === receipt.receivedOn ? '' : ' em ' + cashShortDay(day)) + ' às ' + cashClock(receipt.createdAt);
-}
-
-// Coluna "Confirmado por" da aba Recebimentos: "Carla às 18:40" (ou "Carla em 09/12 às 18:40"; sem nome, "Às 18:40").
+// Coluna "Confirmado por" da aba Recebidas: "Carla às 18:40" (ou "Carla em 09/12 às 18:40"; sem nome, "Às 18:40").
 export function cashReceiptBy(receipt: { receivedOn: string; createdAt: string; createdByName: string | null }): string {
   const who = receipt.createdByName?.trim();
   const day = localDay.format(new Date(receipt.createdAt));
@@ -101,6 +89,19 @@ export function cashDaysLabel(days: string[]): string {
 // 'Terça, 08/12 · 2 entregas'
 export function cashReceiptItemsText(items: { routeDay: string }[]): string {
   return items.length ? cashDaysLabel(items.map(i => i.routeDay)) + ' · ' + cashCount(items.length, 'entrega', 'entregas') : 'Sem entregas ligadas';
+}
+
+// Rótulo da caixa de marcar uma entrega: 'Marcar a entrega P5197'. Sem pedido, o cliente e o horário diferenciam as entregas:
+// 'Marcar a entrega sem pedido de Helena Prado às 14:10'.
+export function cashItemMarkLabel(item: Pick<CashCollection, 'orderNumber' | 'customerName' | 'deliveredAt'>): string {
+  if (item.orderNumber) return 'Marcar a entrega ' + item.orderNumber;
+  const who = item.customerName?.trim();
+  return 'Marcar a entrega sem pedido' + (who ? ' de ' + who : '') + (item.deliveredAt ? ' às ' + cashClock(item.deliveredAt) : '');
+}
+
+// Parte do recebimento que não cobre entrega (recebimento antigo maior que as entregas): 'R$ 5,00 sem entrega ligada'.
+export function cashReceiptUnlinkedText(cents: number): string {
+  return displayCents(cents) + ' sem entrega ligada';
 }
 
 // '2 entregas marcadas · R$ 163,80'
@@ -149,8 +150,8 @@ export function cashErrorText(error: unknown, fallback: (error: unknown) => stri
   return typeof code === 'string' && Object.hasOwn(cashMessages, code) ? cashMessages[code] : fallback(error);
 }
 
-// Abas Entregas e Recebimentos: o pedido só leva filtros, então o pedido recusado fala dos filtros (o texto de
-// cashMessages vale para o diálogo de recebimento). Os demais códigos seguem cashErrorText.
+// Aba Recebidas: o pedido só leva a busca e a página, então o pedido recusado fala da busca (o texto de cashMessages vale
+// para o diálogo de recebimento). Os demais códigos seguem cashErrorText.
 export function cashListErrorText(error: unknown, fallback: (error: unknown) => string): string {
   const code = (error as { code?: unknown } | null)?.code;
   return code === 'earnings_invalid_cash_request' ? 'Confira a busca e tente de novo.' : cashErrorText(error, fallback);
@@ -165,7 +166,8 @@ export function driverCashErrorText(error: unknown, fallback: (error: unknown) =
 
 export type CashDay<T extends CashCollection = CashCollection> = { day: string; items: T[] };
 
-// Entregas por dia da rota, do dia mais novo ao mais antigo; dentro do dia, na ordem do abatimento (a do banco) ou da lista.
+// Entregas por dia da rota, do dia mais novo ao mais antigo; dentro do dia, na ordem em que vieram (a do banco: horário,
+// com os sem horário por último, e chave).
 export function cashByDay<T extends CashCollection>(collections: readonly T[]): CashDay<T>[] {
   const days = new Map<string, T[]>();
   for (const item of collections) days.set(item.routeDay, [...(days.get(item.routeDay) ?? []), item]);
@@ -178,9 +180,8 @@ export function cashCardVisible(ledger: Pick<CashLedger, 'pendingCents' | 'openC
   return ledger.pendingCents !== 0 || ledger.openCents !== 0 || ledger.creditCents !== 0 || ledger.collections.length > 0 || ledger.receipts.length > 0;
 }
 
-// Listas de entregas e recebimentos: estados vazios e paginação.
+// Lista de Recebidas: estados vazios e paginação.
 export const cashListTexts = {
-  noDeliveries: 'Nenhuma entrega neste período.',
   noReceipts: 'Nenhum recebimento ainda.',
   noReceiptsFound: 'Nenhum recebimento desse entregador.',
   previous: 'Anterior',

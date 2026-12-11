@@ -11,7 +11,9 @@ import { CASH_ENDPOINT, CashListError, CashPager, Chip, useCashList, type CashLi
 import { VoidReceiptDialog } from '@/components/earnings/cash-void-dialog';
 import { displayCents } from '@/lib/driver-statement';
 import type { CashListReceipt, CashReceiptsPage } from '@/lib/earnings/cash-contract';
-import { cashCount, cashDayLabel, cashListTexts, cashReceiptBy, cashReceiptItemsText, cashShortDay, cashVoidNote } from '@/lib/earnings/cash-text';
+import {
+  cashCount, cashDayLabel, cashListTexts, cashReceiptBy, cashReceiptItemsText, cashReceiptUnlinkedText, cashShortDay, cashVoidNote,
+} from '@/lib/earnings/cash-text';
 
 type VoidAction = { canVoid: boolean; busy: boolean; onVoid: (receiptId: string, reason: string) => Promise<CashPostResult> };
 
@@ -32,6 +34,8 @@ function ReceiptRows({ receipt, today, open, onToggle, canVoid, busy, onVoid }: 
   const strike = voided ? ' line-through' : '';
   const panelId = 'recebimento-' + receipt.id;
   const day = receivedLabel(receipt.receivedOn, today);
+  // Recebimento antigo maior que as entregas (convertido com sobra): a parte sem entrega aparece na lista aberta.
+  const unlinked = receipt.cents - receipt.items.reduce((sum, item) => sum + item.cents, 0);
   return <Fragment>
     <tr data-receipt={receipt.id} className={'border-b' + (voided ? ' text-muted-foreground' : '') + (open ? ' bg-muted/40' : '')}>
       <td className="w-10 px-3 py-3">
@@ -63,6 +67,7 @@ function ReceiptRows({ receipt, today, open, onToggle, canVoid, busy, onVoid }: 
             <td className="py-1.5 pr-3">{item.customerName ?? '—'}</td>
             <td className="whitespace-nowrap py-1.5 text-right tabular-nums">{displayCents(item.cents)}</td>
           </tr>)}
+          {unlinked > 0 && <tr data-receipt-unlinked=""><td colSpan={4} className="py-1.5 text-muted-foreground">{cashReceiptUnlinkedText(unlinked)}</td></tr>}
         </tbody></table> : <p className="py-1.5 text-sm text-muted-foreground">Sem entregas ligadas</p>}
       </td>
     </tr>}

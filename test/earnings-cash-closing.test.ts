@@ -393,6 +393,21 @@ test('o caixa do entregador só envia linhas do próprio sourceUid, das duas sem
   assert.equal(calls.filter(call => call[0] === 'rota_earnings_cash_driver_read').length, 2);
 });
 
+test('conta sem openCents e creditCents (banco antigo): o pendente positivo fica em aberto e o negativo vira crédito', async () => {
+  clearCashSyncCache();
+  const { deps } = driverDeps({ t: T0 });
+  for (const [pendingCents, openCents, creditCents] of [[11690, 11690, 0], [-700, 0, 700], [0, 0, 0]]) {
+    const { openCents: _o, creditCents: _c, ...legacy } = { ...structuredClone(ledger), pendingCents };
+    const rpc: CashRpc = async <T>(name: string) => (name === 'rota_earnings_cash_driver_read' ? legacy : { status: 'ok' }) as T;
+    const cash = await readDriverCash(rpc, deps, { sourceUid: null, assist: false });
+    assert.deepEqual([cash.pendingCents, cash.openCents, cash.creditCents], [pendingCents, openCents, creditCents], String(pendingCents));
+  }
+  // Com os campos, valem os do banco (mesmo com o pendente dizendo outra coisa).
+  const rpc: CashRpc = async <T>() => ({ ...structuredClone(ledger), pendingCents: 10290, openCents: 10990, creditCents: 700 }) as T;
+  const cash = await readDriverCash(rpc, deps, { sourceUid: null, assist: false });
+  assert.deepEqual([cash.openCents, cash.creditCents], [10990, 700]);
+});
+
 test('modo operador lê pela RPC do operador; Firestore fora devolve a conta guardada com stale', async () => {
   clearCashSyncCache();
   const { rpc, calls, syncs } = fakeRpc();
@@ -436,7 +451,8 @@ test('erros do banco viram os status do caixa', () => {
     ['earnings_cash_receipt_not_found', 404, 'earnings_cash_receipt_not_found'],
     ['earnings_invalid_cash_request', 400, 'earnings_invalid_cash_request'],
     ['earnings_invalid_cash_date', 400, 'earnings_invalid_cash_date'],
-    ['earnings_cash_amount_too_high', 400, 'earnings_cash_amount_too_high'],
+    // O recebimento por valor saiu: o código antigo não tem mais status próprio.
+    ['earnings_cash_amount_too_high', 503, 'earnings_unavailable'],
     ['earnings_cash_paused', 404, 'earnings_cash_paused'],
     ['earnings_weekly_paused', 404, 'earnings_cash_paused'],
     ['platform_access_denied', 403, 'earnings_access_denied'],
@@ -568,9 +584,6 @@ test('earnings_cash_pending_changed vira 409', async () => {
   const conflict = await cashStaffPost(post(receive), staffHttp({ errors: { rota_earnings_cash_receive: 'earnings_cash_request_conflict' } }).http);
   assert.equal(conflict.status, 409);
   assert.equal(await codeOf(conflict), 'earnings_cash_request_conflict');
-  const high = await cashStaffPost(post(receive), staffHttp({ errors: { rota_earnings_cash_receive: 'earnings_cash_amount_too_high' } }).http);
-  assert.equal(high.status, 400);
-  assert.equal(await codeOf(high), 'earnings_cash_amount_too_high');
 });
 
 test('desfazer: gestor recebe 403 sem chamar o banco; sócio desfaz', async () => {

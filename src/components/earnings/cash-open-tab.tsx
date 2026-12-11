@@ -11,22 +11,22 @@ import type { CashLedgerState } from '@/components/earnings/cash-receive-dialog'
 import { Chip, StaleNotice, StatCard } from '@/components/earnings/cash-shared';
 import { displayCents } from '@/lib/driver-statement';
 import type { CashCredit, CashDriverRow, CashOverview, CashUnlinked } from '@/lib/earnings/cash-contract';
-import { cashDaySelection, cashOpenDays, cashReceiveItems, cashRemainingAfter, type CashOpenDay, type CashOpenItem } from '@/lib/earnings/cash-open';
+import {
+  cashCreditCents, cashDaySelection, cashOpenCents, cashOpenDays, cashReceiveItems, cashRemainingAfter, type CashOpenDay, type CashOpenItem,
+} from '@/lib/earnings/cash-open';
 import {
   cashAgeLabel, cashClock, cashCount, cashCreditChip, cashCreditLine, cashCreditNotice, cashDayLabel, cashDayReceivedHint, cashDaysSince,
-  cashSelectionText, cashShortDay, cashUnlinkedText, collectionState,
+  cashItemMarkLabel, cashSelectionText, cashShortDay, cashUnlinkedText, collectionState,
 } from '@/lib/earnings/cash-text';
 import { foldText } from '@/lib/earnings/weekly';
 
 // Pendente desde há tantos dias ou mais ganha o selo de atraso.
 const LATE_DAYS = 3;
-// A visão e a conta podem chegar sem os campos novos (o servidor repassa o que o banco devolve): o que falta conta como zero.
-const openOf = (value: { openCents?: number }) => value.openCents ?? 0;
-const creditOf = (value: { creditCents?: number }) => value.creditCents ?? 0;
 
-// Entregadores do Em aberto: com algo em aberto ou crédito a conferir, na ordem da visão. A aba mostra quantos são.
+// Entregadores do Em aberto: com algo em aberto ou crédito a conferir, na ordem da visão. A aba mostra quantos são. A visão e a
+// conta podem chegar sem openCents e creditCents (banco anterior): cashOpenCents e cashCreditCents usam então o pendente.
 export function cashOpenDrivers(drivers: readonly CashDriverRow[]): CashDriverRow[] {
-  return drivers.filter(driver => openOf(driver) > 0 || creditOf(driver) > 0);
+  return drivers.filter(driver => cashOpenCents(driver) > 0 || cashCreditCents(driver) > 0);
 }
 
 // Marca ou desmarca entregas de um entregador; a marcação dos outros fica como está.
@@ -48,8 +48,8 @@ type OpenActions = {
 };
 
 function CashIndicators({ overview }: { overview: CashOverview }) {
-  const owing = overview.drivers.filter(driver => openOf(driver) > 0);
-  const total = owing.reduce((sum, driver) => sum + openOf(driver), 0);
+  const owing = overview.drivers.filter(driver => cashOpenCents(driver) > 0);
+  const total = owing.reduce((sum, driver) => sum + cashOpenCents(driver), 0);
   const oldest = owing.filter(driver => driver.oldestPendingDay)
     .sort((a, b) => a.oldestPendingDay!.localeCompare(b.oldestPendingDay!) || a.name.localeCompare(b.name, 'pt-BR'))[0];
   return <div className="grid gap-4 md:grid-cols-3">
@@ -104,7 +104,7 @@ function ItemRow({ driverId, item, on, busy, onSelect }: Pick<OpenActions, 'busy
   const order = item.orderNumber ?? 'sem pedido';
   return <tr className={'border-b ' + (on ? 'bg-primary/5' : '')}>
     <td className="px-3 py-2.5">
-      <Checkbox checked={on} disabled={busy} aria-label={'Marcar a entrega ' + order} className="rounded-[4px] align-middle"
+      <Checkbox checked={on} disabled={busy} aria-label={cashItemMarkLabel(item)} className="rounded-[4px] align-middle"
         onCheckedChange={next => onSelect(driverId, [item.stopKey], next === true)} />
     </td>
     <td className="px-3 py-2.5"><span className="rounded-md border px-2 py-0.5 font-mono text-xs">{order}</span></td>
@@ -164,7 +164,7 @@ function OpenPanel({ driverId, state, selection, busy, onSelect, onClear, onRece
   const items = cashReceiveItems(days, marked);
   const markedCents = items.reduce((sum, item) => sum + item.cents, 0);
   const rest = cashRemainingAfter(days, marked);
-  const credit = creditOf(detail);
+  const credit = cashCreditCents(detail);
   return <div className="flex flex-col gap-4">
     {credit > 0 && <CreditNotice cents={credit} credits={detail.credits ?? []} />}
     {days.length > 0 ? <div className="overflow-hidden rounded-lg border bg-background">
@@ -199,8 +199,8 @@ function DriverRows({ driver, today, expanded, state, selection, ...actions }: O
   driver: CashDriverRow; today: string; expanded: boolean; state: CashLedgerState | undefined; selection: readonly string[];
 }) {
   const panelId = useId();
-  const open = openOf(driver);
-  const credit = creditOf(driver);
+  const open = cashOpenCents(driver);
+  const credit = cashCreditCents(driver);
   const oldest = driver.oldestPendingDay;
   const age = oldest ? cashDaysSince(oldest, today) : 0;
   const last = driver.lastReceipt;
@@ -246,7 +246,7 @@ export function CashOpenView({ overview, query, expanded, details, selections, o
   const listed = cashOpenDrivers(overview.drivers);
   const folded = foldText(query);
   const rows = folded ? listed.filter(driver => foldText(driver.name).includes(folded)) : listed;
-  const owing = listed.filter(driver => openOf(driver) > 0).length;
+  const owing = listed.filter(driver => cashOpenCents(driver) > 0).length;
   const creditOnly = listed.length - owing;
   const missing = overview.missingWeeks.length;
   return <>

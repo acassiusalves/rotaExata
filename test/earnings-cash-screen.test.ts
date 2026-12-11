@@ -141,9 +141,22 @@ test('só entram entregadores com algo em aberto ou crédito; o crédito sem nad
   const mixed = row(view({ overview: both }), ids.lucas);
   assert.match(mixed, /R\$ 280,70[\s\S]*R\$ 5,00 a conferir/);
   assert.match(mixed, />Receber tudo</);
-  // A visão sem os campos novos (servidor antigo) conta como nada em aberto.
+  // A visão sem os campos novos (banco antigo): o pendente positivo fica em aberto e o negativo é crédito; zero fica fora.
   const legacy = { ...overview, drivers: [{ driverId: ids.paula, name: 'Paula Reis', pendingCents: 0, pendingCount: 0, oldestPendingDay: null, lastReceipt: null }] };
   assert.match(view({ overview: legacy }), /Nenhum entregador com dinheiro em aberto\./);
+  const old = view({ overview: { ...overview, drivers: [
+    { driverId: ids.lucas, name: 'Lucas Barreto', pendingCents: 11690, pendingCount: 2, oldestPendingDay: '2026-12-09', lastReceipt: null },
+    { driverId: ids.rafael, name: 'Rafael Torres', pendingCents: -700, pendingCount: 0, oldestPendingDay: null, lastReceipt: null },
+    { driverId: ids.paula, name: 'Paula Reis', pendingCents: 0, pendingCount: 0, oldestPendingDay: null, lastReceipt: null },
+  ] } });
+  assert.deepEqual(drivers(old), [ids.lucas, ids.rafael]);
+  assert.match(old, /R\$ 116,90/);
+  assert.match(old, /1 entregador com dinheiro em aberto · 1 com crédito a conferir/);
+  assert.match(row(old, ids.lucas), />Receber tudo</);
+  assert.ok(!row(old, ids.lucas).includes('a conferir'));
+  assert.match(row(old, ids.rafael), /R\$ 7,00 a conferir/);
+  assert.ok(!row(old, ids.rafael).includes('Receber tudo'));
+  assert.deepEqual(cashOpenDrivers([{ pendingCents: 11690 }, { pendingCents: -700 }, { pendingCents: 0 }] as unknown[]).length, 2);
 });
 
 test('busca sem acento e sem diferença de maiúsculas; vazio e busca sem resultado', () => {
@@ -187,6 +200,10 @@ test('linha aberta: dias do mais novo ao mais antigo, entregas pelo horário, Re
   assert.ok(!html.includes('Confirmar recebimento de'));
   assert.match(html, /aria-checked="false"[^>]*aria-label="Marcar o dia Quarta, 09\/12"/);
   assert.match(html, /aria-checked="false"[^>]*aria-label="Marcar a entrega P5197"/);
+  // Entregas sem pedido: o rótulo da caixa leva o cliente e o horário, para cada uma ser diferente.
+  const noOrder = lucasOpen(ledger([{ ...d3, orderNumber: null }, { ...d4, orderNumber: null }]));
+  assert.match(noOrder, /aria-label="Marcar a entrega sem pedido de Helena Prado às 14:10"/);
+  assert.match(noOrder, /aria-label="Marcar a entrega sem pedido de Simone Rocha às 16:45"/);
 });
 
 test('linha aberta: o dia avisa as entregas já recebidas e a entrega com valor maior mostra o que falta', () => {
@@ -256,6 +273,9 @@ test('linha aberta com crédito: o aviso e as linhas de cada recebimento a confe
   const old = lucasOpen({ status: 'ready', detail: legacy });
   assert.ok(!old.includes('a conferir') && !old.includes('foram recebidos'), old);
   assert.match(old, />Receber o dia</);
+  // Conta antiga com pendente negativo: o crédito aparece (sem a lista, que o banco antigo não manda).
+  const credit = lucasOpen({ status: 'ready', detail: { ...legacy, pendingCents: -700, collections: [] } });
+  assert.match(credit, /R\$ 7,00 foram recebidos de entregas que mudaram/);
 });
 
 test('linha aberta carregando e com erro', () => {

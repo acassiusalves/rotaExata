@@ -138,6 +138,18 @@ test('Recebidas: linha aberta mostra as entregas; fechada, não', () => {
   assert.match(html, /aria-expanded="true"[^>]*aria-label="Fechar as entregas de Lucas Barreto, [^"]*"|aria-label="Fechar as entregas de Lucas Barreto, [^"]*"[^>]*aria-expanded="true"/);
   assert.match(html, /aria-expanded="false"[^>]*aria-label="Abrir as entregas de Marcos Silva, [^"]*"|aria-label="Abrir as entregas de Marcos Silva, [^"]*"[^>]*aria-expanded="false"/);
   assert.match(view({ expanded: [A + '2'] }), /Sem entregas ligadas[\s\S]*?Sem entregas ligadas/);
+  // Com todo o valor nas entregas, nenhuma linha sem entrega.
+  assert.ok(!html.includes('sem entrega ligada'));
+});
+
+test('Recebidas: recebimento antigo maior que as entregas mostra a parte sem entrega na linha aberta', () => {
+  const extra = receipt('5', 'Lucas Barreto', '2026-12-09', 10500, '2026-12-09T17:50:00.000Z',
+    [item('r9|0', '2026-12-08', 'P6001', 'Renata Alves', 8990), item('r9|1', '2026-12-08', 'P6002', 'Adriana Lopes', 1010)]);
+  const list = { page: { ...page, rows: [extra] }, loading: false, error: '' };
+  assert.ok(!view({ list }).includes('sem entrega ligada'));
+  const html = view({ list, expanded: [A + '5'] });
+  assert.match(html, /P6002[\s\S]*?R\$ 10,10[\s\S]*?R\$ 5,00 sem entrega ligada/);
+  assert.equal((html.match(/sem entrega ligada/g) ?? []).length, 1);
 });
 
 test('clicar na seta chama onToggle com o id do recebimento', () => {

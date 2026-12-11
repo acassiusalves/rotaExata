@@ -41,8 +41,9 @@ export type CashReceiveInput = z.infer<typeof cashReceiveSchema>;
 export type CashVoidInput = z.infer<typeof cashVoidSchema>;
 export type CashCommand = z.infer<typeof cashCommandSchema>;
 
-// Entrega em dinheiro guardada, na ordem do abatimento (mais antiga primeiro). coveredCents é quanto dela já foi repassado;
-// settledOn é a data do recebimento que a completou (null enquanto falta valor).
+// Entrega em dinheiro guardada, na ordem do banco (dia da rota, horário com os sem horário por último, e chave). coveredCents
+// é quanto dela os recebimentos que a marcaram já cobrem; settledOn é a maior data desses recebimentos quando cobrem a entrega
+// inteira (null enquanto falta valor).
 export type CashCollection = {
   stopKey: string;
   routeDay: string;
@@ -97,8 +98,9 @@ export type CashCredit = {
   cents: number;
 };
 
-// Resposta de GET /api/financeiro/caixa?entregador=<uuid>: a conta com os créditos a conferir. Os recebimentos do
-// financeiro vêm na página de Recebidas.
+// Resposta de GET /api/financeiro/caixa?entregador=<uuid>: a conta com os créditos a conferir. O banco manda em receipts os
+// recebimentos do financeiro (CashStaffReceipt, inclusive os desfeitos) para a tela anterior; a tela nova não usa e mostra os
+// recebimentos na página de Recebidas.
 export type CashDriverDetail = CashLedger & { credits: CashCredit[] };
 
 export type CashDriverRow = {
