@@ -1,6 +1,6 @@
 'use client';
-// Peças comuns das abas do fechamento de caixa: selos, cartões, chips de filtro, aviso de leitura desatualizada, paginação e a
-// leitura das listas por período.
+// Peças comuns das abas do fechamento de caixa: selos, cartões, aviso de leitura desatualizada, paginação e a
+// leitura das listas paginadas.
 import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -26,12 +26,6 @@ export function StatCard({ title, icon, value, hint }: { title: string; icon?: R
     <div className="mt-2 text-2xl font-bold tabular-nums">{value}</div>
     <div className="text-xs text-muted-foreground">{hint}</div>
   </div>;
-}
-
-export function FilterChip({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
-  return <button type="button" aria-pressed={active} onClick={onClick}
-    className={'rounded-full border px-3 py-1 text-xs font-medium transition-colors ' + (active ? 'border-foreground bg-foreground text-background' : 'bg-background hover:bg-muted')}>
-    {label}</button>;
 }
 
 export function StaleNotice() {
