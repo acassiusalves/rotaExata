@@ -193,7 +193,7 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
 
     {overview && <Tabs value={tab} onValueChange={value => setTab(value as CashTab)} className="flex flex-col gap-6">
       <TabsList className="self-start">
-        <TabsTrigger value="aberto" className="px-4">Em aberto <span className="tabular-nums">{listed}</span></TabsTrigger>
+        <TabsTrigger value="aberto" className="gap-2 px-4">Em aberto<span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">{listed}</span></TabsTrigger>
         <TabsTrigger value="recebidas" className="px-4">Recebidas</TabsTrigger>
       </TabsList>
       <TabsContent value="aberto" className="mt-0"><div className="flex flex-col gap-6">

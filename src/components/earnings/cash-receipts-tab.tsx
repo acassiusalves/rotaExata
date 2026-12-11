@@ -59,16 +59,16 @@ function ReceiptRows({ receipt, today, open, onToggle, canVoid, busy, onVoid }: 
       </td>
     </tr>
     {open && <tr id={panelId} data-receipt-items={receipt.id} className="border-b bg-muted/20">
-      <td colSpan={COLUMNS} className="px-3 py-2 pl-14">
-        {receipt.items.length > 0 ? <table className="w-full text-sm"><tbody>
+      <td colSpan={COLUMNS} className="px-3 pb-4 pt-1 pl-14">
+        {receipt.items.length > 0 ? <div className="overflow-hidden rounded-md border bg-background"><table className="w-full text-sm"><tbody>
           {receipt.items.map(item => <tr key={item.stopKey} className="border-b last:border-0">
-            <td className="whitespace-nowrap py-1.5 pr-3 text-muted-foreground">{cashDayLabel(item.routeDay)}</td>
-            <td className="whitespace-nowrap py-1.5 pr-3"><span className="font-mono text-xs">{item.orderNumber ?? '—'}</span></td>
-            <td className="py-1.5 pr-3">{item.customerName ?? '—'}</td>
-            <td className="whitespace-nowrap py-1.5 text-right tabular-nums">{displayCents(item.cents)}</td>
+            <td className="w-36 whitespace-nowrap px-3 py-2 text-muted-foreground">{cashDayLabel(item.routeDay)}</td>
+            <td className="w-28 whitespace-nowrap px-3 py-2"><span className="rounded-md border px-2 py-0.5 font-mono text-xs">{item.orderNumber ?? '—'}</span></td>
+            <td className="px-3 py-2">{item.customerName ?? '—'}</td>
+            <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{displayCents(item.cents)}</td>
           </tr>)}
-          {unlinked > 0 && <tr data-receipt-unlinked=""><td colSpan={4} className="py-1.5 text-muted-foreground">{cashReceiptUnlinkedText(unlinked)}</td></tr>}
-        </tbody></table> : <p className="py-1.5 text-sm text-muted-foreground">Sem entregas ligadas</p>}
+          {unlinked > 0 && <tr data-receipt-unlinked=""><td colSpan={4} className="px-3 py-2 text-muted-foreground">{cashReceiptUnlinkedText(unlinked)}</td></tr>}
+        </tbody></table></div> : <p className="py-1.5 text-sm text-muted-foreground">Sem entregas ligadas</p>}
       </td>
     </tr>}
   </Fragment>;

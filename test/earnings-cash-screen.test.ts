@@ -362,7 +362,7 @@ test('janela: carregando, erro com Tentar de novo e entregas que mudaram', async
 
 test('a tela: abas Em aberto (com os entregadores listados) e Recebidas; sem as listas por período', () => {
   const source = readFileSync('src/components/earnings/cash-closing-screen.tsx', 'utf8');
-  assert.match(source, /<TabsTrigger value="aberto"[^>]*>Em aberto <span[^>]*>\{listed\}<\/span><\/TabsTrigger>/);
+  assert.match(source, /<TabsTrigger value="aberto"[^>]*>Em aberto<span[^>]*>\{listed\}<\/span><\/TabsTrigger>/);
   assert.match(source, /const listed = [^;\n]*cashOpenDrivers\(overview\.drivers\)\.length/);
   assert.match(source, /<TabsTrigger value="recebidas"[^>]*>Recebidas<\/TabsTrigger>/);
   assert.match(source, /<CashOpenView /);
