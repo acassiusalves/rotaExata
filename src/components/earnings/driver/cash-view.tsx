@@ -9,15 +9,17 @@ export function CashView({ cash }: { cash: CashDriverCash }) {
   const pending = cash.collections.filter(item => item.coveredCents < item.cents);
   const oldest = pending.reduce<string | null>((day, item) => day === null || item.routeDay < day ? item.routeDay : day, null);
   const last = lastReceiptText(cash);
+  const settled = cash.openCents === 0 && cash.creditCents === 0;
+  const creditOnly = cash.openCents === 0 && cash.creditCents > 0;
   return <div className="space-y-4">
     <h1 className="text-xl font-semibold tracking-tight text-foreground">Dinheiro das entregas</h1>
     <section className="rounded-2xl border bg-background p-4" aria-label="Total a repassar">
-      {cash.pendingCents === 0 ? <p className="text-2xl font-bold text-foreground">Tudo repassado</p> : <>
-        <p className="text-xs text-muted-foreground">{cash.pendingCents < 0 ? 'Crédito' : 'A repassar'}</p>
-        <p className="mt-1 text-3xl font-bold tabular-nums text-foreground">{displayCents(Math.abs(cash.pendingCents))}</p>
+      {settled ? <p className="text-2xl font-bold text-foreground">Tudo repassado</p> : <>
+        <p className="text-xs text-muted-foreground">{creditOnly ? 'Crédito' : 'A repassar'}</p>
+        <p className="mt-1 text-3xl font-bold tabular-nums text-foreground">{displayCents(creditOnly ? cash.creditCents : cash.openCents)}</p>
       </>}
-      {cash.pendingCents < 0 ? <p className="mt-1 text-xs text-muted-foreground">{driverCashCreditLabel(cash.pendingCents)}</p>
-        : pending.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{pendingSummary(pending.length, oldest)}</p>}
+      {!creditOnly && pending.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{pendingSummary(pending.length, oldest)}</p>}
+      {cash.creditCents > 0 && <p className="mt-1 text-xs text-muted-foreground">{driverCashCreditLabel(cash.creditCents)}</p>}
       {last && <p className="mt-1 text-xs text-muted-foreground">{last}</p>}
       <p className="mt-3 text-sm text-foreground">Repasse o dinheiro ao financeiro. Quando ele confirmar, a entrega aparece como repassada.</p>
     </section>
