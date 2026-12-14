@@ -12,7 +12,8 @@ import { VoidReceiptDialog } from '@/components/earnings/cash-void-dialog';
 import { displayCents } from '@/lib/driver-statement';
 import type { CashListReceipt, CashReceiptsPage } from '@/lib/earnings/cash-contract';
 import {
-  cashCount, cashDayLabel, cashListTexts, cashReceiptBy, cashReceiptItemsText, cashReceiptUnlinkedText, cashShortDay, cashVoidNote,
+  cashCount, cashDayLabel, cashItemDiff, cashListTexts, cashMethodLabel, cashReceiptAdjustText, cashReceiptBy, cashReceiptItemsText,
+  cashReceiptSplitText, cashReceiptUnlinkedText, cashShortDay, cashVoidNote,
 } from '@/lib/earnings/cash-text';
 
 type VoidAction = { canVoid: boolean; busy: boolean; onVoid: (receiptId: string, reason: string) => Promise<CashPostResult> };
@@ -34,6 +35,9 @@ function ReceiptRows({ receipt, today, open, onToggle, canVoid, busy, onVoid }: 
   const strike = voided ? ' line-through' : '';
   const panelId = 'recebimento-' + receipt.id;
   const day = receivedLabel(receipt.receivedOn, today);
+  const adjust = cashReceiptAdjustText(receipt.items);
+  // Desfeito: as linhas extras ficam apagadas como o resto da linha.
+  const sub = 'mt-0.5 text-xs text-muted-foreground';
   // Recebimento antigo maior que as entregas (convertido com sobra): a parte sem entrega aparece na lista aberta.
   const unlinked = receipt.cents - receipt.items.reduce((sum, item) => sum + item.cents, 0);
   return <Fragment>
@@ -48,10 +52,13 @@ function ReceiptRows({ receipt, today, open, onToggle, canVoid, busy, onVoid }: 
       <td className="px-3 py-3 font-medium">{receipt.driverName}</td>
       <td className="max-w-72 px-3 py-3">
         <p className={strike}>{cashReceiptItemsText(receipt.items)}</p>
+        {adjust && <p className={sub}>{adjust}</p>}
         {voided && <p className="mt-0.5 text-xs text-muted-foreground">{cashVoidNote(receipt)}</p>}
         {receipt.note && <p className="mt-0.5 whitespace-pre-line text-xs text-muted-foreground">{receipt.note}</p>}
       </td>
-      <td className={'whitespace-nowrap px-3 py-3 text-right tabular-nums' + (voided ? ' line-through' : ' font-semibold')}>{displayCents(receipt.cents)}</td>
+      <td className={'whitespace-nowrap px-3 py-3 text-right tabular-nums' + (voided ? ' line-through' : ' font-semibold')}>{displayCents(receipt.cents)}
+        <span className={sub + ' block font-normal'}>{cashReceiptSplitText(receipt)}</span>
+      </td>
       <td className="whitespace-nowrap px-3 py-3 text-muted-foreground">{cashReceiptBy(receipt)}</td>
       <td className="px-3 py-3 text-right">
         {voided ? <Chip tone="red">Desfeito</Chip>
@@ -60,14 +67,26 @@ function ReceiptRows({ receipt, today, open, onToggle, canVoid, busy, onVoid }: 
     </tr>
     {open && <tr id={panelId} data-receipt-items={receipt.id} className="border-b bg-muted/20">
       <td colSpan={COLUMNS} className="px-3 pb-4 pt-1 pl-14">
-        {receipt.items.length > 0 ? <div className="overflow-hidden rounded-md border bg-background"><table className="w-full text-sm"><tbody>
-          {receipt.items.map(item => <tr key={item.stopKey} className="border-b last:border-0">
-            <td className="w-36 whitespace-nowrap px-3 py-2 text-muted-foreground">{cashDayLabel(item.routeDay)}</td>
-            <td className="w-28 whitespace-nowrap px-3 py-2"><span className="rounded-md border px-2 py-0.5 font-mono text-xs">{item.orderNumber ?? '—'}</span></td>
-            <td className="px-3 py-2">{item.customerName ?? '—'}</td>
-            <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{displayCents(item.cents)}</td>
-          </tr>)}
-          {unlinked > 0 && <tr data-receipt-unlinked=""><td colSpan={4} className="px-3 py-2 text-muted-foreground">{cashReceiptUnlinkedText(unlinked)}</td></tr>}
+        {receipt.items.length > 0 ? <div className="overflow-x-auto rounded-md border bg-background"><table className="w-full text-sm">
+          <thead><tr className="border-b text-left text-xs text-muted-foreground">
+            <th className="px-3 py-2 font-medium">Dia</th><th className="px-3 py-2 font-medium">Pedido</th><th className="px-3 py-2 font-medium">Cliente</th>
+            <th className="px-3 py-2 text-right font-medium">Valor</th><th className="px-3 py-2 text-right font-medium">Recebido</th>
+            <th className="px-3 py-2 font-medium">Forma</th><th className="px-3 py-2 font-medium">Diferença</th>
+          </tr></thead>
+          <tbody>
+          {receipt.items.map(item => {
+            const diff = cashItemDiff(item);
+            return <tr key={item.stopKey} className="border-b last:border-0">
+              <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{cashDayLabel(item.routeDay)}</td>
+              <td className="whitespace-nowrap px-3 py-2"><span className="rounded-md border px-2 py-0.5 font-mono text-xs">{item.orderNumber ?? '—'}</span></td>
+              <td className="px-3 py-2">{item.customerName ?? '—'}</td>
+              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted-foreground">{displayCents(item.dueCents)}</td>
+              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{displayCents(item.cents)}</td>
+              <td className="px-3 py-2"><Chip tone={item.method === 'pix' ? 'sky' : 'gray'}>{cashMethodLabel[item.method]}</Chip></td>
+              <td className="whitespace-nowrap px-3 py-2">{diff ? <Chip tone={diff.tone}>{diff.text}</Chip> : <span className="text-muted-foreground">—</span>}</td>
+            </tr>;
+          })}
+          {unlinked > 0 && <tr data-receipt-unlinked=""><td colSpan={7} className="px-3 py-2 text-muted-foreground">{cashReceiptUnlinkedText(unlinked)}</td></tr>}
         </tbody></table></div> : <p className="py-1.5 text-sm text-muted-foreground">Sem entregas ligadas</p>}
       </td>
     </tr>}

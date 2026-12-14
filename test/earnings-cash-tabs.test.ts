@@ -72,8 +72,8 @@ function find(node: unknown, match: (props: Props) => boolean): Element {
 }
 
 const A = 'aaaaaaaa-0000-4000-8000-00000000000';
-const item = (stopKey: string, routeDay: string, orderNumber: string | null, customerName: string | null, cents: number) =>
-  ({ stopKey, routeDay, routeCode: 'LNS-0442-B', orderNumber, customerName, cents });
+const item = (stopKey: string, routeDay: string, orderNumber: string | null, customerName: string | null, cents: number, extra: Props = {}) =>
+  ({ stopKey, routeDay, routeCode: 'LNS-0442-B', orderNumber, customerName, dueCents: cents, cents, method: 'dinheiro', rest: null, ...extra });
 const receipt = (id: string, driverName: string, receivedOn: string, cents: number, createdAt: string, items: Props[], extra: Props = {}) =>
   ({ id: A + id, driverId: '11111111-1111-4111-8111-111111111111', driverName, receivedOn, cents, note: null, createdByName: 'Carla Mendes', createdAt,
     voidedAt: null, voidedByName: null, voidReason: null, items, ...extra });
@@ -199,4 +199,51 @@ test('a aba abre carregando e usa o CashPager e o diálogo de desfazer', () => {
   const source = readFileSync('src/components/earnings/cash-receipts-tab.tsx', 'utf8');
   assert.match(source, /from '@\/components\/earnings\/cash-void-dialog'/);
   assert.match(source, /setTimeout\([\s\S]*?, 300\)/);
+});
+
+// Recebimentos da prévia (cena 5): Lucas com Pix e resto em aberto; Rafael com valor a mais.
+const lucas = receipt('6', 'Lucas Barreto', '2026-12-11', 27080, '2026-12-11T17:50:00.000Z', [
+  item('r8|0', '2026-12-08', 'P5173', 'Renata Alves', 9690, { dueCents: 10680, rest: 'open' }),
+  item('r8|1', '2026-12-08', 'P5180', 'Adriana Lopes', 6690),
+  item('r8|2', '2026-12-09', 'P5197', 'Helena Prado', 700, { method: 'pix' }),
+  item('r8|3', '2026-12-09', 'P5205', 'Simone Rocha', 10000, { dueCents: 10990, rest: 'open' }),
+]);
+const rafael = receipt('7', 'Rafael Torres', '2026-12-11', 10310, '2026-12-11T18:10:00.000Z', [
+  item('r9|0', '2026-12-09', 'P5300', 'Paulo Reis', 10310, { dueCents: 10000 }),
+]);
+const adjusted = { page: { ...page, rows: [lucas, rafael] }, loading: false, error: '' };
+
+test('Recebidas: coluna Valor mostra a forma e a divisão; Entregas mostra as diferenças', () => {
+  const html = view({ list: adjusted });
+  const first = row(html, '6');
+  assert.match(first, /R\$ 270,80[\s\S]*?R\$ 263,80 dinheiro · R\$ 7,00 Pix/);
+  // P5173 e P5205 ficaram R$ 9,90 abaixo cada uma.
+  assert.match(first, /R\$ 19,80 ficou em aberto/);
+  assert.ok(!first.includes('sem entrega ligada'));
+  const second = row(html, '7');
+  assert.match(second, /R\$ 103,10[\s\S]*?Dinheiro/);
+  assert.match(second, /R\$ 3,10 a mais que as entregas/);
+  // Sem diferença nem Pix, as linhas antigas só mostram "Dinheiro".
+  assert.match(row(view(), '1'), /Dinheiro/);
+  assert.ok(!row(view(), '1').includes('a mais que as entregas'));
+});
+
+test('Recebidas: linha aberta com Valor, Recebido, Forma e Diferença', () => {
+  const html = view({ list: adjusted, expanded: [A + '6', A + '7'] });
+  const panel = (id: string) => html.match(new RegExp('<tr[^>]*data-receipt-items="' + A + id + '"[\\s\\S]*?</table>'))![0];
+  const lucasPanel = panel('6');
+  for (const head of ['Dia', 'Pedido', 'Cliente', 'Valor', 'Recebido', 'Forma', 'Diferença']) assert.match(lucasPanel, new RegExp('>' + head + '<'));
+  assert.match(lucasPanel, /P5173[\s\S]*?R\$ 106,80[\s\S]*?R\$ 96,90[\s\S]*?Dinheiro[\s\S]*?R\$ 9,90 ficou em aberto/);
+  assert.match(lucasPanel, /P5197[\s\S]*?>Pix</);
+  assert.match(lucasPanel, /P5180[\s\S]*?—/);
+  assert.match(panel('7'), /P5300[\s\S]*?R\$ 100,00[\s\S]*?R\$ 103,10[\s\S]*?\+ R\$ 3,10/);
+  assert.match(html, /overflow-x-auto/);
+});
+
+test('Recebidas: desfeito com Pix mantém riscado e apagado', () => {
+  const voided = { ...lucas, voidedAt: '2026-12-11T19:00:00.000Z', voidedByName: 'Ana', voidReason: 'erro' };
+  const html = view({ list: { ...adjusted, page: { ...adjusted.page, rows: [voided] } } });
+  const r = row(html, '6');
+  assert.match(r, /line-through[^"]*">R\$ 270,80/);
+  assert.match(r, /text-muted-foreground[^>]*>R\$ 263,80 dinheiro · R\$ 7,00 Pix/);
 });

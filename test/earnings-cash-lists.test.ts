@@ -30,6 +30,11 @@ const page = {
   ],
 };
 
+// Esta fake é de um banco sem o recebimento com valor e forma: a leitura completa cada item (dueCents = cents, dinheiro, sem resto).
+const normalizedRows = page.rows.map(row => ({
+  ...row, items: row.items.map(item => ({ ...item, dueCents: item.cents, method: 'dinheiro', rest: null })),
+}));
+
 type Call = [string, Record<string, unknown>];
 function fakeRpc(options: { errors?: Record<string, string>; rows?: unknown } = {}) {
   const calls: Call[] = [];
@@ -70,7 +75,7 @@ test('a página de Recebidas pede offset e limite de 20 ao banco, sem ler rotas'
   const fake = fakeRpc();
   const result = await readCashReceiptsPage(fake.rpc, query({ pagina: '3' }));
   assert.deepEqual(fake.calls, [['rota_earnings_cash_receipts_page', { p_search: null, p_offset: 40, p_limit: 20 }]]);
-  assert.deepEqual(result, { page: 3, pageSize: 20, total: 41, rows: page.rows } satisfies CashReceiptsPage);
+  assert.deepEqual(result, { page: 3, pageSize: 20, total: 41, rows: normalizedRows } satisfies CashReceiptsPage);
 
   const first = fakeRpc();
   await readCashReceiptsPage(first.rpc, query());
@@ -160,7 +165,7 @@ test('GET com lista=recebidas devolve a página; sem lista, o detalhe como antes
   const response = await cashStaffGet(get('?lista=recebidas&busca=%20Rafael%20&pagina=3'), recebidas.http);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store, private');
-  assert.deepEqual(await response.json(), { page: 3, pageSize: 20, total: 41, rows: page.rows });
+  assert.deepEqual(await response.json(), { page: 3, pageSize: 20, total: 41, rows: normalizedRows });
   assert.deepEqual(recebidas.actions, ['payment:read']);
   assert.deepEqual(recebidas.calls, [['rota_earnings_cash_receipts_page', { p_search: 'Rafael', p_offset: 40, p_limit: 20 }]]);
   assert.deepEqual(recebidas.reads, []);

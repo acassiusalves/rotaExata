@@ -158,3 +158,8 @@ test('app: entregas mostram "Repassada em 11/12" e "A repassar"', () => {
   assert.match(out, /Repassada em 11\/12/);
   assert.match(out, /A repassar/);
 });
+
+test('app: entrega repassada por Pix mostra "Repassada por Pix em 14/12"', () => {
+  const cash = { ...pendingCash, collections: [{ ...item('8', '2026-12-10', 700, 700, '2026-12-14'), receivedVia: 'pix' }] };
+  assert.match(html(CashView, { cash }), /Repassada por Pix em 14\/12/);
+});

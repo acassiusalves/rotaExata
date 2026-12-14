@@ -40,7 +40,7 @@ const ids = {
 };
 // Hoje é sexta, 11/12 (a prévia aprovada).
 const overview = {
-  enabled: true, startDay: '2026-12-01', today: '2026-12-11', missingWeeks: [], recheckWeeks: [], receivedTodayCents: 18000, receivedTodayCount: 1,
+  enabled: true, startDay: '2026-12-01', today: '2026-12-11', missingWeeks: [], recheckWeeks: [], receivedTodayCents: 18000, receivedTodayPixCents: 0, receivedTodayCount: 1,
   drivers: [
     { driverId: ids.lucas, name: 'Lucas Barreto', pendingCents: 28070, openCents: 28070, creditCents: 0, pendingCount: 4, oldestPendingDay: '2026-12-08', lastReceipt: null },
     { driverId: ids.marcos, name: 'Marcos Silva', pendingCents: 16590, openCents: 16590, creditCents: 0, pendingCount: 3, oldestPendingDay: '2026-12-09', lastReceipt: { receivedOn: '2026-12-10', cents: 12000 } },
@@ -104,10 +104,10 @@ test('indicadores: em aberto com os entregadores (soma do em aberto), recebido h
   assert.match(html, /3 entregadores com dinheiro em aberto/);
   assert.match(html, /Recebido hoje/);
   assert.match(html, /R\$ 180,00/);
-  assert.match(html, /1 recebimento confirmado/);
+  assert.match(html, /Tudo em dinheiro · 1 recebimento confirmado/);
   assert.match(html, /Pendente mais antigo/);
   assert.match(html, /Lucas Barreto · há 3 dias/);
-  const none = view({ overview: { ...overview, drivers: [overview.drivers[3]], receivedTodayCents: 0, receivedTodayCount: 0 } });
+  const none = view({ overview: { ...overview, drivers: [overview.drivers[3]], receivedTodayCents: 0, receivedTodayPixCents: 0, receivedTodayCount: 0 } });
   assert.match(none, /Nenhum entregador com dinheiro em aberto/);
   assert.match(none, /Nenhum recebimento hoje/);
   assert.match(none, /Nada pendente/);
@@ -240,6 +240,13 @@ test('marcação: dia com uma de duas marcadas fica parcial, e a barra mostra o 
   }
 });
 
+test('marcação: a barra soma o que falta das marcadas, inclusive de entrega recebida em parte', () => {
+  // scene4: P5173 de R$ 107,00 com R$ 96,90 já cobertos (falta R$ 10,10); P5180 em aberto por R$ 66,90.
+  const html = lucasOpen(scene4, ['d1', 'd2']);
+  assert.match(text(html), /2 entregas marcadas · R\$ 77,00 · fica em aberto R\$ 109,90/);
+  assert.match(html, />Confirmar recebimento de R\$ 77,00</);
+});
+
 test('marcar e desmarcar entregas de um entregador', () => {
   const one = cashMark({}, ids.lucas, ['d3'], true);
   assert.deepEqual(plain(one), { [ids.lucas]: ['d3'] });
@@ -319,7 +326,7 @@ async function dialog(props: Props) {
   }));
 }
 
-test('janela: as entregas do dia com o total, o que fica em aberto e o botão com o valor, sem campo de valor', async () => {
+test('janela: as entregas do dia com o total, o que fica em aberto, o botão com o valor e o campo Recebido de cada entrega', async () => {
   const html = await dialog({});
   assert.match(html, /Confirmar recebimento/);
   assert.match(html, /Lucas Barreto · 2 entregas · R\$ 163,80/);
@@ -333,13 +340,108 @@ test('janela: as entregas do dia com o total, o que fica em aberto e o botão co
   // Data do recebimento (hoje por padrão, do início do controle até hoje) e observação; nenhum campo de valor.
   assert.match(html, /type="date"[^>]*min="2026-12-01"[^>]*max="2026-12-11"[^>]*value="2026-12-11"/);
   assert.match(html, /Observação/);
-  assert.ok(!html.includes('Valor recebido') && !html.includes('inputMode="decimal"') && !html.includes('inputmode="decimal"'), html);
+  // Cada entrega vem com o campo Recebido (valor da entrega) e a forma Dinheiro marcada.
+  assert.match(html, /aria-label="Recebido de P5173"[^>]*value="96,90"|value="96,90"[^>]*aria-label="Recebido de P5173"/);
+  assert.match(html, /inputMode="decimal"|inputmode="decimal"/);
+  // Entrega não some no celular: linha e cabeçalho usam o mesmo modelo de colunas com mínimo de 9rem, e a lista rola para o lado.
+  const template = 'grid-cols-[minmax(9rem,1fr)_5.5rem_8.5rem_9.5rem]';
+  const headerAt = html.indexOf('sticky top-0');
+  assert.ok(headerAt > 0 && html.slice(headerAt, html.indexOf('>', headerAt)).includes(template));
+  assert.match(html, /<div class="grid items-center gap-2 grid-cols-\[minmax\(9rem,1fr\)_5\.5rem_8\.5rem_9\.5rem\]">/);
+  assert.ok(!html.includes('minmax(0,1fr)_5.5rem'));
+  assert.match(html, /class="max-h-\[45vh\] overflow-auto /);
+  assert.ok(html.includes('min-w-[35.5rem]'));
+  assert.match(html, /<form[^>]*class="min-w-0 space-y-4"/);
+  assert.match(html, /role="group"[^>]*aria-label="Forma de P5173"/);
+  assert.match(html, /aria-pressed="true"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Dinheiro</);
+  assert.match(html, /aria-pressed="false"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Pix</);
   // Receber tudo: todas as entregas em aberto, e nada fica.
   const all = await dialog({ receiving: { driverId: ids.lucas, stopKeys: 'all' } });
   assert.match(all, /Lucas Barreto · 4 entregas · R\$ 280,70/);
   assert.match(all, />Confirmar R\$ 280,70</);
   assert.match(all, /Depois deste recebimento não fica nada em aberto\./);
   assert.ok(all.indexOf('Quarta, 09/12') < all.indexOf('Terça, 08/12'));
+});
+
+// A janela com rascunhos iniciais (só para teste): o formulário interno é exportado.
+async function form(initialDrafts: Props, props: Props = {}) {
+  const ReceiveForm = await stubbed('src/components/earnings/cash-receive-dialog.tsx', 'ReceiveForm');
+  return render(React.createElement(ReceiveForm, {
+    receiving: { driverId: ids.lucas, stopKeys: ['d1', 'd2'] }, driver: lucasRow, ledger: scene1, initialDrafts,
+    startDay: overview.startDay, today: overview.today, busy: false, onClose: noop, onRetry: noop,
+    post: async () => ({ ok: false, message: 'teste', code: null }), ...props,
+  }));
+}
+
+test('janela: a mais mostra a linha verde e o total sobe; mais que o dobro avisa sem impedir', async () => {
+  const html = await form({ d1: { text: '100,00', method: 'dinheiro', rest: null } });
+  assert.match(text(html), /\+ R\$ 3,10 a mais que o valor da entrega/);
+  assert.match(html, />Confirmar R\$ 166,90</);
+  assert.match(text(html), /Total recebido\s*R\$ 166,90/);
+  assert.match(text(html), /R\$ 3,10 a mais que o valor das entregas\./);
+  const high = await form({ d2: { text: '200,00', method: 'dinheiro', rest: null } });
+  assert.match(text(high), /Confira o valor: é mais que o dobro do valor da entrega\./);
+  assert.match(high, />Confirmar R\$ 296,90</);
+});
+
+test('janela: a menos sem escolha mostra a frase e desabilita o botão; com escolha confirma', async () => {
+  const none = await form({ d1: { text: '86,90', method: 'dinheiro', rest: null } });
+  assert.match(text(none), /Faltam R\$ 10,00 desta entrega\./);
+  assert.match(text(none), /Escolha o que fazer com o que falta para poder confirmar\./);
+  assert.match(none, /role="group"[^>]*aria-label="O que fazer com o que falta de P5173"/);
+  assert.match(none, /aria-pressed="false"[^>]*>Fica em aberto</);
+  assert.match(none, /aria-pressed="false"[^>]*>Não cobrar</);
+  assert.match(none, /<button[^>]*disabled=""[^>]*type="submit"[^>]*>|<button[^>]*type="submit"[^>]*disabled=""[^>]*>/);
+  const open = await form({ d1: { text: '86,90', method: 'dinheiro', rest: 'open' } });
+  assert.match(text(open), /Os R\$ 10,00 continuam com o entregador, em aberto\./);
+  assert.match(open, /aria-pressed="true"[^>]*>Fica em aberto</);
+  assert.match(open, />Confirmar R\$ 153,80</);
+  assert.match(text(open), /R\$ 10,00 ficam em aberto\./);
+  // O resto em aberto conta no que fica depois do recebimento (a entrega, pelo resto; mais a quarta).
+  assert.match(text(open), /Depois deste recebimento fica em aberto: .*R\$ 126,90/);
+  const waive = await form({ d1: { text: '86,90', method: 'dinheiro', rest: 'waive' } });
+  assert.match(text(waive), /A entrega fecha com R\$ 86,90; os R\$ 10,00 não são cobrados\./);
+  assert.match(text(waive), /R\$ 10,00 não cobrados\./);
+});
+
+test('janela: Pix, valor inválido e totais por forma', async () => {
+  const pix = await form({ d2: { text: '66,90', method: 'pix', rest: null } });
+  assert.match(text(pix), /Em dinheiro\s*R\$ 96,90/);
+  assert.match(text(pix), /Em Pix\s*R\$ 66,90/);
+  assert.match(pix, /aria-pressed="true"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Pix</);
+  const bad = await form({ d1: { text: 'abc', method: 'dinheiro', rest: null } });
+  assert.match(bad, /aria-invalid="true"/);
+  assert.match(text(bad), /Valor inválido\./);
+  const describedBy = /aria-describedby="([^"]+)"/.exec(bad)?.[1];
+  assert.ok(describedBy && bad.includes('id="' + describedBy + '"'), 'o campo aponta para a mensagem');
+  assert.match(bad, /<button[^>]*disabled=""[^>]*type="submit"|<button[^>]*type="submit"[^>]*disabled=""/);
+});
+
+test('janela: a chave do recebimento muda com valor, forma, resto, data e observação, e se repete com os mesmos dados', async () => {
+  const key = await stubbed('src/components/earnings/cash-receive-dialog.tsx', 'cashReceiveKey') as unknown as
+    (driverId: string, items: unknown[], receivedOn: string, note: string) => string;
+  const base = { stopKey: 'd1', dueCents: 9690, cents: 8690, method: 'dinheiro', rest: 'open' };
+  const same = key(ids.lucas, [{ ...base }], '2026-12-11', 'ok');
+  assert.equal(key(ids.lucas, [{ ...base }], '2026-12-11', 'ok'), same);
+  for (const [name, other] of Object.entries({
+    cents: key(ids.lucas, [{ ...base, cents: 8000 }], '2026-12-11', 'ok'),
+    method: key(ids.lucas, [{ ...base, method: 'pix' }], '2026-12-11', 'ok'),
+    rest: key(ids.lucas, [{ ...base, rest: 'waive' }], '2026-12-11', 'ok'),
+    date: key(ids.lucas, [{ ...base }], '2026-12-10', 'ok'),
+    note: key(ids.lucas, [{ ...base }], '2026-12-11', 'outra'),
+    driver: key(ids.marcos, [{ ...base }], '2026-12-11', 'ok'),
+  })) assert.notEqual(other, same, name);
+});
+
+test('janela: o requestId se repete com os mesmos dados e muda com dados diferentes ou sem tentativa anterior', async () => {
+  const pick = await stubbed('src/components/earnings/cash-receive-dialog.tsx', 'cashRequestId') as unknown as
+    (attempt: { fields: string; requestId: string } | null, fields: string, newId: () => string) => string;
+  let n = 0;
+  const newId = () => 'novo-' + ++n;
+  assert.equal(pick(null, 'a', newId), 'novo-1');
+  assert.equal(pick({ fields: 'a', requestId: 'velho' }, 'a', newId), 'velho');
+  assert.equal(n, 1);
+  assert.equal(pick({ fields: 'a', requestId: 'velho' }, 'b', newId), 'novo-2');
 });
 
 test('janela: carregando, erro com Tentar de novo e entregas que mudaram', async () => {
@@ -433,4 +535,17 @@ test('os itens Fechamento de caixa e Fechamento semanal somem do menu e do cabe�
     assert.match(weekly, /href="\/financeiro\/pagamentos\/semanal"[^>]*>[\s\S]*?Fechamento semanal/, name);
     for (const off of [undefined, 'false', '1']) assert.ok(!withWeekly(off, draw).includes('pagamentos/semanal'), name + ' ' + String(off));
   }
+});
+
+test('Recebido hoje com Pix separa dinheiro e Pix na dica', () => {
+  const html = view({ overview: { ...overview, receivedTodayCents: 40580, receivedTodayPixCents: 700, receivedTodayCount: 2 } });
+  assert.match(html, /R\$ 405,80/);
+  assert.match(html, /R\$ 398,80 em dinheiro · R\$ 7,00 em Pix/);
+  assert.ok(!html.includes('Tudo em dinheiro'));
+});
+
+test('dia em aberto avisa "por Pix" quando as quitadas dele foram todas por Pix', () => {
+  const pixPaid = { ...paid(d3), receivedVia: 'pix' };
+  const html = lucasOpen(ledger([{ ...d1, cents: 10700, coveredCents: 9690 }, d2, pixPaid, d4]));
+  assert.match(html, /1 entrega deste dia já recebida \(R\$ 7,00 por Pix\)/);
 });

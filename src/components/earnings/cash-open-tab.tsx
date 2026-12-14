@@ -12,10 +12,10 @@ import { Chip, StaleNotice, StatCard } from '@/components/earnings/cash-shared';
 import { displayCents } from '@/lib/driver-statement';
 import type { CashCredit, CashDriverRow, CashOverview, CashUnlinked } from '@/lib/earnings/cash-contract';
 import {
-  cashCreditCents, cashDaySelection, cashOpenCents, cashOpenDays, cashReceiveItems, cashRemainingAfter, type CashOpenDay, type CashOpenItem,
+  cashCreditCents, cashDaySelection, cashOpenCents, cashDraftLines, cashOpenDays, cashRemainingAfter, type CashOpenDay, type CashOpenItem,
 } from '@/lib/earnings/cash-open';
 import {
-  cashAgeLabel, cashClock, cashCount, cashCreditChip, cashCreditLine, cashCreditNotice, cashDayLabel, cashDayReceivedHint, cashDaysSince,
+  cashAgeLabel, cashClock, cashCount, cashCreditChip, cashCreditLine, cashCreditNotice, cashDayLabel, cashDayReceivedHint, cashDaysSince, cashReceivedTodayHint,
   cashItemMarkLabel, cashSelectionText, cashShortDay, cashUnlinkedText, collectionState,
 } from '@/lib/earnings/cash-text';
 import { foldText } from '@/lib/earnings/weekly';
@@ -56,7 +56,7 @@ function CashIndicators({ overview }: { overview: CashOverview }) {
     <StatCard title="Em aberto com os entregadores" icon={<Banknote className="size-4 text-amber-600" aria-hidden="true" />} value={displayCents(total)}
       hint={owing.length ? cashCount(owing.length, 'entregador', 'entregadores') + ' com dinheiro em aberto' : 'Nenhum entregador com dinheiro em aberto'} />
     <StatCard title="Recebido hoje" icon={<CircleCheck className="size-4 text-emerald-600" aria-hidden="true" />} value={displayCents(overview.receivedTodayCents)}
-      hint={overview.receivedTodayCount ? cashCount(overview.receivedTodayCount, 'recebimento confirmado', 'recebimentos confirmados') : 'Nenhum recebimento hoje'} />
+      hint={cashReceivedTodayHint(overview)} />
     <StatCard title="Pendente mais antigo" icon={<Clock className="size-4 text-muted-foreground" aria-hidden="true" />}
       value={oldest ? cashDayLabel(oldest.oldestPendingDay!) : '—'}
       hint={oldest ? oldest.name + ' · ' + cashAgeLabel(cashDaysSince(oldest.oldestPendingDay!, overview.today)) : 'Nada pendente'} />
@@ -161,7 +161,8 @@ function OpenPanel({ driverId, state, selection, busy, onSelect, onClear, onRece
   const days = cashOpenDays(detail.collections);
   const marked = new Set(selection);
   // Só contam as marcadas que continuam em aberto (a conta pode ter sido relida depois de marcar).
-  const items = cashReceiveItems(days, marked);
+  // A barra mostra o que está em aberto nas marcadas (não um valor recebido): cada entrega pelo que falta dela.
+  const items = cashDraftLines(days, marked, {}).map(line => ({ stopKey: line.item.stopKey, cents: line.item.dueCents }));
   const markedCents = items.reduce((sum, item) => sum + item.cents, 0);
   const rest = cashRemainingAfter(days, marked);
   const credit = cashCreditCents(detail);

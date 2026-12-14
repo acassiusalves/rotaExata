@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { CASH_RECEIVE_MAX_ITEMS, cashCommandSchema } from '../src/lib/earnings/cash-contract.ts';
 import { addDays } from '../src/lib/earnings/weekly.ts';
 import {
-  cashError, cashOverviewWeeks, CASH_OVERVIEW_MAX_WEEKS, CASH_SYNC_TTL_MS, clearCashSyncCache, readCashDriverDetail, readCashOverview,
+  cashError, cashOverviewWeeks, CASH_OVERVIEW_MAX_WEEKS, CASH_SYNC_TTL_MS, clearCashSyncCache, readCashDriverDetail, readCashOverview, readCashReceiptsPage,
   readDriverCash, receiveCash, syncCashWeeks, voidCashReceipt, type CashDriverDeps, type CashRpc, type CashStaffDeps,
 } from '../src/lib/server/earnings/cash-closing.ts';
 import { CASH_BODY_LIMIT, cashDriverGet, cashStaffGet, cashStaffPost, type CashStaffHttp } from '../src/lib/server/earnings/cash-http.ts';
@@ -473,7 +473,7 @@ test('detalhe, recebimento e desfazer chamam as RPCs com os parâmetros do banco
   await readCashDriverDetail(rpc, DRIVER_ID);
   await assert.rejects(readCashDriverDetail(rpc, 'nao-e-uuid'), { status: 400, code: 'earnings_invalid_cash_request' });
   const received = await receiveCash(rpc, {
-    kind: 'receive', driverId: DRIVER_ID, items: [{ stopKey: 'RA|id:s1', cents: 4500 }, { stopKey: 'RA|id:s2', cents: 700 }],
+    kind: 'receive', driverId: DRIVER_ID, items: [{ stopKey: 'RA|id:s1', dueCents: 4500, cents: 4500, method: 'dinheiro' }, { stopKey: 'RA|id:s2', dueCents: 700, cents: 700, method: 'dinheiro' }],
     receivedOn: '2026-12-10', requestId: REQUEST_ID,
   });
   assert.deepEqual(received, { status: 'ok', receiptId: RECEIPT_ID });
@@ -481,7 +481,7 @@ test('detalhe, recebimento e desfazer chamam as RPCs com os parâmetros do banco
   assert.deepEqual(calls, [
     ['rota_earnings_cash_driver_detail', { p_driver_id: DRIVER_ID }],
     ['rota_earnings_cash_receive', {
-      p_driver_id: DRIVER_ID, p_items: [{ stopKey: 'RA|id:s1', cents: 4500 }, { stopKey: 'RA|id:s2', cents: 700 }],
+      p_driver_id: DRIVER_ID, p_items: [{ stopKey: 'RA|id:s1', dueCents: 4500, cents: 4500, method: 'dinheiro' }, { stopKey: 'RA|id:s2', dueCents: 700, cents: 700, method: 'dinheiro' }],
       p_received_on: '2026-12-10', p_note: null, p_request_id: REQUEST_ID,
     }],
     ['rota_earnings_cash_void_receipt', { p_receipt_id: RECEIPT_ID, p_reason: 'valor errado' }],
@@ -510,10 +510,11 @@ const post = (body: unknown) => new Request(BASE + '/api/financeiro/caixa', {
 });
 const get = (query = '') => new Request(BASE + '/api/financeiro/caixa' + query);
 const receive = {
-  kind: 'receive', driverId: DRIVER_ID, items: [{ stopKey: 'RA|id:s1', cents: 4500 }, { stopKey: 'RA|id:s2', cents: 700 }],
+  kind: 'receive', driverId: DRIVER_ID, items: [{ stopKey: 'RA|id:s1', dueCents: 4500, cents: 4500, method: 'dinheiro' }, { stopKey: 'RA|id:s2', dueCents: 700, cents: 700, method: 'dinheiro' }],
   receivedOn: '2026-12-10', note: 'pagou no balcão', requestId: REQUEST_ID,
 };
-const manyItems = (count: number) => Array.from({ length: count }, (_, index) => ({ stopKey: 'RA|id:s' + index, cents: 100 }));
+const manyItems = (count: number) => Array.from({ length: count }, (_, index) => ({ stopKey: 'RA|id:s' + index, dueCents: 100, cents: 100, method: 'dinheiro' }));
+const OK_ITEM = { stopKey: 'RA|id:s1', dueCents: 100, cents: 100, method: 'dinheiro' };
 const codeOf = async (response: Response) => ((await response.json()) as { code?: string }).code;
 
 test('corpo inválido dá 400 antes de chamar a RPC', async () => {
@@ -525,13 +526,23 @@ test('corpo inválido dá 400 antes de chamar a RPC', async () => {
     { ...receive, items: [] },
     { ...receive, items: undefined },
     { ...receive, items: manyItems(CASH_RECEIVE_MAX_ITEMS + 1) },
-    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 100 }, { stopKey: 'RA|id:s1', cents: 200 }] },
-    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 10.5 }] },
-    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 0 }] },
-    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 100000001 }] },
-    { ...receive, items: [{ stopKey: '', cents: 100 }] },
-    { ...receive, items: [{ stopKey: 'x'.repeat(301), cents: 100 }] },
-    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 100, extra: 1 }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', dueCents: 100, cents: 100, method: 'dinheiro' }, { stopKey: 'RA|id:s1', dueCents: 200, cents: 200, method: 'dinheiro' }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', dueCents: 105, cents: 10.5, method: 'dinheiro' }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', dueCents: 100, cents: 0, method: 'dinheiro', rest: 'open' }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', dueCents: 100000001, cents: 100000001, method: 'dinheiro' }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', dueCents: 100, cents: 100000001, method: 'dinheiro' }] },
+    { ...receive, items: [{ stopKey: '', dueCents: 100, cents: 100, method: 'dinheiro' }] },
+    { ...receive, items: [{ stopKey: 'x'.repeat(301), dueCents: 100, cents: 100, method: 'dinheiro' }] },
+    { ...receive, items: [{ ...OK_ITEM, extra: 1 }] },
+    // Valor recebido menor que o da entrega pede o que fazer com o resto; igual ou maior não aceita resto.
+    { ...receive, items: [{ ...OK_ITEM, cents: 90 }] },
+    { ...receive, items: [{ ...OK_ITEM, cents: 90, rest: 'outro' }] },
+    { ...receive, items: [{ ...OK_ITEM, rest: 'open' }] },
+    { ...receive, items: [{ ...OK_ITEM, cents: 120, rest: 'waive' }] },
+    { ...receive, items: [{ ...OK_ITEM, method: 'cartao' }] },
+    { ...receive, items: [{ ...OK_ITEM, method: undefined }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 100, method: 'dinheiro' }] },
+    { ...receive, items: [{ ...OK_ITEM, dueCents: 0 }] },
     { ...receive, cents: 4500 },
     { ...receive, expectedPendingCents: 4500 },
     { ...receive, receivedOn: '2026-02-30' },
@@ -563,6 +574,68 @@ test('corpo inválido dá 400 antes de chamar a RPC', async () => {
   assert.equal(calls[0][0], 'rota_earnings_cash_receive');
 });
 
+test('item com valor menor, forma e resto chega à RPC igual; sem resto quando não falta nada', async () => {
+  const items = [
+    { stopKey: 'RA|id:s1', dueCents: 10990, cents: 10000, method: 'pix', rest: 'open' },
+    { stopKey: 'RA|id:s2', dueCents: 1000, cents: 700, method: 'dinheiro', rest: 'waive' },
+    { stopKey: 'RA|id:s3', dueCents: 500, cents: 810, method: 'pix' },
+    { stopKey: 'RA|id:s4', dueCents: 500, cents: 500, method: 'dinheiro' },
+  ];
+  const { http, calls } = staffHttp();
+  const response = await cashStaffPost(post({ ...receive, items }), http);
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls[0][1].p_items, items);
+  assert.ok(!('rest' in (calls[0][1].p_items as object[])[2]));
+  assert.equal(cashCommandSchema.safeParse({ ...receive, items: [{ ...OK_ITEM, cents: 90, rest: 'open' }] }).success, true);
+  const bad = cashCommandSchema.safeParse({ ...receive, items: [{ ...OK_ITEM, cents: 90 }] });
+  assert.equal(bad.success, false);
+  assert.ok(JSON.stringify(bad.error?.issues).includes('cash_invalid_rest'));
+});
+
+test('a visão manda receivedTodayPixCents e vira 0 quando o banco ainda não manda', async () => {
+  clearCashSyncCache();
+  for (const [sent, expected] of [[700, 700], [undefined, 0], ['x', 0], [null, 0]] as [unknown, number][]) {
+    const rpc: CashRpc = async <T>() => ({ ...overviewOf([]), receivedTodayPixCents: sent }) as T;
+    const overview = await readCashOverview(rpc, staffDeps({ t: T0 }).deps, { force: false });
+    assert.equal(overview.receivedTodayPixCents, expected, String(sent));
+  }
+});
+
+test('Recebidas: o item sem valor da entrega, forma ou resto recebe os padrões', async () => {
+  const base = { stopKey: 'RA|id:s1', routeDay: '2026-12-08', routeCode: 'LNS-1', orderNumber: 'P-1', customerName: 'Ana', cents: 4500 };
+  const rows = [{ id: RECEIPT_ID, items: [
+    base,
+    { ...base, stopKey: 's2', dueCents: 5000, method: 'pix', rest: 'open' },
+    { ...base, stopKey: 's3', dueCents: 4000, method: 'cartao', rest: 'waive' },
+    { ...base, stopKey: 's4', dueCents: 4500, method: 'dinheiro', rest: 'talvez' },
+  ] }, { id: 'sem-itens' }];
+  const rpc: CashRpc = async <T>() => ({ total: 2, rows }) as T;
+  const page = await readCashReceiptsPage(rpc, { lista: 'recebidas', pagina: 1 });
+  const items = (page.rows[0] as unknown as { items: Record<string, unknown>[] }).items;
+  assert.deepEqual(items.map(i => [i.dueCents, i.method, i.rest]), [
+    [4500, 'dinheiro', null], [5000, 'pix', 'open'], [4000, 'dinheiro', 'waive'], [4500, 'dinheiro', null],
+  ]);
+  assert.equal(items[0].stopKey, 'RA|id:s1');
+  assert.deepEqual((page.rows[1] as unknown as { items: unknown[] }).items, []);
+});
+
+test('detalhe e conta do entregador: receivedVia só com os quatro valores, senão null', async () => {
+  clearCashSyncCache();
+  const via = [undefined, 'dinheiro', 'pix', 'misto', 'cheque', null];
+  const collections = via.map((receivedVia, index) => ({ ...ledger.collections[0], stopKey: 'k' + index, receivedVia }));
+  const raw = { ...structuredClone(ledger), collections };
+  const rpc: CashRpc = async <T>() => ({ ...structuredClone(raw), credits: [] }) as T;
+  const expected = [null, 'dinheiro', 'pix', 'misto', null, null];
+  const detail = await readCashDriverDetail(rpc, DRIVER_ID);
+  assert.deepEqual(detail.collections.map(c => c.receivedVia), expected);
+  assert.deepEqual(detail.credits, []);
+  for (const assist of [false, true]) {
+    const cash = await readDriverCash(rpc, driverDeps({ t: T0 }).deps, { sourceUid: 'uid-a', assist });
+    assert.deepEqual(cash.collections.map(c => c.receivedVia), expected);
+    assert.ok(!JSON.stringify(cash).includes('Gestora'));
+  }
+});
+
 test('corpo acima de 120 000 bytes é recusado antes de chamar a RPC', async () => {
   assert.equal(CASH_BODY_LIMIT, 120_000);
   const { http, calls } = staffHttp();
@@ -571,7 +644,7 @@ test('corpo acima de 120 000 bytes é recusado antes de chamar a RPC', async () 
   assert.deepEqual(calls, []);
   // 300 entregas com chave longa cabem no limite.
   const { http: okHttp } = staffHttp();
-  const body = JSON.stringify({ ...receive, items: Array.from({ length: 300 }, (_, i) => ({ stopKey: 'RA|id:' + 'k'.repeat(250) + i, cents: 100 })) });
+  const body = JSON.stringify({ ...receive, items: Array.from({ length: 300 }, (_, i) => ({ stopKey: 'RA|id:' + 'k'.repeat(250) + i, dueCents: 100, cents: 100, method: 'dinheiro' })) });
   assert.ok(body.length < CASH_BODY_LIMIT);
   assert.equal((await cashStaffPost(post(body), okHttp)).status, 200);
 });
