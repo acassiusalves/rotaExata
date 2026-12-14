@@ -9,15 +9,24 @@ const day = z.string().refine(isRouteDate, 'cash_invalid_day');
 // Teto de entregas por recebimento (a tela manda as que o financeiro marcou).
 export const CASH_RECEIVE_MAX_ITEMS = 300;
 
-// Uma entrega marcada: a chave da parada e o que falta dela na tela (entrega inteira, nunca parte).
+export type CashMethod = 'dinheiro' | 'pix';
+export type CashRest = 'open' | 'waive';
+
+// Uma entrega marcada: a chave da parada, o que faltava dela na tela (dueCents, a conferência de hoje: entrega inteira,
+// nunca parte), o que o entregador trouxe por ela (cents), a forma como o dinheiro chegou e, só quando trouxe menos que o
+// valor, o que fazer com o resto ('open' fica com o entregador, 'waive' não cobra). Trouxe igual ou mais: sem rest.
 export const cashReceiveItemSchema = z.object({
   stopKey: z.string().min(1).max(300),
+  dueCents: z.number().int().min(1).max(CASH_MAX_CENTS),
   cents: z.number().int().min(1).max(CASH_MAX_CENTS),
-}).strict();
+  method: z.enum(['dinheiro', 'pix']),
+  rest: z.enum(['open', 'waive']).optional(),
+}).strict().refine(item => (item.cents < item.dueCents) === (item.rest !== undefined), 'cash_invalid_rest');
+export type CashReceiveItem = z.infer<typeof cashReceiveItemSchema>;
 
 // Recebimento confirmado pelo financeiro, marcando entregas. O banco confere a data (início do controle até hoje) e cada
-// item (entrega do entregador com exatamente esse valor faltando; senão earnings_cash_pending_changed); requestId
-// repetido não grava duas vezes. O valor do recebimento é a soma dos itens.
+// item (entrega do entregador com exatamente dueCents faltando; senão earnings_cash_pending_changed); requestId
+// repetido não grava duas vezes. O valor do recebimento é a soma dos cents dos itens (o que entrou de verdade).
 export const cashReceiveSchema = z.object({
   kind: z.literal('receive'),
   driverId: uuid,
@@ -43,7 +52,8 @@ export type CashCommand = z.infer<typeof cashCommandSchema>;
 
 // Entrega em dinheiro guardada, na ordem do banco (dia da rota, horário com os sem horário por último, e chave). coveredCents
 // é quanto dela os recebimentos que a marcaram já cobrem; settledOn é a maior data desses recebimentos quando cobrem a entrega
-// inteira (null enquanto falta valor).
+// inteira (null enquanto falta valor). receivedVia diz como as entregas foram repassadas: só Pix, só dinheiro, os dois
+// ('misto') ou null sem recebimento que a marcou.
 export type CashCollection = {
   stopKey: string;
   routeDay: string;
@@ -54,6 +64,7 @@ export type CashCollection = {
   cents: number;
   coveredCents: number;
   settledOn: string | null;
+  receivedVia: CashMethod | 'misto' | null;
 };
 
 // Recebimento como o entregador vê: só data e valor.
@@ -131,6 +142,8 @@ export type CashOverview = {
   recheckWeeks: string[];
   receivedTodayCents: number;
   receivedTodayCount: number;
+  // Parte do recebido hoje que veio por Pix.
+  receivedTodayPixCents: number;
   drivers: CashDriverRow[];
   unlinked: CashUnlinked[];
   // Hora (ISO) da cópia mais antiga entre as semanas lidas; null se nenhuma semana pôde ser lida neste servidor.
@@ -162,14 +175,18 @@ export const cashReceiptsQuerySchema = z.object({
 });
 export type CashReceiptsQuery = z.infer<typeof cashReceiptsQuerySchema>;
 
-// Entrega de um recebimento, com os dados guardados no momento do recebimento.
+// Entrega de um recebimento, com os dados guardados no momento do recebimento: dueCents é o que faltava dela, cents o que
+// entrou, method a forma e rest o que ficou decidido sobre a diferença (null quando não faltou nada).
 export type CashReceiptItem = {
   stopKey: string;
   routeDay: string;
   routeCode: string | null;
   orderNumber: string | null;
   customerName: string | null;
+  dueCents: number;
   cents: number;
+  method: CashMethod;
+  rest: CashRest | null;
 };
 
 // Recebimento na lista de Recebidas, inclusive os desfeitos (voidedAt preenchido). Os desfeitos antigos podem vir sem itens.

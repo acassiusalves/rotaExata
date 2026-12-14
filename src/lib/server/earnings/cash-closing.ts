@@ -3,8 +3,8 @@
 // A RPC chega sem tradução de erros: os códigos do banco viram status aqui (cashError).
 import { currentWeekStart } from '../../earnings/driver-live-week.ts';
 import {
-  CASH_RECEIPTS_PAGE_SIZE, type CashCollection, type CashDriverCash, type CashDriverDetail, type CashLedger, type CashOverview,
-  type CashReceiptsPage, type CashReceiptsQuery, type CashReceiveInput, type CashReceiveResult, type CashUnlinked, type CashVoidInput,
+  CASH_RECEIPTS_PAGE_SIZE, type CashCollection, type CashRest, type CashDriverCash, type CashDriverDetail, type CashLedger, type CashOverview,
+  type CashReceiptItem, type CashReceiptsPage, type CashReceiptsQuery, type CashReceiveInput, type CashReceiveResult, type CashUnlinked, type CashVoidInput,
   type CashVoidResult,
 } from '../../earnings/cash-contract.ts';
 import { cashCreditCents, cashOpenCents } from '../../earnings/cash-open.ts';
@@ -228,6 +228,8 @@ export async function readCashOverview(rpc: CashRpc, deps: CashStaffDeps, option
   const overview = await call<RawOverview>(rpc, 'rota_earnings_cash_overview', {});
   return {
     ...overview, recheckWeeks: Array.isArray(overview.recheckWeeks) ? overview.recheckWeeks : [],
+    // Banco sem o Pix do dia: tudo em dinheiro.
+    receivedTodayPixCents: typeof overview.receivedTodayPixCents === 'number' ? overview.receivedTodayPixCents : 0,
     unlinked: sync.unlinked, updatedAt: sync.updatedAt, stale: sync.stale,
   };
 }
@@ -238,14 +240,32 @@ export async function readCashReceiptsPage(rpc: CashRpc, query: CashReceiptsQuer
   const raw = await call<{ total: number; rows: CashReceiptsPage['rows'] }>(rpc, 'rota_earnings_cash_receipts_page', {
     p_search: query.busca ?? null, p_offset: (query.pagina - 1) * CASH_RECEIPTS_PAGE_SIZE, p_limit: CASH_RECEIPTS_PAGE_SIZE,
   });
-  return { page: query.pagina, pageSize: CASH_RECEIPTS_PAGE_SIZE, total: raw.total, rows: Array.isArray(raw.rows) ? raw.rows : [] };
+  const rows = (Array.isArray(raw.rows) ? raw.rows : []).map(row => ({
+    ...row, items: (Array.isArray(row.items) ? row.items : []).map(receiptItem),
+  }));
+  return { page: query.pagina, pageSize: CASH_RECEIPTS_PAGE_SIZE, total: raw.total, rows };
+}
+
+// Banco sem o recebimento com valor e forma: a entrega valia o que entrou, em dinheiro e sem resto.
+function receiptItem(item: CashReceiptItem): CashReceiptItem {
+  const rest: CashRest | null = item.rest === 'open' || item.rest === 'waive' ? item.rest : null;
+  return {
+    ...item, dueCents: typeof item.dueCents === 'number' ? item.dueCents : item.cents,
+    method: item.method === 'pix' ? 'pix' : 'dinheiro', rest,
+  };
+}
+
+// Banco sem a forma do repasse: sem valor conhecido a entrega fica sem forma (null).
+function receivedVia(value: unknown): CashCollection['receivedVia'] {
+  return value === 'dinheiro' || value === 'pix' || value === 'misto' ? value : null;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function readCashDriverDetail(rpc: CashRpc, driverId: string): Promise<CashDriverDetail> {
   if (!UUID.test(driverId)) throw new EarningsError(400, 'earnings_invalid_cash_request');
-  return call<CashDriverDetail>(rpc, 'rota_earnings_cash_driver_detail', { p_driver_id: driverId });
+  const raw = await call<CashDriverDetail>(rpc, 'rota_earnings_cash_driver_detail', { p_driver_id: driverId });
+  return { ...raw, collections: (Array.isArray(raw.collections) ? raw.collections : []).map(item => ({ ...item, receivedVia: receivedVia(item.receivedVia) })) };
 }
 
 export async function receiveCash(rpc: CashRpc, input: CashReceiveInput): Promise<CashReceiveResult> {
@@ -267,7 +287,7 @@ function driverLedger(raw: CashLedger): CashLedger {
   const collections: CashCollection[] = (Array.isArray(raw.collections) ? raw.collections : []).map(item => ({
     stopKey: item.stopKey, routeDay: item.routeDay, routeCode: item.routeCode ?? null, orderNumber: item.orderNumber ?? null,
     customerName: item.customerName ?? null, deliveredAt: item.deliveredAt ?? null, cents: item.cents,
-    coveredCents: item.coveredCents, settledOn: item.settledOn ?? null,
+    coveredCents: item.coveredCents, settledOn: item.settledOn ?? null, receivedVia: receivedVia(item.receivedVia),
   }));
   const receipts = (Array.isArray(raw.receipts) ? raw.receipts : []).map(item => ({ receivedOn: item.receivedOn, cents: item.cents }));
   return {
