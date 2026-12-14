@@ -422,6 +422,17 @@ test('janela: a chave do recebimento muda com valor, forma, resto, data e observ
   })) assert.notEqual(other, same, name);
 });
 
+test('janela: o requestId se repete com os mesmos dados e muda com dados diferentes ou sem tentativa anterior', async () => {
+  const pick = await stubbed('src/components/earnings/cash-receive-dialog.tsx', 'cashRequestId') as unknown as
+    (attempt: { fields: string; requestId: string } | null, fields: string, newId: () => string) => string;
+  let n = 0;
+  const newId = () => 'novo-' + ++n;
+  assert.equal(pick(null, 'a', newId), 'novo-1');
+  assert.equal(pick({ fields: 'a', requestId: 'velho' }, 'a', newId), 'velho');
+  assert.equal(n, 1);
+  assert.equal(pick({ fields: 'a', requestId: 'velho' }, 'b', newId), 'novo-2');
+});
+
 test('janela: carregando, erro com Tentar de novo e entregas que mudaram', async () => {
   for (const ledgerState of [undefined, { status: 'loading' }]) {
     const loading = await dialog({ ledger: ledgerState });

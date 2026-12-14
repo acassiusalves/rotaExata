@@ -97,6 +97,19 @@ export type CashDraftLine = {
   tooHigh: boolean;
 };
 
+// Aplica uma mudança ao rascunho de uma entrega (sem rascunho, parte do padrão de cashDraftLines). Ao editar o valor, se ele
+// cobre a entrega ou é inválido, a escolha do resto é zerada: senão "Fica em aberto"/"Não cobrar" voltaria já marcado quando o
+// valor baixasse de novo, e a pessoa confirmaria sem ter escolhido.
+export function cashPatchDraft(drafts: Readonly<Record<string, CashDraft>>, item: CashOpenItem, change: Partial<CashDraft>): Record<string, CashDraft> {
+  const base = drafts[item.stopKey] ?? { text: cashInputText(item.dueCents), method: 'dinheiro' as const, rest: null };
+  const next: CashDraft = { ...base, ...change };
+  if (change.text !== undefined && change.rest === undefined) {
+    const cents = cashParseCents(change.text);
+    if (cents === null || cents >= item.dueCents) next.rest = null;
+  }
+  return { ...drafts, [item.stopKey]: next };
+}
+
 // Uma linha por entrega marcada, na ordem dos dias. Sem rascunho vale o valor da entrega em dinheiro. A escolha do resto
 // só vale quando veio a menos: se o valor subiu depois, a escolha antiga é ignorada (sem erro).
 export function cashDraftLines(days: readonly CashOpenDay[], stopKeys: ReadonlySet<string> | 'all', drafts: Readonly<Record<string, CashDraft>>): CashDraftLine[] {

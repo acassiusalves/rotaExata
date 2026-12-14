@@ -13,7 +13,7 @@ import { displayCents } from '@/lib/driver-statement';
 import type { CashDriverDetail, CashDriverRow, CashReceiveInput } from '@/lib/earnings/cash-contract';
 import type { CashMethod, CashRest } from '@/lib/earnings/cash-contract';
 import {
-  cashDraftItems, cashDraftLines, cashDraftTotals, cashInputText, cashOpenDays, cashParseCents, cashRemainingAfter,
+  cashDraftItems, cashDraftLines, cashDraftTotals, cashInputText, cashOpenDays, cashPatchDraft, cashParseCents, cashRemainingAfter,
   type CashDraft, type CashDraftLine,
 } from '@/lib/earnings/cash-open';
 import {
@@ -42,6 +42,11 @@ type FormProps = {
 // Chave do recebimento: o mesmo requestId vale enquanto entregador, itens (valor, forma e resto), data e observação não mudam.
 export function cashReceiveKey(driverId: string, items: unknown[], receivedOn: string, note: string): string {
   return JSON.stringify([driverId, items, receivedOn, note]);
+}
+
+// Decide o requestId do envio: repete o da tentativa anterior só se os dados são os mesmos (reenvio depois de falha de rede).
+export function cashRequestId(attempt: { fields: string; requestId: string } | null, fields: string, newId: () => string): string {
+  return attempt?.fields === fields ? attempt.requestId : newId();
 }
 
 const methodIcon = { dinheiro: Banknote, pix: QrCode } as const;
@@ -137,10 +142,7 @@ export function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, 
   function patch(stopKey: string, change: Partial<CashDraft>) {
     const line = lineOf.get(stopKey);
     if (!line) return;
-    setDrafts(previous => {
-      const base = previous[stopKey] ?? { text: cashInputText(line.item.dueCents), method: 'dinheiro' as const, rest: null };
-      return { ...previous, [stopKey]: { ...base, ...change } };
-    });
+    setDrafts(previous => cashPatchDraft(previous, line.item, change));
   }
   const chosen = days.map(day => ({ ...day, items: day.items.filter(item => keys === 'all' || keys.has(item.stopKey)) }))
     .filter(day => day.items.length > 0);
@@ -152,7 +154,7 @@ export function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, 
     const trimmed = note.trim();
     // Valor, forma e resto entram no id: outro valor ou outra forma pede outro id.
     const fields = cashReceiveKey(driver.driverId, items, receivedOn, trimmed);
-    const requestId = attempt?.fields === fields ? attempt.requestId : crypto.randomUUID();
+    const requestId = cashRequestId(attempt, fields, () => crypto.randomUUID());
     setAttempt({ fields, requestId });
     setProblem('');
     const result = await post({ kind: 'receive', driverId: driver.driverId, items, receivedOn, note: trimmed || null, requestId });

@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { cashCreditCents, cashDaySelection, cashOpenCents, cashOpenDays, cashRemainingAfter,
-  cashDraftItems, cashDraftLines, cashDraftTotals, cashInputText, cashParseCents, type CashDraft } from '../src/lib/earnings/cash-open.ts';
+  cashDraftItems, cashDraftLines, cashDraftTotals, cashInputText, cashParseCents, cashPatchDraft, type CashDraft } from '../src/lib/earnings/cash-open.ts';
 import type { CashCollection } from '../src/lib/earnings/cash-contract.ts';
 
 const item = (stopKey: string, routeDay: string, orderNumber: string, deliveredAt: string | null, cents: number, coveredCents = 0, settledOn: string | null = null, receivedVia: CashCollection['receivedVia'] = null): CashCollection =>
@@ -138,4 +138,31 @@ test('cashOpenCents e cashCreditCents: os campos do banco; sem eles, o pendente 
   // null, texto ou número inválido contam como campo que não veio.
   assert.deepEqual([cashOpenCents({ pendingCents: 11690, openCents: null }), cashCreditCents({ pendingCents: -700, creditCents: '700' })], [11690, 700]);
   assert.deepEqual([cashOpenCents({ pendingCents: 11690, openCents: Number.NaN }), cashCreditCents({})], [11690, 0]);
+});
+
+test('cashPatchDraft: sem rascunho parte do padrão; método e resto mantêm o resto dos campos; o original não muda', () => {
+  const [open] = cashOpenDays([d1]).flatMap(d => d.items);
+  const none: Record<string, CashDraft> = {};
+  const pix = cashPatchDraft(none, open, { method: 'pix' });
+  assert.deepEqual({ ...pix.d1 }, { text: '96,90', method: 'pix', rest: null });
+  assert.deepEqual(none, {});
+  const waive = cashPatchDraft({ d1: { text: '86,90', method: 'pix', rest: null } }, open, { rest: 'waive' });
+  assert.deepEqual({ ...waive.d1 }, { text: '86,90', method: 'pix', rest: 'waive' });
+  const other = cashPatchDraft({ d2: { text: '1,00', method: 'dinheiro', rest: null } }, open, { method: 'pix' });
+  assert.equal(other.d2.text, '1,00');
+});
+
+test('cashPatchDraft: valor que cobre a entrega ou inválido zera a escolha do resto, que não volta ao baixar de novo', () => {
+  const [open] = cashOpenDays([d1]).flatMap(d => d.items);
+  let drafts = cashPatchDraft({}, open, { text: '86,90' });
+  drafts = cashPatchDraft(drafts, open, { rest: 'open' });
+  assert.equal(drafts.d1.rest, 'open');
+  drafts = cashPatchDraft(drafts, open, { text: '86,9' });
+  assert.equal(drafts.d1.rest, 'open');
+  drafts = cashPatchDraft(drafts, open, { text: '100,00' });
+  assert.equal(drafts.d1.rest, null);
+  drafts = cashPatchDraft(drafts, open, { text: '86,90' });
+  assert.equal(drafts.d1.rest, null);
+  drafts = cashPatchDraft(cashPatchDraft({}, open, { text: '80,00', rest: 'waive' }), open, { text: 'abc' });
+  assert.equal(drafts.d1.rest, null);
 });
