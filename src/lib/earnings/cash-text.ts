@@ -1,7 +1,7 @@
 // Textos do fechamento de caixa: a tela do financeiro e o app do entregador. Funções puras, sem React nem servidor
 // (o node --test importa); datas como texto AAAA-MM-DD (dia da rota em São Paulo), valores em centavos inteiros.
 import { displayCents } from '../driver-statement.ts';
-import type { CashCollection, CashCredit, CashLedger, CashStaffReceipt } from './cash-contract.ts';
+import type { CashCollection, CashCredit, CashLedger, CashMethod, CashReceiptItem, CashRest, CashStaffReceipt } from './cash-contract.ts';
 import { weekdayName } from './weekly.ts';
 
 export type CashTone = 'green' | 'amber' | 'gray';
@@ -22,8 +22,11 @@ export function cashDayLabel(day: string): string {
 }
 
 // Situação de uma entrega em dinheiro: repassada por inteiro, em parte ou ainda nada.
-export function collectionState(c: Pick<CashCollection, 'cents' | 'coveredCents' | 'settledOn'>): { label: string; tone: CashTone } {
-  if (c.coveredCents >= c.cents) return { label: c.settledOn ? 'Repassada em ' + cashShortDay(c.settledOn) : 'Repassada', tone: 'green' };
+export function collectionState(c: Pick<CashCollection, 'cents' | 'coveredCents' | 'settledOn'> & { receivedVia?: CashCollection['receivedVia'] }): { label: string; tone: CashTone } {
+  if (c.coveredCents >= c.cents) {
+    const base = c.receivedVia === 'pix' ? 'Repassada por Pix' : 'Repassada';
+    return { label: c.settledOn ? base + ' em ' + cashShortDay(c.settledOn) : base, tone: 'green' };
+  }
   if (c.coveredCents > 0) return { label: 'Falta ' + displayCents(c.cents - c.coveredCents), tone: 'amber' };
   return { label: 'A repassar', tone: 'gray' };
 }
@@ -109,8 +112,78 @@ export function cashSelectionText(count: number, cents: number): string {
   return cashCount(count, 'entrega', 'entregas') + (count === 1 ? ' marcada' : ' marcadas') + ' · ' + displayCents(cents);
 }
 
-export function cashDayReceivedHint(received: { count: number; cents: number }): string {
-  return received.count + (received.count === 1 ? ' entrega deste dia já recebida' : ' entregas deste dia já recebidas') + ' (' + displayCents(received.cents) + ')';
+export function cashDayReceivedHint(received: { count: number; cents: number; pix: boolean }): string {
+  return received.count + (received.count === 1 ? ' entrega deste dia já recebida' : ' entregas deste dia já recebidas')
+    + ' (' + displayCents(received.cents) + (received.pix ? ' por Pix' : '') + ')';
+}
+
+export const cashMethodLabel: Record<CashMethod, string> = { dinheiro: 'Dinheiro', pix: 'Pix' };
+
+// Janela de confirmação: textos de cada linha.
+export function cashExtraText(cents: number): string {
+  return '+ ' + displayCents(cents) + ' a mais que o valor da entrega';
+}
+export const cashTooHighText = 'Confira o valor: é mais que o dobro do valor da entrega.';
+export const cashInvalidValueText = 'Valor inválido.';
+export function cashMissingText(cents: number): string {
+  return 'Faltam ' + displayCents(cents) + ' desta entrega.';
+}
+export function cashRestHint(rest: CashRest | null, missingCents: number, receivedCents: number): string {
+  if (rest === 'open') return 'Os ' + displayCents(missingCents) + ' continuam com o entregador, em aberto.';
+  if (rest === 'waive') return 'A entrega fecha com ' + displayCents(receivedCents) + '; os ' + displayCents(missingCents) + ' não são cobrados.';
+  return 'Escolha o que fazer com o que falta para poder confirmar.';
+}
+
+// Diferenças do quadro de totais, juntas por espaço; '' sem diferença.
+export function cashDraftDiffText(totals: { extraCents: number; openRestCents: number; waivedCents: number }): string {
+  return [
+    totals.extraCents > 0 ? displayCents(totals.extraCents) + ' a mais que o valor das entregas.' : '',
+    totals.openRestCents > 0 ? displayCents(totals.openRestCents) + ' ficam em aberto.' : '',
+    totals.waivedCents > 0 ? displayCents(totals.waivedCents) + ' não cobrados.' : '',
+  ].filter(Boolean).join(' ');
+}
+
+// Coluna Valor da aba Recebidas: a parte sem item de recebimento antigo conta como dinheiro.
+export function cashReceiptSplitText(receipt: { cents: number; items: readonly CashReceiptItem[] }): string {
+  const pix = receipt.items.filter(i => i.method === 'pix').reduce((sum, i) => sum + i.cents, 0);
+  const cash = receipt.cents - pix;
+  if (pix <= 0) return cashMethodLabel.dinheiro;
+  if (cash <= 0) return cashMethodLabel.pix;
+  return displayCents(cash) + ' dinheiro · ' + displayCents(pix) + ' Pix';
+}
+
+// Diferenças do recebimento inteiro, juntas por ' · '; '' sem diferença.
+export function cashReceiptAdjustText(items: readonly CashReceiptItem[]): string {
+  let extra = 0;
+  let open = 0;
+  let waived = 0;
+  for (const i of items) {
+    if (i.cents > i.dueCents) extra += i.cents - i.dueCents;
+    else if (i.rest === 'open') open += i.dueCents - i.cents;
+    else if (i.rest === 'waive') waived += i.dueCents - i.cents;
+  }
+  return [
+    extra > 0 ? displayCents(extra) + ' a mais que as entregas' : '',
+    open > 0 ? displayCents(open) + ' ficou em aberto' : '',
+    waived > 0 ? displayCents(waived) + ' não cobrado' : '',
+  ].filter(Boolean).join(' · ');
+}
+
+// Coluna Diferença da linha aberta de um recebimento.
+export function cashItemDiff(item: CashReceiptItem): { text: string; tone: CashTone } | null {
+  if (item.cents > item.dueCents) return { text: '+ ' + displayCents(item.cents - item.dueCents), tone: 'green' };
+  if (item.rest === 'open') return { text: displayCents(item.dueCents - item.cents) + ' ficou em aberto', tone: 'amber' };
+  if (item.rest === 'waive') return { text: displayCents(item.dueCents - item.cents) + ' não cobrado', tone: 'gray' };
+  return null;
+}
+
+// Dica do card Recebido hoje.
+export function cashReceivedTodayHint(overview: { receivedTodayCents: number; receivedTodayPixCents: number; receivedTodayCount: number }): string {
+  if (overview.receivedTodayCount === 0) return 'Nenhum recebimento hoje';
+  if (overview.receivedTodayPixCents <= 0) {
+    return 'Tudo em dinheiro · ' + overview.receivedTodayCount + (overview.receivedTodayCount === 1 ? ' recebimento confirmado' : ' recebimentos confirmados');
+  }
+  return displayCents(overview.receivedTodayCents - overview.receivedTodayPixCents) + ' em dinheiro · ' + displayCents(overview.receivedTodayPixCents) + ' em Pix';
 }
 
 export function cashRemainingText(rest: { count: number; cents: number; days: string[] }): string {
