@@ -15,7 +15,7 @@ import {
   cashCreditCents, cashDaySelection, cashOpenCents, cashDraftLines, cashOpenDays, cashRemainingAfter, type CashOpenDay, type CashOpenItem,
 } from '@/lib/earnings/cash-open';
 import {
-  cashAgeLabel, cashClock, cashCount, cashCreditChip, cashCreditLine, cashCreditNotice, cashDayLabel, cashDayReceivedHint, cashDaysSince,
+  cashAgeLabel, cashClock, cashCount, cashCreditChip, cashCreditLine, cashCreditNotice, cashDayLabel, cashDayReceivedHint, cashDaysSince, cashReceivedTodayHint,
   cashItemMarkLabel, cashSelectionText, cashShortDay, cashUnlinkedText, collectionState,
 } from '@/lib/earnings/cash-text';
 import { foldText } from '@/lib/earnings/weekly';
@@ -56,7 +56,7 @@ function CashIndicators({ overview }: { overview: CashOverview }) {
     <StatCard title="Em aberto com os entregadores" icon={<Banknote className="size-4 text-amber-600" aria-hidden="true" />} value={displayCents(total)}
       hint={owing.length ? cashCount(owing.length, 'entregador', 'entregadores') + ' com dinheiro em aberto' : 'Nenhum entregador com dinheiro em aberto'} />
     <StatCard title="Recebido hoje" icon={<CircleCheck className="size-4 text-emerald-600" aria-hidden="true" />} value={displayCents(overview.receivedTodayCents)}
-      hint={overview.receivedTodayCount ? cashCount(overview.receivedTodayCount, 'recebimento confirmado', 'recebimentos confirmados') : 'Nenhum recebimento hoje'} />
+      hint={cashReceivedTodayHint(overview)} />
     <StatCard title="Pendente mais antigo" icon={<Clock className="size-4 text-muted-foreground" aria-hidden="true" />}
       value={oldest ? cashDayLabel(oldest.oldestPendingDay!) : '—'}
       hint={oldest ? oldest.name + ' · ' + cashAgeLabel(cashDaysSince(oldest.oldestPendingDay!, overview.today)) : 'Nada pendente'} />

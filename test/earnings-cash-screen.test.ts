@@ -40,7 +40,7 @@ const ids = {
 };
 // Hoje é sexta, 11/12 (a prévia aprovada).
 const overview = {
-  enabled: true, startDay: '2026-12-01', today: '2026-12-11', missingWeeks: [], recheckWeeks: [], receivedTodayCents: 18000, receivedTodayCount: 1,
+  enabled: true, startDay: '2026-12-01', today: '2026-12-11', missingWeeks: [], recheckWeeks: [], receivedTodayCents: 18000, receivedTodayPixCents: 0, receivedTodayCount: 1,
   drivers: [
     { driverId: ids.lucas, name: 'Lucas Barreto', pendingCents: 28070, openCents: 28070, creditCents: 0, pendingCount: 4, oldestPendingDay: '2026-12-08', lastReceipt: null },
     { driverId: ids.marcos, name: 'Marcos Silva', pendingCents: 16590, openCents: 16590, creditCents: 0, pendingCount: 3, oldestPendingDay: '2026-12-09', lastReceipt: { receivedOn: '2026-12-10', cents: 12000 } },
@@ -104,10 +104,10 @@ test('indicadores: em aberto com os entregadores (soma do em aberto), recebido h
   assert.match(html, /3 entregadores com dinheiro em aberto/);
   assert.match(html, /Recebido hoje/);
   assert.match(html, /R\$ 180,00/);
-  assert.match(html, /1 recebimento confirmado/);
+  assert.match(html, /Tudo em dinheiro · 1 recebimento confirmado/);
   assert.match(html, /Pendente mais antigo/);
   assert.match(html, /Lucas Barreto · há 3 dias/);
-  const none = view({ overview: { ...overview, drivers: [overview.drivers[3]], receivedTodayCents: 0, receivedTodayCount: 0 } });
+  const none = view({ overview: { ...overview, drivers: [overview.drivers[3]], receivedTodayCents: 0, receivedTodayPixCents: 0, receivedTodayCount: 0 } });
   assert.match(none, /Nenhum entregador com dinheiro em aberto/);
   assert.match(none, /Nenhum recebimento hoje/);
   assert.match(none, /Nada pendente/);
@@ -524,4 +524,17 @@ test('os itens Fechamento de caixa e Fechamento semanal somem do menu e do cabe�
     assert.match(weekly, /href="\/financeiro\/pagamentos\/semanal"[^>]*>[\s\S]*?Fechamento semanal/, name);
     for (const off of [undefined, 'false', '1']) assert.ok(!withWeekly(off, draw).includes('pagamentos/semanal'), name + ' ' + String(off));
   }
+});
+
+test('Recebido hoje com Pix separa dinheiro e Pix na dica', () => {
+  const html = view({ overview: { ...overview, receivedTodayCents: 40580, receivedTodayPixCents: 700, receivedTodayCount: 2 } });
+  assert.match(html, /R\$ 405,80/);
+  assert.match(html, /R\$ 398,80 em dinheiro · R\$ 7,00 em Pix/);
+  assert.ok(!html.includes('Tudo em dinheiro'));
+});
+
+test('dia em aberto avisa "por Pix" quando as quitadas dele foram todas por Pix', () => {
+  const pixPaid = { ...paid(d3), receivedVia: 'pix' };
+  const html = lucasOpen(ledger([{ ...d1, cents: 10700, coveredCents: 9690 }, d2, pixPaid, d4]));
+  assert.match(html, /1 entrega deste dia já recebida \(R\$ 7,00 por Pix\)/);
 });
