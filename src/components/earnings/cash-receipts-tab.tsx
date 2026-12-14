@@ -35,10 +35,10 @@ function ReceiptRows({ receipt, today, open, onToggle, canVoid, busy, onVoid }: 
   const strike = voided ? ' line-through' : '';
   const panelId = 'recebimento-' + receipt.id;
   const day = receivedLabel(receipt.receivedOn, today);
-  // Recebimento antigo maior que as entregas (convertido com sobra): a parte sem entrega aparece na lista aberta.
   const adjust = cashReceiptAdjustText(receipt.items);
   // Desfeito: as linhas extras ficam apagadas como o resto da linha.
   const sub = 'mt-0.5 text-xs text-muted-foreground';
+  // Recebimento antigo maior que as entregas (convertido com sobra): a parte sem entrega aparece na lista aberta.
   const unlinked = receipt.cents - receipt.items.reduce((sum, item) => sum + item.cents, 0);
   return <Fragment>
     <tr data-receipt={receipt.id} className={'border-b' + (voided ? ' text-muted-foreground' : '') + (open ? ' bg-muted/40' : '')}>

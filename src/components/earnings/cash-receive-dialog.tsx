@@ -18,7 +18,7 @@ import {
 } from '@/lib/earnings/cash-open';
 import {
   cashCount, cashDayLabel, cashDraftDiffText, cashExtraText, cashInvalidValueText, cashMessages, cashMethodLabel, cashMissingText,
-  cashRemainingText, cashRestHint, cashTooHighText,
+  cashRemainingText, cashRestHint, cashRowLabel, cashTooHighText,
 } from '@/lib/earnings/cash-text';
 
 // Resultado de um envio: a janela mostra a mensagem quando o servidor recusa.
@@ -49,6 +49,10 @@ export function cashRequestId(attempt: { fields: string; requestId: string } | n
   return attempt?.fields === fields ? attempt.requestId : newId();
 }
 
+// Colunas da lista: a de Entrega nunca passa de 9rem para baixo; no celular a lista rola para o lado em vez de sumir com o nome.
+// Linha e cabeçalho usam o mesmo modelo para as colunas alinharem.
+const ROW_COLS = 'grid-cols-[minmax(9rem,1fr)_5.5rem_8.5rem_9.5rem]';
+
 const methodIcon = { dinheiro: Banknote, pix: QrCode } as const;
 
 // Uma linha da lista: pedido · cliente, Valor, campo Recebido e forma; abaixo, o aviso de a mais / a menos.
@@ -57,23 +61,25 @@ function ReceiveRow({ line, text, busy, onText, onMethod, onRest }: {
   onText: (text: string) => void; onMethod: (method: CashMethod) => void; onRest: (rest: CashRest) => void;
 }) {
   const { item } = line;
-  const label = item.orderNumber ?? 'entrega sem pedido';
+  const invalidId = useId() + 'invalid';
   const invalid = line.cents === null;
   const diff = line.cents === null ? 0 : line.cents - item.dueCents;
   return <div className="border-t px-3 py-2">
-    <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_8.5rem_9.5rem] items-center gap-2">
+    <div className={'grid items-center gap-2 ' + ROW_COLS}>
       <span className="min-w-0 truncate text-foreground"><span className="font-mono text-xs text-muted-foreground">{item.orderNumber ?? 'sem pedido'}</span>
         {item.customerName ? ' · ' + item.customerName : ''}</span>
       <span className="text-right tabular-nums text-muted-foreground">{displayCents(item.dueCents)}</span>
       <span className="relative block">
         <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground" aria-hidden="true">R$</span>
         <Input type="text" inputMode="decimal" autoComplete="off" className={'h-9 pl-8 text-right tabular-nums' + (invalid ? ' border-destructive focus-visible:ring-destructive' : '')}
-          aria-label={'Recebido de ' + label} aria-invalid={invalid} disabled={busy}
+          aria-label={cashRowLabel('Recebido', item)} aria-invalid={invalid} aria-describedby={invalid ? invalidId : undefined} disabled={busy}
           value={text} onChange={event => onText(event.target.value)}
+          // Enter num campo de valor não envia o recebimento: a pessoa confirma pelo botão, depois de conferir os totais.
+          onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}
           // Ao sair do campo, um valor válido volta no formato padrão ("135" vira "135,00"); digitando, o texto não muda.
           onBlur={() => { const cents = cashParseCents(text); if (cents !== null && text !== cashInputText(cents)) onText(cashInputText(cents)); }} />
       </span>
-      <span role="group" aria-label={'Forma de ' + label} className="grid grid-cols-2 overflow-hidden rounded-md border">
+      <span role="group" aria-label={cashRowLabel('Forma', item)} className="grid grid-cols-2 overflow-hidden rounded-md border">
         {(['dinheiro', 'pix'] as const).map(method => {
           const Icon = methodIcon[method];
           const on = line.method === method;
@@ -83,12 +89,12 @@ function ReceiveRow({ line, text, busy, onText, onMethod, onRest }: {
         })}
       </span>
     </div>
-    {invalid && <p className="mt-1 text-xs text-destructive">{cashInvalidValueText}</p>}
+    {invalid && <p id={invalidId} className="mt-1 text-xs text-destructive">{cashInvalidValueText}</p>}
     {diff > 0 && <p className="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">{cashExtraText(diff)}</p>}
     {line.tooHigh && <p className="mt-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">{cashTooHighText}</p>}
     {diff < 0 && <div className="mt-2 space-y-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
       <p className="font-medium">{cashMissingText(-diff)}</p>
-      <div role="group" aria-label={'O que fazer com o que falta de ' + label} className="flex flex-wrap gap-2">
+      <div role="group" aria-label={cashRowLabel('O que fazer com o que falta', item)} className="flex flex-wrap gap-2">
         {([['open', 'Fica em aberto'], ['waive', 'Não cobrar']] as const).map(([rest, text]) =>
           <button key={rest} type="button" aria-pressed={line.rest === rest} disabled={busy} onClick={() => onRest(rest)}
             className={'h-8 rounded-md border px-3 font-medium ' + (line.rest === rest ? 'border-primary bg-primary text-primary-foreground' : 'border-amber-300 bg-background text-foreground hover:bg-muted')}>{text}</button>)}
@@ -179,8 +185,9 @@ export function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, 
         : changed
           ? <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
             {cashMessages.earnings_cash_pending_changed}</p>
-          : <div className="max-h-72 overflow-y-auto rounded-md border text-sm">
-            <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_5.5rem_8.5rem_9.5rem] gap-2 border-b bg-background px-3 py-2 text-xs font-medium text-muted-foreground">
+          : <div className="max-h-72 overflow-auto rounded-md border text-sm">
+            <div className="min-w-[34rem]">
+            <div className={'sticky top-0 z-10 grid gap-2 border-b bg-background px-3 py-2 text-xs font-medium text-muted-foreground ' + ROW_COLS}>
               <span>Entrega</span><span className="text-right">Valor</span><span className="text-right">Recebido</span><span>Forma</span></div>
             {chosen.map((day, n) => {
               const codes = [...new Set(day.items.map(item => item.routeCode).filter((code): code is string => !!code))];
@@ -199,6 +206,7 @@ export function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, 
                 })}
               </div>;
             })}
+            </div>
           </div>}
     <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_16rem]">
       <div className="space-y-4">

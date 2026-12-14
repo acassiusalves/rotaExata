@@ -67,7 +67,8 @@ export function cashParseCents(text: string): number | null {
   let fraction = '';
   if (raw.includes(',')) {
     const parts = raw.split(',');
-    if (parts.length !== 2 || !/^\d{1,2}$/.test(parts[1])) return null;
+    // Vírgula no fim ("86,") é a pessoa ainda digitando: vale como inteiro, sem piscar "Valor inválido".
+    if (parts.length !== 2 || !/^\d{0,2}$/.test(parts[1])) return null;
     [whole, fraction] = parts;
   } else {
     const m = /^(.+)\.(\d{1,2})$/.exec(raw);
@@ -98,14 +99,14 @@ export type CashDraftLine = {
 };
 
 // Aplica uma mudança ao rascunho de uma entrega (sem rascunho, parte do padrão de cashDraftLines). Ao editar o valor, se ele
-// cobre a entrega ou é inválido, a escolha do resto é zerada: senão "Fica em aberto"/"Não cobrar" voltaria já marcado quando o
-// valor baixasse de novo, e a pessoa confirmaria sem ter escolhido.
+// é válido e cobre a entrega, a escolha do resto é zerada: senão "Fica em aberto"/"Não cobrar" voltaria já marcado quando o
+// valor baixasse de novo, e a pessoa confirmaria sem ter escolhido. Texto inválido no meio da digitação mantém a escolha.
 export function cashPatchDraft(drafts: Readonly<Record<string, CashDraft>>, item: CashOpenItem, change: Partial<CashDraft>): Record<string, CashDraft> {
   const base = drafts[item.stopKey] ?? { text: cashInputText(item.dueCents), method: 'dinheiro' as const, rest: null };
   const next: CashDraft = { ...base, ...change };
   if (change.text !== undefined && change.rest === undefined) {
     const cents = cashParseCents(change.text);
-    if (cents === null || cents >= item.dueCents) next.rest = null;
+    if (cents !== null && cents >= item.dueCents) next.rest = null;
   }
   return { ...drafts, [item.stopKey]: next };
 }

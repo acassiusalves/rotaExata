@@ -206,8 +206,8 @@ const lucas = receipt('6', 'Lucas Barreto', '2026-12-11', 27080, '2026-12-11T17:
   item('r8|0', '2026-12-08', 'P5173', 'Renata Alves', 9690, { dueCents: 10680, rest: 'open' }),
   item('r8|1', '2026-12-08', 'P5180', 'Adriana Lopes', 6690),
   item('r8|2', '2026-12-09', 'P5197', 'Helena Prado', 700, { method: 'pix' }),
+  item('r8|3', '2026-12-09', 'P5205', 'Simone Rocha', 10000, { dueCents: 10990, rest: 'open' }),
 ]);
-lucas.cents = 26380 + 700;
 const rafael = receipt('7', 'Rafael Torres', '2026-12-11', 10310, '2026-12-11T18:10:00.000Z', [
   item('r9|0', '2026-12-09', 'P5300', 'Paulo Reis', 10310, { dueCents: 10000 }),
 ]);
@@ -217,7 +217,9 @@ test('Recebidas: coluna Valor mostra a forma e a divisão; Entregas mostra as di
   const html = view({ list: adjusted });
   const first = row(html, '6');
   assert.match(first, /R\$ 270,80[\s\S]*?R\$ 263,80 dinheiro · R\$ 7,00 Pix/);
-  assert.match(first, /R\$ 9,90 ficou em aberto/);
+  // P5173 e P5205 ficaram R$ 9,90 abaixo cada uma.
+  assert.match(first, /R\$ 19,80 ficou em aberto/);
+  assert.ok(!first.includes('sem entrega ligada'));
   const second = row(html, '7');
   assert.match(second, /R\$ 103,10[\s\S]*?Dinheiro/);
   assert.match(second, /R\$ 3,10 a mais que as entregas/);

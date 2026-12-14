@@ -343,6 +343,13 @@ test('janela: as entregas do dia com o total, o que fica em aberto, o botão com
   // Cada entrega vem com o campo Recebido (valor da entrega) e a forma Dinheiro marcada.
   assert.match(html, /aria-label="Recebido de P5173"[^>]*value="96,90"|value="96,90"[^>]*aria-label="Recebido de P5173"/);
   assert.match(html, /inputMode="decimal"|inputmode="decimal"/);
+  // Entrega não some no celular: linha e cabeçalho usam o mesmo modelo de colunas com mínimo de 9rem, e a lista rola para o lado.
+  const template = 'grid-cols-[minmax(9rem,1fr)_5.5rem_8.5rem_9.5rem]';
+  const headerAt = html.indexOf('sticky top-0');
+  assert.ok(headerAt > 0 && html.slice(headerAt, html.indexOf('>', headerAt)).includes(template));
+  assert.match(html, /<div class="grid items-center gap-2 grid-cols-\[minmax\(9rem,1fr\)_5\.5rem_8\.5rem_9\.5rem\]">/);
+  assert.ok(!html.includes('minmax(0,1fr)_5.5rem'));
+  assert.match(html, /class="max-h-72 overflow-auto /);
   assert.match(html, /role="group"[^>]*aria-label="Forma de P5173"/);
   assert.match(html, /aria-pressed="true"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Dinheiro</);
   assert.match(html, /aria-pressed="false"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Pix</);
@@ -403,6 +410,8 @@ test('janela: Pix, valor inválido e totais por forma', async () => {
   const bad = await form({ d1: { text: 'abc', method: 'dinheiro', rest: null } });
   assert.match(bad, /aria-invalid="true"/);
   assert.match(text(bad), /Valor inválido\./);
+  const describedBy = /aria-describedby="([^"]+)"/.exec(bad)?.[1];
+  assert.ok(describedBy && bad.includes('id="' + describedBy + '"'), 'o campo aponta para a mensagem');
   assert.match(bad, /<button[^>]*disabled=""[^>]*type="submit"|<button[^>]*type="submit"[^>]*disabled=""/);
 });
 

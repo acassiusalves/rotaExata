@@ -102,6 +102,14 @@ export function cashItemMarkLabel(item: Pick<CashCollection, 'orderNumber' | 'cu
   return 'Marcar a entrega sem pedido' + (who ? ' de ' + who : '') + (item.deliveredAt ? ' às ' + cashClock(item.deliveredAt) : '');
 }
 
+// Rótulo de acessibilidade dos controles de uma linha da janela: 'Recebido de P5173'. Sem pedido, o cliente e o horário
+// diferenciam as entregas: 'Recebido da entrega sem pedido de Helena Prado às 14:10' (senão todas as linhas teriam o mesmo nome).
+export function cashRowLabel(what: string, item: Pick<CashCollection, 'orderNumber' | 'customerName' | 'deliveredAt'>): string {
+  if (item.orderNumber) return what + ' de ' + item.orderNumber;
+  const who = item.customerName?.trim();
+  return what + ' da entrega sem pedido' + (who ? ' de ' + who : '') + (item.deliveredAt ? ' às ' + cashClock(item.deliveredAt) : '');
+}
+
 // Parte do recebimento que não cobre entrega (recebimento antigo maior que as entregas): 'R$ 5,00 sem entrega ligada'.
 export function cashReceiptUnlinkedText(cents: number): string {
   return displayCents(cents) + ' sem entrega ligada';

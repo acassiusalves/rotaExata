@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
   cashByDay, cashCardVisible, cashCreditChip, cashCreditLine, cashCreditNotice, cashDayLabel, cashDayReceivedHint, cashDaysLabel, cashErrorText,
-  cashItemMarkLabel, cashListErrorText, cashListTexts, cashMessages, cashReceiptItemsText, cashReceiptUnlinkedText, cashRemainingText,
+  cashItemMarkLabel, cashRowLabel, cashListErrorText, cashListTexts, cashMessages, cashReceiptItemsText, cashReceiptUnlinkedText, cashRemainingText,
   cashSelectionText, collectionState, driverCashCreditLabel, driverCashErrorText, pendingSummary,
   cashDraftDiffText, cashExtraText, cashInvalidValueText, cashItemDiff, cashMethodLabel, cashMissingText, cashReceiptAdjustText, cashReceiptSplitText,
   cashReceivedTodayHint, cashRestHint, cashTooHighText,
@@ -142,6 +142,15 @@ test('cashItemMarkLabel: o pedido; sem pedido, o cliente e o horário diferencia
   assert.equal(cashItemMarkLabel({ ...item, orderNumber: null, deliveredAt: '2026-12-09T19:45:00Z' }), 'Marcar a entrega sem pedido de Helena Prado às 16:45');
   assert.equal(cashItemMarkLabel({ ...item, orderNumber: null, customerName: '  ' }), 'Marcar a entrega sem pedido às 14:10');
   assert.equal(cashItemMarkLabel({ orderNumber: null, customerName: 'Simone Rocha', deliveredAt: null }), 'Marcar a entrega sem pedido de Simone Rocha');
+});
+
+test('cashRowLabel: o pedido; sem pedido, cliente e horário para as linhas não repetirem o nome', () => {
+  const item = { orderNumber: 'P5197', customerName: 'Helena Prado', deliveredAt: '2026-12-09T17:10:00Z' };
+  assert.equal(cashRowLabel('Recebido', item), 'Recebido de P5197');
+  assert.equal(cashRowLabel('Recebido', { ...item, orderNumber: null }), 'Recebido da entrega sem pedido de Helena Prado às 14:10');
+  assert.equal(cashRowLabel('Forma', { ...item, orderNumber: null, deliveredAt: '2026-12-09T19:45:00Z' }), 'Forma da entrega sem pedido de Helena Prado às 16:45');
+  assert.equal(cashRowLabel('O que fazer com o que falta', { ...item, orderNumber: null, customerName: ' ' }), 'O que fazer com o que falta da entrega sem pedido às 14:10');
+  assert.equal(cashRowLabel('Recebido', { orderNumber: null, customerName: 'Simone Rocha', deliveredAt: null }), 'Recebido da entrega sem pedido de Simone Rocha');
 });
 
 test('cashReceiptUnlinkedText: a parte do recebimento sem entrega', () => {

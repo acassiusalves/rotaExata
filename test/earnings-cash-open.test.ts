@@ -56,9 +56,11 @@ test('cashOpenDays: received.pix só quando todas as quitadas do dia foram por P
 
 test('cashParseCents: formatos aceitos e inválidos', () => {
   const ok: [string, number][] = [['135', 13500], ['135,5', 13550], ['135,50', 13550], ['1.350,00', 135000], ['135.50', 13550], ['R$ 135,00', 13500],
-    ['R$135,00', 13500], ['  135  ', 13500], ['1.350', 135000], ['135.5', 13550], ['1.350.50', 135050], ['999.999,99', 99999999], ['1.000.000,00', 100000000]];
+    ['R$135,00', 13500], ['  135  ', 13500], ['1.350', 135000], ['135.5', 13550], ['1.350.50', 135050], ['999.999,99', 99999999], ['1.000.000,00', 100000000],
+    // Vírgula no fim: a pessoa ainda está digitando os centavos.
+    ['86,', 8600], ['1.350,', 135000]];
   for (const [text, cents] of ok) assert.equal(cashParseCents(text), cents, text);
-  const bad = ['', '   ', '0', '0,00', 'abc', '13,555', '-5', '-5,00', '13.50,00', '1.3500,00', '1.350.5', '10,5,5', '1.000.000,01', '135,', ',50', 'R$', '1e3'];
+  const bad = ['', '   ', '0', '0,00', 'abc', '13,555', '-5', '-5,00', '13.50,00', '1.3500,00', '1.350.5', '10,5,5', '1.000.000,01', '135.', '1.350.', ',50', ',', 'R$', '1e3'];
   for (const text of bad) assert.equal(cashParseCents(text), null, text);
 });
 
@@ -163,6 +165,9 @@ test('cashPatchDraft: valor que cobre a entrega ou inválido zera a escolha do r
   assert.equal(drafts.d1.rest, null);
   drafts = cashPatchDraft(drafts, open, { text: '86,90' });
   assert.equal(drafts.d1.rest, null);
+  // Texto inválido no meio da digitação mantém a escolha; só um valor que cobre a entrega a zera.
   drafts = cashPatchDraft(cashPatchDraft({}, open, { text: '80,00', rest: 'waive' }), open, { text: 'abc' });
+  assert.equal(drafts.d1.rest, 'waive');
+  drafts = cashPatchDraft(drafts, open, { text: '100,00' });
   assert.equal(drafts.d1.rest, null);
 });
