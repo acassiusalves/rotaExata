@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { cashCommandSchema } from '../src/lib/earnings/cash-contract.ts';
+import { CASH_RECEIVE_MAX_ITEMS, cashCommandSchema } from '../src/lib/earnings/cash-contract.ts';
 import { addDays } from '../src/lib/earnings/weekly.ts';
 import {
   cashError, cashOverviewWeeks, CASH_OVERVIEW_MAX_WEEKS, CASH_SYNC_TTL_MS, clearCashSyncCache, readCashDriverDetail, readCashOverview,
   readDriverCash, receiveCash, syncCashWeeks, voidCashReceipt, type CashDriverDeps, type CashRpc, type CashStaffDeps,
 } from '../src/lib/server/earnings/cash-closing.ts';
-import { cashDriverGet, cashStaffGet, cashStaffPost, type CashStaffHttp } from '../src/lib/server/earnings/cash-http.ts';
+import { CASH_BODY_LIMIT, cashDriverGet, cashStaffGet, cashStaffPost, type CashStaffHttp } from '../src/lib/server/earnings/cash-http.ts';
 import type { WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { EarningsError } from '../src/lib/server/earnings/transport.ts';
 import { requireStaffActor, type StaffAuthority } from '../src/lib/server/staff/actor.ts';
@@ -50,7 +50,7 @@ const overviewOf = (missingWeeks: string[], drivers: unknown[] = [], recheckWeek
   enabled: true, startDay: '2026-10-12', today: '2026-12-10', missingWeeks, recheckWeeks, receivedTodayCents: 0, receivedTodayCount: 0, drivers,
 });
 const ledger = {
-  pendingCents: 4500, collectedCents: 4500, receivedCents: 0,
+  pendingCents: 4500, collectedCents: 4500, receivedCents: 0, openCents: 4500, creditCents: 0,
   collections: [{ stopKey: 'RA|id:s1', routeDay: '2026-12-08', routeCode: 'LNS-1', orderNumber: 'P-100', customerName: 'Ana Cliente',
     deliveredAt: '2026-12-08T15:00:00+00:00', cents: 4500, coveredCents: 0, settledOn: null }],
   receipts: [{ receivedOn: '2026-12-01', cents: 1000, note: 'interna', createdByName: 'Gestora' }],
@@ -379,6 +379,9 @@ test('o caixa do entregador só envia linhas do próprio sourceUid, das duas sem
   assert.deepEqual(calls.at(-1), ['rota_earnings_cash_driver_read', {}]);
   assert.equal(cash.stale, false);
   assert.equal(cash.pendingCents, 4500);
+  // O app do entregador recebe o em aberto e o crédito, ainda sem nomes nem observação.
+  assert.equal(cash.openCents, 4500);
+  assert.equal(cash.creditCents, 0);
   // Nada da observação nem de quem confirmou chega ao entregador, mesmo se o banco mandar.
   assert.deepEqual(cash.receipts, [{ receivedOn: '2026-12-01', cents: 1000 }]);
   assert.ok(!JSON.stringify(cash).includes('interna'));
@@ -388,6 +391,21 @@ test('o caixa do entregador só envia linhas do próprio sourceUid, das duas sem
   assert.equal(reads.length, 2);
   assert.equal(syncs().length, 2);
   assert.equal(calls.filter(call => call[0] === 'rota_earnings_cash_driver_read').length, 2);
+});
+
+test('conta sem openCents e creditCents (banco antigo): o pendente positivo fica em aberto e o negativo vira crédito', async () => {
+  clearCashSyncCache();
+  const { deps } = driverDeps({ t: T0 });
+  for (const [pendingCents, openCents, creditCents] of [[11690, 11690, 0], [-700, 0, 700], [0, 0, 0]]) {
+    const { openCents: _o, creditCents: _c, ...legacy } = { ...structuredClone(ledger), pendingCents };
+    const rpc: CashRpc = async <T>(name: string) => (name === 'rota_earnings_cash_driver_read' ? legacy : { status: 'ok' }) as T;
+    const cash = await readDriverCash(rpc, deps, { sourceUid: null, assist: false });
+    assert.deepEqual([cash.pendingCents, cash.openCents, cash.creditCents], [pendingCents, openCents, creditCents], String(pendingCents));
+  }
+  // Com os campos, valem os do banco (mesmo com o pendente dizendo outra coisa).
+  const rpc: CashRpc = async <T>() => ({ ...structuredClone(ledger), pendingCents: 10290, openCents: 10990, creditCents: 700 }) as T;
+  const cash = await readDriverCash(rpc, deps, { sourceUid: null, assist: false });
+  assert.deepEqual([cash.openCents, cash.creditCents], [10990, 700]);
 });
 
 test('modo operador lê pela RPC do operador; Firestore fora devolve a conta guardada com stale', async () => {
@@ -433,7 +451,8 @@ test('erros do banco viram os status do caixa', () => {
     ['earnings_cash_receipt_not_found', 404, 'earnings_cash_receipt_not_found'],
     ['earnings_invalid_cash_request', 400, 'earnings_invalid_cash_request'],
     ['earnings_invalid_cash_date', 400, 'earnings_invalid_cash_date'],
-    ['earnings_cash_amount_too_high', 400, 'earnings_cash_amount_too_high'],
+    // O recebimento por valor saiu: o código antigo não tem mais status próprio.
+    ['earnings_cash_amount_too_high', 503, 'earnings_unavailable'],
     ['earnings_cash_paused', 404, 'earnings_cash_paused'],
     ['earnings_weekly_paused', 404, 'earnings_cash_paused'],
     ['platform_access_denied', 403, 'earnings_access_denied'],
@@ -454,14 +473,16 @@ test('detalhe, recebimento e desfazer chamam as RPCs com os parâmetros do banco
   await readCashDriverDetail(rpc, DRIVER_ID);
   await assert.rejects(readCashDriverDetail(rpc, 'nao-e-uuid'), { status: 400, code: 'earnings_invalid_cash_request' });
   const received = await receiveCash(rpc, {
-    kind: 'receive', driverId: DRIVER_ID, cents: 4500, receivedOn: '2026-12-10', expectedPendingCents: 4500, requestId: REQUEST_ID,
+    kind: 'receive', driverId: DRIVER_ID, items: [{ stopKey: 'RA|id:s1', cents: 4500 }, { stopKey: 'RA|id:s2', cents: 700 }],
+    receivedOn: '2026-12-10', requestId: REQUEST_ID,
   });
   assert.deepEqual(received, { status: 'ok', receiptId: RECEIPT_ID });
   await voidCashReceipt(rpc, { kind: 'void', receiptId: RECEIPT_ID, reason: 'valor errado' });
   assert.deepEqual(calls, [
     ['rota_earnings_cash_driver_detail', { p_driver_id: DRIVER_ID }],
     ['rota_earnings_cash_receive', {
-      p_driver_id: DRIVER_ID, p_cents: 4500, p_received_on: '2026-12-10', p_note: null, p_expected_pending_cents: 4500, p_request_id: REQUEST_ID,
+      p_driver_id: DRIVER_ID, p_items: [{ stopKey: 'RA|id:s1', cents: 4500 }, { stopKey: 'RA|id:s2', cents: 700 }],
+      p_received_on: '2026-12-10', p_note: null, p_request_id: REQUEST_ID,
     }],
     ['rota_earnings_cash_void_receipt', { p_receipt_id: RECEIPT_ID, p_reason: 'valor errado' }],
   ]);
@@ -488,7 +509,11 @@ const post = (body: unknown) => new Request(BASE + '/api/financeiro/caixa', {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body),
 });
 const get = (query = '') => new Request(BASE + '/api/financeiro/caixa' + query);
-const receive = { kind: 'receive', driverId: DRIVER_ID, cents: 4500, receivedOn: '2026-12-10', note: 'pagou no balcão', expectedPendingCents: 4500, requestId: REQUEST_ID };
+const receive = {
+  kind: 'receive', driverId: DRIVER_ID, items: [{ stopKey: 'RA|id:s1', cents: 4500 }, { stopKey: 'RA|id:s2', cents: 700 }],
+  receivedOn: '2026-12-10', note: 'pagou no balcão', requestId: REQUEST_ID,
+};
+const manyItems = (count: number) => Array.from({ length: count }, (_, index) => ({ stopKey: 'RA|id:s' + index, cents: 100 }));
 const codeOf = async (response: Response) => ((await response.json()) as { code?: string }).code;
 
 test('corpo inválido dá 400 antes de chamar a RPC', async () => {
@@ -497,13 +522,21 @@ test('corpo inválido dá 400 antes de chamar a RPC', async () => {
     { ...receive, requestId: undefined },
     { ...receive, requestId: 'abc' },
     { ...receive, driverId: 'abc' },
-    { ...receive, cents: 0 },
-    { ...receive, cents: 100000001 },
-    { ...receive, cents: 10.5 },
+    { ...receive, items: [] },
+    { ...receive, items: undefined },
+    { ...receive, items: manyItems(CASH_RECEIVE_MAX_ITEMS + 1) },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 100 }, { stopKey: 'RA|id:s1', cents: 200 }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 10.5 }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 0 }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 100000001 }] },
+    { ...receive, items: [{ stopKey: '', cents: 100 }] },
+    { ...receive, items: [{ stopKey: 'x'.repeat(301), cents: 100 }] },
+    { ...receive, items: [{ stopKey: 'RA|id:s1', cents: 100, extra: 1 }] },
+    { ...receive, cents: 4500 },
+    { ...receive, expectedPendingCents: 4500 },
     { ...receive, receivedOn: '2026-02-30' },
     { ...receive, receivedOn: '10/12/2026' },
     { ...receive, note: 'x'.repeat(301) },
-    { ...receive, expectedPendingCents: 1.5 },
     { ...receive, extra: true },
     { kind: 'pagar_tudo' },
     { kind: 'void', receiptId: RECEIPT_ID, reason: '   ' },
@@ -524,6 +557,23 @@ test('corpo inválido dá 400 antes de chamar a RPC', async () => {
   assert.deepEqual(await ok.json(), { status: 'ok', receiptId: RECEIPT_ID });
   assert.equal(calls[0][1].p_note, 'pagou no balcão');
   assert.equal(cashCommandSchema.safeParse({ ...receive, note: '  ' + 'x'.repeat(300) + '  ' }).success, true);
+  assert.equal(cashCommandSchema.safeParse({ ...receive, items: manyItems(CASH_RECEIVE_MAX_ITEMS) }).success, true);
+  // Os itens chegam ao banco como vieram.
+  assert.deepEqual(calls[0][1].p_items, receive.items);
+  assert.equal(calls[0][0], 'rota_earnings_cash_receive');
+});
+
+test('corpo acima de 120 000 bytes é recusado antes de chamar a RPC', async () => {
+  assert.equal(CASH_BODY_LIMIT, 120_000);
+  const { http, calls } = staffHttp();
+  const response = await cashStaffPost(post({ ...receive, note: 'x'.repeat(130_000) }), http);
+  assert.equal(response.status, 413);
+  assert.deepEqual(calls, []);
+  // 300 entregas com chave longa cabem no limite.
+  const { http: okHttp } = staffHttp();
+  const body = JSON.stringify({ ...receive, items: Array.from({ length: 300 }, (_, i) => ({ stopKey: 'RA|id:' + 'k'.repeat(250) + i, cents: 100 })) });
+  assert.ok(body.length < CASH_BODY_LIMIT);
+  assert.equal((await cashStaffPost(post(body), okHttp)).status, 200);
 });
 
 test('earnings_cash_pending_changed vira 409', async () => {
@@ -531,9 +581,9 @@ test('earnings_cash_pending_changed vira 409', async () => {
   const response = await cashStaffPost(post(receive), http);
   assert.equal(response.status, 409);
   assert.equal(await codeOf(response), 'earnings_cash_pending_changed');
-  const high = await cashStaffPost(post(receive), staffHttp({ errors: { rota_earnings_cash_receive: 'earnings_cash_amount_too_high' } }).http);
-  assert.equal(high.status, 400);
-  assert.equal(await codeOf(high), 'earnings_cash_amount_too_high');
+  const conflict = await cashStaffPost(post(receive), staffHttp({ errors: { rota_earnings_cash_receive: 'earnings_cash_request_conflict' } }).http);
+  assert.equal(conflict.status, 409);
+  assert.equal(await codeOf(conflict), 'earnings_cash_request_conflict');
 });
 
 test('desfazer: gestor recebe 403 sem chamar o banco; sócio desfaz', async () => {

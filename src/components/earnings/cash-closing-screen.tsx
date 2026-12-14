@@ -1,275 +1,33 @@
 'use client';
-// Tela Fechamento de caixa do financeiro: o dinheiro que cada entregador recebeu nas entregas e os repasses confirmados, em
-// três abas (Entregadores, Entregas e Recebimentos; as duas últimas em arquivos próprios). Recebe da página a função que fala
-// com a API e a mensagem geral de erro (as duas vêm da sessão do financeiro); a parte visual (CashClosingView) recebe os dados
-// prontos, e os testes de tela usam dados de exemplo.
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Banknote, ChevronDown, ChevronRight, CircleCheck, Clock, HandCoins, RefreshCw, Search, TriangleAlert } from 'lucide-react';
+// Tela Fechamento de caixa do financeiro: o dinheiro que cada entregador recebeu nas entregas, em duas abas. Em aberto mostra
+// o que cada um ainda deve, por dia e por entrega, e recebe marcando entregas (uma a uma, o dia inteiro ou tudo); Recebidas
+// mostra cada confirmação. Recebe da página a função que fala com a API e a mensagem geral de erro (as duas vêm da sessão do
+// financeiro); as partes visuais ficam em arquivos próprios e recebem os dados prontos (os testes usam dados de exemplo).
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CircleCheck, HandCoins, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { CashDeliveriesTab } from '@/components/earnings/cash-deliveries-tab';
+import { CashOpenView, cashMark, cashOpenDrivers } from '@/components/earnings/cash-open-tab';
 import { CashReceiptsTab } from '@/components/earnings/cash-receipts-tab';
-import { CashReceiveDialog, type CashLedgerState, type CashPostResult } from '@/components/earnings/cash-receive-dialog';
-import { CASH_ENDPOINT, Chip, FilterChip, StaleNotice, StatCard, type CashRequest } from '@/components/earnings/cash-shared';
-import { VoidReceiptDialog } from '@/components/earnings/cash-void-dialog';
-import { displayCents } from '@/lib/driver-statement';
-import type {
-  CashCollection, CashCommand, CashDriverDetail, CashDriverRow, CashOverview, CashReceiveInput, CashStaffReceipt, CashUnlinked,
-} from '@/lib/earnings/cash-contract';
-import { cashListChange, initialCashListFilters, type CashListFilters } from '@/lib/earnings/cash-period';
-import {
-  cashAgeLabel, cashByDay, type CashDay, cashClock, cashCount, cashCreditLabel, cashDayLabel, cashDaysSince, cashErrorText, cashListErrorText,
-  cashReceiptStamp, cashShortDay, cashUnlinkedText, cashVoidNote, collectionState,
-} from '@/lib/earnings/cash-text';
-import { foldText } from '@/lib/earnings/weekly';
+import { CashReceiveDialog, type CashLedgerState, type CashPostResult, type CashReceiving } from '@/components/earnings/cash-receive-dialog';
+import { CASH_ENDPOINT, type CashRequest } from '@/components/earnings/cash-shared';
+import type { CashCommand, CashDriverDetail, CashOverview, CashReceiveInput } from '@/lib/earnings/cash-contract';
+import { cashClock, cashErrorText, cashListErrorText } from '@/lib/earnings/cash-text';
 
 const endpoint = CASH_ENDPOINT;
 export type { CashRequest };
-// Filtros da prévia: com valor a repassar, com crédito, em dia e todos.
-export type CashFilter = 'pending' | 'credit' | 'settled' | 'all';
 export type CashDetailState = CashLedgerState;
-type CashTab = 'entregadores' | 'entregas' | 'recebimentos';
+type CashTab = 'aberto' | 'recebidas';
 
-const count = cashCount;
-// Pendente desde há tantos dias ou mais ganha o selo de atraso.
-const LATE_DAYS = 3;
-
-function CashIndicators({ overview }: { overview: CashOverview }) {
-  const owing = overview.drivers.filter(driver => driver.pendingCents > 0);
-  const total = owing.reduce((sum, driver) => sum + driver.pendingCents, 0);
-  const oldest = owing.filter(driver => driver.oldestPendingDay)
-    .sort((a, b) => a.oldestPendingDay!.localeCompare(b.oldestPendingDay!) || a.name.localeCompare(b.name, 'pt-BR'))[0];
-  return <div className="grid gap-4 md:grid-cols-3">
-    <StatCard title="A repassar pelos entregadores" icon={<Banknote className="size-4 text-amber-600" aria-hidden="true" />} value={displayCents(total)}
-      hint={owing.length ? count(owing.length, 'entregador', 'entregadores') + ' com dinheiro a repassar' : 'Nenhum entregador com dinheiro a repassar'} />
-    <StatCard title="Recebido hoje" icon={<CircleCheck className="size-4 text-emerald-600" aria-hidden="true" />} value={displayCents(overview.receivedTodayCents)}
-      hint={overview.receivedTodayCount ? count(overview.receivedTodayCount, 'recebimento confirmado', 'recebimentos confirmados') : 'Nenhum recebimento hoje'} />
-    <StatCard title="Pendente mais antigo" icon={<Clock className="size-4 text-muted-foreground" aria-hidden="true" />}
-      value={oldest ? cashDayLabel(oldest.oldestPendingDay!) : '—'}
-      hint={oldest ? oldest.name + ' · ' + cashAgeLabel(cashDaysSince(oldest.oldestPendingDay!, overview.today)) : 'Nada pendente'} />
-  </div>;
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!Object.hasOwn(record, key)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
 }
-
-function UnlinkedNotice({ unlinked }: { unlinked: CashUnlinked[] }) {
-  if (!unlinked.length) return null;
-  return <div role="status" className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
-    <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-    <div className="space-y-1">
-      {unlinked.map(item => <p key={item.sourceUid} className="font-semibold">{cashUnlinkedText(item)}</p>)}
-      <p>Vincule a conta em Motoristas para confirmar o recebimento.</p>
-    </div>
-  </div>;
-}
-
-function PendingCell({ cents }: { cents: number }) {
-  if (cents > 0) return <span className="font-semibold">{displayCents(cents)}</span>;
-  if (cents < 0) return <Chip tone="sky">{cashCreditLabel(cents)}</Chip>;
-  return <Chip tone="green">Em dia</Chip>;
-}
-
-type Day = CashDay;
-const byDay = cashByDay;
-const settled = (item: CashCollection) => item.coveredCents >= item.cents;
-
-function DayRows({ day }: { day: Day }) {
-  const total = day.items.reduce((sum, item) => sum + item.cents, 0);
-  const covered = day.items.reduce((sum, item) => sum + Math.min(item.coveredCents, item.cents), 0);
-  const codes = [...new Set(day.items.map(item => item.routeCode).filter((code): code is string => !!code))];
-  return <>
-    <tr className="border-b bg-muted/40">
-      <td colSpan={4} className="px-3 py-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold">{cashDayLabel(day.day)}</span>
-            {codes.map(code => <span key={code} className="rounded-md border bg-background px-2 py-0.5 font-mono text-xs">{code}</span>)}
-          </span>
-          <span className="text-xs tabular-nums text-muted-foreground">{count(day.items.length, 'entrega', 'entregas') + ' · '}
-            <b className="text-foreground">{displayCents(total)}</b>{covered > 0 && covered < total ? ' · falta ' + displayCents(total - covered) : ''}</span>
-        </div>
-      </td>
-    </tr>
-    {day.items.map(item => {
-      const state = collectionState(item);
-      return <tr key={item.stopKey} className="border-b">
-        <td className="px-3 py-2.5"><span className="rounded-md border px-2 py-0.5 font-mono text-xs">{item.orderNumber ?? 'sem pedido'}</span></td>
-        <td className="px-3 py-2.5">{item.customerName ?? '—'}</td>
-        <td className="px-3 py-2.5 text-right tabular-nums">{displayCents(item.cents)}</td>
-        <td className="px-3 py-2.5"><Chip tone={state.tone}>{state.label}</Chip></td>
-      </tr>;
-    })}
-  </>;
-}
-
-function CollectionsTable({ collections }: { collections: CashCollection[] }) {
-  const [showSettled, setShowSettled] = useState(false);
-  const days = byDay(collections);
-  // Dias já repassados por inteiro ficam guardados atrás do botão; os dias com algo a repassar aparecem sempre.
-  const done = days.filter(day => day.items.every(settled));
-  const visible = showSettled ? days : days.filter(day => !day.items.every(settled));
-  const doneCount = done.reduce((sum, day) => sum + day.items.length, 0);
-  if (!days.length) return <p className="rounded-lg border bg-background p-4 text-sm text-muted-foreground">Nenhuma entrega em dinheiro nos últimos 60 dias.</p>;
-  return <div className="relative overflow-x-auto rounded-lg border bg-background">
-    <table className="w-full text-sm">
-      <thead><tr className="border-b text-left text-muted-foreground">
-        <th className="h-10 w-28 px-3 font-medium">Pedido</th><th className="h-10 px-3 font-medium">Cliente</th>
-        <th className="h-10 w-28 px-3 text-right font-medium">Dinheiro</th><th className="h-10 w-48 px-3 font-medium">Situação</th>
-      </tr></thead>
-      <tbody>
-        {!visible.length && <tr className="border-b"><td colSpan={4} className="px-3 py-3 text-muted-foreground">Nenhuma entrega a repassar.</td></tr>}
-        {visible.map(day => <DayRows key={day.day} day={day} />)}
-        {doneCount > 0 && <tr><td colSpan={4} className="px-3 py-2.5">
-          <button type="button" className="inline-flex items-center gap-1 text-xs font-medium text-primary" aria-expanded={showSettled} onClick={() => setShowSettled(!showSettled)}>
-            <ChevronDown className={'size-3.5 transition-transform ' + (showSettled ? 'rotate-180' : '')} aria-hidden="true" />
-            {showSettled ? 'Esconder as entregas já repassadas' : 'Mostrar ' + count(doneCount, 'entrega já repassada', 'entregas já repassadas') + ' nos últimos 60 dias'}
-          </button>
-        </td></tr>}
-      </tbody>
-    </table>
-  </div>;
-}
-
-function ReceiptsList({ receipts, canVoid, busy, onVoid }: {
-  receipts: CashStaffReceipt[]; canVoid: boolean; busy: boolean; onVoid: (receiptId: string, reason: string) => Promise<CashPostResult>;
-}) {
-  return <div className="space-y-3">
-    <p className="text-sm font-semibold">Recebimentos</p>
-    {!receipts.length && <p className="rounded-lg border border-dashed bg-background p-3 text-sm text-muted-foreground">Nenhum recebimento nos últimos 60 dias.</p>}
-    {receipts.map(receipt => receipt.voidedAt
-      ? <div key={receipt.id} className="rounded-lg border border-dashed bg-background p-3 text-sm text-muted-foreground">
-        <div className="flex items-center justify-between gap-2"><span className="line-through">{cashDayLabel(receipt.receivedOn)}</span>
-          <span className="tabular-nums line-through">{displayCents(receipt.cents)}</span></div>
-        <p className="mt-0.5 text-xs">{cashVoidNote(receipt)}</p>
-      </div>
-      : <div key={receipt.id} className="rounded-lg border bg-background p-3 text-sm">
-        <div className="flex items-center justify-between gap-2"><span className="font-medium">{cashDayLabel(receipt.receivedOn)}</span>
-          <span className="font-semibold tabular-nums">{displayCents(receipt.cents)}</span></div>
-        <p className="mt-0.5 text-xs text-muted-foreground">{cashReceiptStamp(receipt)}</p>
-        {receipt.note && <p className="mt-1.5 whitespace-pre-line rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">{receipt.note}</p>}
-        {canVoid && <VoidReceiptDialog receipt={receipt} busy={busy} onVoid={onVoid} />}
-      </div>)}
-  </div>;
-}
-
-function LedgerPanel({ state, canVoid, busy, onVoid }: {
-  state: CashDetailState | undefined; canVoid: boolean; busy: boolean; onVoid: (receiptId: string, reason: string) => Promise<CashPostResult>;
-}) {
-  if (!state || state.status === 'loading') return <p role="status" className="text-sm text-muted-foreground">Carregando as entregas…</p>;
-  if (state.status === 'error') return <p role="alert" className="text-sm text-destructive">{state.message}</p>;
-  return <div className="grid gap-6 lg:grid-cols-[1fr_22rem]">
-    <CollectionsTable collections={state.detail.collections} />
-    <ReceiptsList receipts={state.detail.receipts} canVoid={canVoid} busy={busy} onVoid={onVoid} />
-  </div>;
-}
-
-type RowActions = {
-  canVoid: boolean; busy: boolean;
-  onToggle: (driverId: string) => void; onOpenReceive: (driverId: string) => void;
-  onReceive: (command: CashReceiveInput) => Promise<CashPostResult>; onVoid: (receiptId: string, reason: string) => Promise<CashPostResult>;
-};
-
-function DriverRows({ driver, overview, expanded, detail, canVoid, busy, onToggle, onOpenReceive, onReceive, onVoid }: RowActions & {
-  driver: CashDriverRow; overview: CashOverview; expanded: boolean; detail: CashDetailState | undefined;
-}) {
-  const panelId = useId();
-  const oldest = driver.oldestPendingDay;
-  const age = oldest ? cashDaysSince(oldest, overview.today) : 0;
-  const last = driver.lastReceipt;
-  return <>
-    <tr data-driver={driver.driverId} className={'border-b ' + (expanded ? 'bg-primary/5' : 'hover:bg-muted/40')}>
-      <td className="w-10 px-3 py-3">
-        <Button type="button" variant="ghost" size="icon" className="size-8 text-muted-foreground" aria-expanded={expanded} aria-controls={panelId}
-          aria-label={(expanded ? 'Fechar' : 'Abrir') + ' as entregas de ' + driver.name} onClick={() => onToggle(driver.driverId)}>
-          {expanded ? <ChevronDown className="size-4" aria-hidden="true" /> : <ChevronRight className="size-4" aria-hidden="true" />}
-        </Button>
-      </td>
-      <td className="px-3 py-3 font-semibold">{driver.name}</td>
-      <td className="px-3 py-3 tabular-nums">{driver.pendingCount}</td>
-      <td className="whitespace-nowrap px-3 py-3">{oldest ? cashDayLabel(oldest) : <span className="text-muted-foreground">—</span>}
-        {oldest && age >= LATE_DAYS && <span className="ml-1"><Chip tone="amber">{cashAgeLabel(age)}</Chip></span>}</td>
-      <td className="px-3 py-3 text-right tabular-nums"><PendingCell cents={driver.pendingCents} /></td>
-      <td className="whitespace-nowrap px-3 py-3 tabular-nums text-muted-foreground">
-        {last ? (last.receivedOn === overview.today ? 'Hoje' : cashShortDay(last.receivedOn)) + ' · ' + displayCents(last.cents) : 'Nenhum ainda'}</td>
-      <td className="px-3 py-3 text-right">
-        {driver.pendingCents > 0
-          ? <CashReceiveDialog key={driver.driverId + '|' + driver.pendingCents} driver={driver} ledger={detail}
-            startDay={overview.startDay} today={overview.today} busy={busy} onOpen={() => onOpenReceive(driver.driverId)} post={onReceive} />
-          : driver.pendingCents < 0 ? <span className="text-xs text-muted-foreground">Uma entrega mudou depois do repasse</span> : null}
-      </td>
-    </tr>
-    {expanded && <tr data-ledger={driver.driverId} className="border-b">
-      <td id={panelId} colSpan={7} className="bg-muted/30 px-4 py-5 sm:px-6">
-        <LedgerPanel state={detail} canVoid={canVoid} busy={busy} onVoid={onVoid} />
-      </td>
-    </tr>}
-  </>;
-}
-
-const emptyText: Record<CashFilter, string> = {
-  pending: 'Nenhum entregador com dinheiro a repassar.',
-  credit: 'Nenhum entregador com crédito.',
-  settled: 'Nenhum entregador em dia.',
-  all: 'Nenhuma entrega em dinheiro desde o início do controle.',
-};
-
-export function CashClosingView({ overview, filter, query, expanded, details, onFilter, onQuery, ...actions }: RowActions & {
-  overview: CashOverview; filter: CashFilter; query: string; expanded: string | null; details: Record<string, CashDetailState>;
-  onFilter: (filter: CashFilter) => void; onQuery: (query: string) => void;
-}) {
-  const groups: Record<CashFilter, CashDriverRow[]> = {
-    pending: overview.drivers.filter(driver => driver.pendingCents > 0),
-    credit: overview.drivers.filter(driver => driver.pendingCents < 0),
-    settled: overview.drivers.filter(driver => driver.pendingCents === 0),
-    all: overview.drivers,
-  };
-  // O chip Crédito só aparece com alguém nele; se o crédito acabar com ele escolhido, a lista volta para "A repassar".
-  const active: CashFilter = filter === 'credit' && !groups.credit.length ? 'pending' : filter;
-  const base = groups[active];
-  const folded = foldText(query);
-  const rows = folded ? base.filter(driver => foldText(driver.name).includes(folded)) : base;
-  const missing = overview.missingWeeks.length;
-  return <>
-    {overview.stale && <StaleNotice />}
-    {missing > 0 && <p role="status" className="rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground">
-      {'Ainda falta ler ' + count(missing, 'semana', 'semanas') + ' desde o início do controle. Atualize a tela para continuar.'}</p>}
-    <CashIndicators overview={overview} />
-    <UnlinkedNotice unlinked={overview.unlinked} />
-    <section aria-label="Entregadores" className="rounded-lg border bg-card shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
-        <div role="group" aria-label="Filtrar entregadores" className="flex flex-wrap items-center gap-2">
-          <FilterChip active={active === 'pending'} label={'A repassar ' + groups.pending.length} onClick={() => onFilter('pending')} />
-          {groups.credit.length > 0 && <FilterChip active={active === 'credit'} label={'Crédito ' + groups.credit.length} onClick={() => onFilter('credit')} />}
-          <FilterChip active={active === 'settled'} label={'Em dia ' + groups.settled.length} onClick={() => onFilter('settled')} />
-          <FilterChip active={active === 'all'} label={'Todos ' + groups.all.length} onClick={() => onFilter('all')} />
-        </div>
-        <div className="relative w-full sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input value={query} onChange={event => onQuery(event.target.value)} placeholder="Buscar entregador" aria-label="Buscar entregador" className="h-9 pl-9" />
-        </div>
-      </div>
-      {rows.length > 0 ? <div className="relative overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b text-left text-muted-foreground">
-              <th className="h-11 w-10 px-3"><span className="sr-only">Abrir</span></th>
-              <th className="h-11 px-3 font-medium">Entregador</th>
-              <th className="h-11 px-3 font-medium">Entregas a repassar</th>
-              <th className="h-11 px-3 font-medium">Pendente desde</th>
-              <th className="h-11 px-3 text-right font-medium">A repassar</th>
-              <th className="h-11 px-3 font-medium">Último recebimento</th>
-              <th className="h-11 w-52 px-3"><span className="sr-only">Ações</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(driver => <DriverRows key={driver.driverId} driver={driver} overview={overview} expanded={expanded === driver.driverId}
-              detail={details[driver.driverId]} {...actions} />)}
-          </tbody>
-        </table>
-      </div> : <p className="p-6 text-sm text-muted-foreground">{folded ? 'Nenhum entregador com esse nome.'
-        : !overview.drivers.length ? 'Nenhuma entrega em dinheiro desde o início do controle.' : emptyText[active]}</p>}
-    </section>
-  </>;
-}
+// Conta com erro sai, para o efeito da tela pedir de novo.
+const withoutError = (details: Record<string, CashDetailState>, driverId: string) =>
+  details[driverId]?.status === 'error' ? without(details, driverId) : details;
 
 export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
   request: CashRequest;
@@ -283,37 +41,50 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  const [filter, setFilter] = useState<CashFilter>('pending');
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [details, setDetails] = useState<Record<string, CashDetailState>>({});
-  const [tab, setTab] = useState<CashTab>('entregadores');
-  // Filtros das abas Entregas e Recebimentos (o período e o entregador valem para as duas); trocar um filtro volta para a página 1.
-  const [lists, setLists] = useState<CashListFilters>(initialCashListFilters);
-  const changeLists = useCallback((change: Partial<CashListFilters>) => setLists(previous => cashListChange(previous, change)), []);
-  // Muda depois de confirmar ou desfazer um recebimento e no Atualizar: a lista aberta é relida, para os totais baterem.
+  // Entregas marcadas de cada entregador (chaves das paradas).
+  const [selections, setSelections] = useState<Record<string, string[]>>({});
+  // Janela de confirmação aberta: o entregador e as entregas (ou todas as em aberto).
+  const [receiving, setReceiving] = useState<CashReceiving | null>(null);
+  const [tab, setTab] = useState<CashTab>('aberto');
+  // Muda depois de confirmar ou desfazer um recebimento e no Atualizar: a aba Recebidas relê a página aberta.
   const [refresh, setRefresh] = useState(0);
   const message = useCallback((error: unknown) => cashErrorText(error, fallbackMessage), [fallbackMessage]);
-  // As abas Entregas e Recebimentos só mandam filtros: o pedido recusado pede para conferir os filtros.
+  // A aba Recebidas só manda a busca e a página: o pedido recusado pede para conferir a busca.
   const listMessage = useCallback((error: unknown) => cashListErrorText(error, fallbackMessage), [fallbackMessage]);
   // Cada leitura da visão ganha um número: resposta de leitura antiga (visão ou conta) é descartada.
   const generation = useRef(0);
+  // A confirmação foi recusada porque as entregas em aberto mudaram: ao fechar a janela, a tela relê a visão e a conta.
+  const reloadOnClose = useRef(false);
 
-  const load = useCallback(async (force: boolean, signal?: AbortSignal) => {
+  const readDetail = useCallback(async (driverId: string): Promise<CashDetailState> => {
+    try {
+      return { status: 'ready', detail: await request<CashDriverDetail>(endpoint + '?entregador=' + encodeURIComponent(driverId)) };
+    } catch (reason) {
+      return { status: 'error', message: message(reason) };
+    }
+  }, [request, message]);
+
+  // Lê a visão. Com `reread`, relê também a conta desse entregador, e as duas entram na tela juntas.
+  const load = useCallback(async (force: boolean, signal?: AbortSignal, reread?: string) => {
     const current = ++generation.current;
     setLoading(true); setError('');
     try {
       const result = await request<CashOverview>(endpoint + (force ? '?atualizar=1' : ''), { signal });
       if (generation.current !== current) return;
+      const fresh = reread ? await readDetail(reread) : null;
+      if (generation.current !== current) return;
       setOverview(result);
-      // As contas abertas são relidas (o efeito abaixo pede a da linha aberta de novo).
-      setDetails({});
+      // As outras contas são relidas (o efeito abaixo pede de novo a da linha aberta e a da janela).
+      setDetails(reread && fresh ? { [reread]: fresh } : {});
     } catch (reason) {
       if (generation.current === current && !signal?.aborted) setError(message(reason));
     } finally {
       if (generation.current === current) setLoading(false);
     }
-  }, [request, message]);
+  }, [request, message, readDetail]);
   useEffect(() => {
     const controller = new AbortController();
     void load(false, controller.signal);
@@ -323,13 +94,24 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
   const loadDetail = useCallback((driverId: string) => {
     const current = generation.current;
     setDetails(previous => ({ ...previous, [driverId]: { status: 'loading' } }));
-    request<CashDriverDetail>(endpoint + '?entregador=' + encodeURIComponent(driverId))
-      .then(detail => { if (generation.current === current) setDetails(previous => ({ ...previous, [driverId]: { status: 'ready', detail } })); })
-      .catch(reason => { if (generation.current === current) setDetails(previous => ({ ...previous, [driverId]: { status: 'error', message: message(reason) } })); });
-  }, [request, message]);
+    void readDetail(driverId).then(state => {
+      if (generation.current === current) setDetails(previous => ({ ...previous, [driverId]: state }));
+    });
+  }, [readDetail]);
+  // A linha aberta e a janela de confirmação pedem a conta do entregador quando a tela ainda não tem.
   useEffect(() => {
-    if (expanded && overview && !details[expanded]) loadDetail(expanded);
-  }, [expanded, overview, details, loadDetail]);
+    if (!overview) return;
+    for (const driverId of new Set([expanded, receiving?.driverId])) {
+      if (driverId && !details[driverId]) loadDetail(driverId);
+    }
+  }, [expanded, receiving, overview, details, loadDetail]);
+  // O entregador da janela saiu da visão relida: a janela fecha de vez (não volta sozinha se ele reaparecer) e não relê ao
+  // fechar.
+  useEffect(() => {
+    if (!receiving || !overview || overview.drivers.some(driver => driver.driverId === receiving.driverId)) return;
+    reloadOnClose.current = false;
+    setReceiving(null);
+  }, [receiving, overview]);
 
   const post = useCallback(async (command: CashCommand, done: string): Promise<CashPostResult> => {
     setBusy(true); setNotice(''); setError('');
@@ -340,35 +122,58 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
       const code = (reason as { code?: unknown } | null)?.code;
       return { ok: false, message: message(reason), code: typeof code === 'string' ? code : null };
     }
+    // Recebimento confirmado: a janela fecha e a marcação do entregador é limpa.
+    const driverId = command.kind === 'receive' ? command.driverId : undefined;
+    if (driverId) {
+      setReceiving(null);
+      setSelections(previous => without(previous, driverId));
+    }
     setNotice(done);
-    // O POST não devolve a visão: relê antes de liberar os botões, para ninguém confirmar com o pendente antigo.
-    await load(false);
+    // O POST não devolve a visão: relê a visão (e a conta do entregador que recebeu) antes de liberar os botões, para ninguém
+    // confirmar com o em aberto antigo.
+    await load(false, undefined, driverId);
     setRefresh(n => n + 1);
     setBusy(false);
     return { ok: true };
   }, [request, load, message]);
-  const receive = useCallback((command: CashReceiveInput) => post(command, 'Recebimento confirmado'), [post]);
+  const receive = useCallback(async (command: CashReceiveInput) => {
+    const result = await post(command, 'Recebimento confirmado');
+    if (result.ok) reloadOnClose.current = false;
+    else if (result.code === 'earnings_cash_pending_changed') reloadOnClose.current = true;
+    return result;
+  }, [post]);
   const voidReceipt = useCallback((receiptId: string, reason: string) => post({ kind: 'void', receiptId, reason }, 'Recebimento desfeito'), [post]);
+
   const toggle = useCallback((driverId: string) => {
     setExpanded(previous => previous === driverId ? null : driverId);
-    // Reabrir a linha depois de um erro lê a conta de novo (o efeito acima pede a que falta).
-    setDetails(previous => {
-      if (previous[driverId]?.status !== 'error') return previous;
-      const next = { ...previous };
-      delete next[driverId];
-      return next;
-    });
+    // Reabrir a linha depois de um erro lê a conta de novo.
+    setDetails(previous => withoutError(previous, driverId));
   }, []);
-  const openReceive = useCallback((driverId: string) => {
-    const state = details[driverId];
-    if (!state || state.status === 'error') loadDetail(driverId);
-  }, [details, loadDetail]);
+  const select = useCallback((driverId: string, stopKeys: string[], on: boolean) => setSelections(previous => cashMark(previous, driverId, stopKeys, on)), []);
+  const clear = useCallback((driverId: string) => setSelections(previous => without(previous, driverId)), []);
+  const openReceive = useCallback((driverId: string, stopKeys: string[] | 'all') => {
+    setReceiving({ driverId, stopKeys });
+    setDetails(previous => withoutError(previous, driverId));
+  }, []);
+  const retryReceive = useCallback(() => {
+    if (receiving) setDetails(previous => withoutError(previous, receiving.driverId));
+  }, [receiving]);
+  const closeReceive = useCallback(() => {
+    const driverId = receiving?.driverId;
+    setReceiving(null);
+    if (!reloadOnClose.current || !driverId) return;
+    reloadOnClose.current = false;
+    void load(false, undefined, driverId).then(() => setRefresh(n => n + 1));
+  }, [receiving, load]);
+
+  const listed = overview ? cashOpenDrivers(overview.drivers).length : 0;
+  const receivingDriver = receiving && overview ? overview.drivers.find(driver => driver.driverId === receiving.driverId) ?? null : null;
 
   return <div className="flex flex-col gap-6">
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div>
         <h2 className="flex items-center gap-2 text-3xl font-bold tracking-tight"><HandCoins className="size-8" aria-hidden="true" />Fechamento de caixa</h2>
-        <p className="text-muted-foreground">Dinheiro que os entregadores receberam nas entregas. Confirme quando o valor for repassado.</p>
+        <p className="text-muted-foreground">Dinheiro que os entregadores receberam nas entregas. Marque o que foi repassado e confirme.</p>
       </div>
       <div className="ml-auto flex items-center gap-3">
         {overview?.updatedAt && <span className="text-xs text-muted-foreground">{'Atualizado às ' + cashClock(overview.updatedAt)}</span>}
@@ -388,23 +193,19 @@ export function CashClosingScreen({ request, canVoid, fallbackMessage }: {
 
     {overview && <Tabs value={tab} onValueChange={value => setTab(value as CashTab)} className="flex flex-col gap-6">
       <TabsList className="self-start">
-        <TabsTrigger value="entregadores" className="px-4">Entregadores</TabsTrigger>
-        <TabsTrigger value="entregas" className="px-4">Entregas</TabsTrigger>
-        <TabsTrigger value="recebimentos" className="px-4">Recebimentos</TabsTrigger>
+        <TabsTrigger value="aberto" className="gap-2 px-4">Em aberto<span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">{listed}</span></TabsTrigger>
+        <TabsTrigger value="recebidas" className="px-4">Recebidas</TabsTrigger>
       </TabsList>
-      <TabsContent value="entregadores" className="mt-0"><div className="flex flex-col gap-6">
-        <CashClosingView overview={overview} filter={filter} query={query} expanded={expanded} details={details}
-          canVoid={canVoid} busy={busy} onFilter={setFilter} onQuery={setQuery}
-          onToggle={toggle}
-          onOpenReceive={openReceive} onReceive={receive} onVoid={voidReceipt} />
+      <TabsContent value="aberto" className="mt-0"><div className="flex flex-col gap-6">
+        <CashOpenView overview={overview} query={query} expanded={expanded} details={details} selections={selections} busy={busy}
+          onQuery={setQuery} onToggle={toggle} onSelect={select} onClear={clear} onReceive={openReceive} />
       </div></TabsContent>
-      <TabsContent value="entregas" className="mt-0"><div className="flex flex-col gap-5">
-        <CashDeliveriesTab request={request} message={listMessage} overview={overview} filters={lists} onChange={changeLists} refresh={refresh} />
-      </div></TabsContent>
-      <TabsContent value="recebimentos" className="mt-0"><div className="flex flex-col gap-5">
-        <CashReceiptsTab request={request} message={listMessage} overview={overview} filters={lists} onChange={changeLists} refresh={refresh}
-          canVoid={canVoid} busy={busy} onVoid={voidReceipt} />
+      <TabsContent value="recebidas" className="mt-0"><div className="flex flex-col gap-5">
+        <CashReceiptsTab request={request} message={listMessage} refresh={refresh} startDay={overview.startDay} today={overview.today} canVoid={canVoid} busy={busy} onVoid={voidReceipt} />
       </div></TabsContent>
     </Tabs>}
+
+    {overview && <CashReceiveDialog receiving={receiving} driver={receivingDriver} ledger={receiving ? details[receiving.driverId] : undefined}
+      startDay={overview.startDay} today={overview.today} busy={busy} onClose={closeReceive} onRetry={retryReceive} post={receive} />}
   </div>;
 }

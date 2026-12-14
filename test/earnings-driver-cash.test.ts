@@ -26,14 +26,14 @@ const html = (Component: (props: Record<string, unknown>) => unknown, props: Rec
 const item = (stopKey: string, routeDay: string, cents: number, coveredCents = 0, settledOn: string | null = null) =>
   ({ stopKey, routeDay, routeCode: 'R-1', orderNumber: '#' + stopKey, customerName: 'Cliente ' + stopKey, deliveredAt: null, cents, coveredCents, settledOn });
 const pendingCash = {
-  stale: false, pendingCents: 54000, collectedCents: 60000, receivedCents: 6000,
+  stale: false, pendingCents: 54000, openCents: 54000, creditCents: 0, collectedCents: 60000, receivedCents: 6000,
   collections: [
     item('1', '2026-12-08', 7200), item('2', '2026-12-08', 8000), item('3', '2026-12-09', 12060, 6010), item('4', '2026-12-10', 6000),
     item('5', '2026-12-10', 6000), item('6', '2026-12-10', 6000), item('7', '2026-12-05', 8990, 8990, '2026-12-09'),
   ],
   receipts: [{ receivedOn: '2026-12-09', cents: 15000 }, { receivedOn: '2026-12-02', cents: 9000 }],
 };
-const zero = { stale: false, pendingCents: 0, collectedCents: 8990, receivedCents: 8990, collections: [item('7', '2026-12-05', 8990, 8990, '2026-12-09')], receipts: [{ receivedOn: '2026-12-09', cents: 8990 }] };
+const zero = { stale: false, pendingCents: 0, openCents: 0, creditCents: 0, collectedCents: 8990, receivedCents: 8990, collections: [item('7', '2026-12-05', 8990, 8990, '2026-12-09')], receipts: [{ receivedOn: '2026-12-09', cents: 8990 }] };
 
 test('o cartão com pendente mostra o valor, o resumo, o último repasse e o link', () => {
   const out = html(CashCard, { cash: pendingCash });
@@ -54,12 +54,12 @@ test('o cartão zerado mostra Tudo repassado, R$ 0,00, a frase da prévia e o ú
 });
 
 test('o cartão com crédito mostra o texto de crédito do app', () => {
-  const out = html(CashCard, { cash: { ...zero, pendingCents: -1200 } });
+  const out = html(CashCard, { cash: { ...zero, pendingCents: -1200, creditCents: 1200 } });
   assert.match(out, /Você repassou R\$ 12,00 a mais/);
 });
 
 test('sem movimento nos 60 dias o cartão não aparece (R7)', () => {
-  assert.equal(cashCardVisible({ pendingCents: 0, collections: [], receipts: [] }), false);
+  assert.equal(cashCardVisible({ pendingCents: 0, openCents: 0, creditCents: 0, collections: [], receipts: [] }), false);
   assert.equal(cashCardVisible(zero), true);
   assert.equal(cashCardVisible(pendingCash), true);
 });
@@ -72,7 +72,7 @@ test('a página agrupa por dia, do mais novo ao mais antigo, e mostra a entrega 
   const d = out.indexOf('Sábado, 05/12 · R$ 89,90');
   assert.ok(a > 0 && a < b && b < c && c < d, [a, b, c, d].join(','));
   assert.match(out, /Falta R\$ 60,50/);
-  assert.match(out, /Repassado em 09\/12/);
+  assert.match(out, /Repassada em 09\/12/);
   assert.match(out, /A repassar/);
   assert.match(out, /Repasse o dinheiro ao financeiro\. Quando ele confirmar, a entrega aparece como repassada\./);
   assert.ok(out.indexOf('#1') < out.indexOf('#2'));
@@ -104,7 +104,7 @@ test('a tela inicial só monta o cartão com a chave ligada e esconde erro do ca
 });
 
 test('cartão em crédito não diz "Dinheiro a repassar" nem usa o ícone âmbar de dívida', () => {
-  const out = html(CashCard, { cash: { ...zero, pendingCents: -1200 } });
+  const out = html(CashCard, { cash: { ...zero, pendingCents: -1200, creditCents: 1200 } });
   assert.ok(!out.includes('Dinheiro a repassar'), out);
   assert.match(out, /Crédito/);
   assert.match(out, /Você repassou R\$ 12,00 a mais/);
@@ -112,7 +112,7 @@ test('cartão em crédito não diz "Dinheiro a repassar" nem usa o ícone âmbar
 });
 
 test('página em crédito mostra Crédito e não A repassar', () => {
-  const out = html(CashView, { cash: { ...zero, pendingCents: -1200 } });
+  const out = html(CashView, { cash: { ...zero, pendingCents: -1200, creditCents: 1200 } });
   assert.match(out, /Crédito/);
   assert.match(out, /Você repassou R\$ 12,00 a mais/);
   assert.ok(!out.includes('A repassar</p>'), out);
@@ -122,4 +122,39 @@ test('página com saldo zerado mostra Tudo repassado, sem A repassar R$ 0,00', (
   const out = html(CashView, { cash: zero });
   assert.match(out, /Tudo repassado/);
   assert.ok(!out.includes('A repassar</p>') && !out.includes('R$ 0,00'), out);
+});
+
+test('app: em aberto e crédito ao mesmo tempo mostra o valor em aberto e a linha do crédito', () => {
+  const both = { ...pendingCash, pendingCents: 10290, openCents: 10990, creditCents: 700 };
+  const card = html(CashCard, { cash: both });
+  assert.match(card, /Dinheiro a repassar/);
+  assert.match(card, /R\$ 109,90/);
+  assert.match(card, /Você repassou R\$ 7,00 a mais/);
+  const view = html(CashView, { cash: both });
+  assert.match(view, /A repassar/);
+  assert.match(view, /R\$ 109,90/);
+  assert.match(view, /Você repassou R\$ 7,00 a mais/);
+});
+
+test('app: só crédito mostra Crédito, o valor do crédito e a linha', () => {
+  const only = { ...zero, pendingCents: -700, openCents: 0, creditCents: 700 };
+  for (const out of [html(CashCard, { cash: only }), html(CashView, { cash: only })]) {
+    assert.match(out, /Crédito/);
+    assert.match(out, /R\$ 7,00/);
+    assert.match(out, /Você repassou R\$ 7,00 a mais/);
+    assert.ok(!out.includes('Tudo repassado'));
+  }
+});
+
+test('app: o valor a repassar vem de openCents, não de pendingCents', () => {
+  const cash = { ...pendingCash, pendingCents: 0, openCents: 10990, creditCents: 0 };
+  assert.match(html(CashCard, { cash }), /Dinheiro a repassar[\s\S]*R\$ 109,90/);
+  assert.match(html(CashView, { cash }), /A repassar<\/p>[\s\S]*R\$ 109,90/);
+});
+
+test('app: entregas mostram "Repassada em 11/12" e "A repassar"', () => {
+  const cash = { ...pendingCash, collections: [item('8', '2026-12-10', 5000, 5000, '2026-12-11'), item('9', '2026-12-10', 5000)] };
+  const out = html(CashView, { cash });
+  assert.match(out, /Repassada em 11\/12/);
+  assert.match(out, /A repassar/);
 });

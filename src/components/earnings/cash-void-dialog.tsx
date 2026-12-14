@@ -1,6 +1,5 @@
 'use client';
-// Desfazer um recebimento: só admin e sócio (o servidor confere de novo), com motivo. Usado na conta do entregador (aba
-// Entregadores) e na aba Recebimentos.
+// Desfazer um recebimento: só admin e sócio (o servidor confere de novo), com motivo. Usado na aba Recebidas.
 import { useId, useState, type FormEvent } from 'react';
 import { Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -14,7 +13,7 @@ import { cashShortDay } from '@/lib/earnings/cash-text';
 
 export function VoidReceiptDialog({ receipt, busy, onVoid, className = 'mt-2 h-7' }: {
   receipt: CashStaffReceipt; busy: boolean; onVoid: (receiptId: string, reason: string) => Promise<CashPostResult>;
-  // Classes do botão Desfazer (o espaço acima serve ao cartão da conta; a tabela da aba Recebimentos não precisa).
+  // Classes do botão Desfazer (o espaço acima serve ao cartão da conta; a tabela da aba Recebidas não precisa).
   className?: string;
 }) {
   const reasonId = useId();

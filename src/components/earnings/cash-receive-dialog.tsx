@@ -1,117 +1,146 @@
 'use client';
-// Diálogo "Confirmar recebimento" do fechamento de caixa. O valor vem com o pendente e quita as entregas mais antigas primeiro
-// (a conta é do banco); o resumo ao vivo usa as entregas da conta do entregador, na ordem do abatimento.
+// Janela "Confirmar recebimento" do fechamento de caixa: as entregas que estão sendo recebidas (as marcadas, as do dia ou
+// todas as em aberto), por dia e com totais, a data do recebimento, a observação e o que fica em aberto depois. Não tem campo
+// de valor: o recebimento é a soma das entregas, cada uma pelo que falta dela. A tela abre e fecha a janela.
 import { useId, useState, type FormEvent } from 'react';
 import { HandCoins } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { displayCents } from '@/lib/driver-statement';
 import type { CashDriverDetail, CashDriverRow, CashReceiveInput } from '@/lib/earnings/cash-contract';
-import { cashMessages, receiveSummary } from '@/lib/earnings/cash-text';
-import { defaultBrlInput } from '@/lib/earnings/currency-input';
-import { parseReaisToCents } from '@/lib/earnings/weekly-money';
+import { cashOpenDays, cashReceiveItems, cashRemainingAfter } from '@/lib/earnings/cash-open';
+import { cashCount, cashDayLabel, cashMessages, cashRemainingText } from '@/lib/earnings/cash-text';
 
-// Resultado de um envio: o diálogo mostra a mensagem quando o servidor recusa.
+// Resultado de um envio: a janela mostra a mensagem quando o servidor recusa.
 export type CashPostResult = { ok: true } | { ok: false; message: string; code: string | null };
-// Conta do entregador pedida pela tela (linha aberta ou diálogo).
+// Conta do entregador pedida pela tela (linha aberta ou janela).
 export type CashLedgerState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; detail: CashDriverDetail };
+// O que a janela recebe: entregas de um entregador (chaves das paradas) ou todas as que ele tem em aberto.
+export type CashReceiving = { driverId: string; stopKeys: string[] | 'all' };
+type CashReceiveDriver = Pick<CashDriverRow, 'driverId' | 'name'>;
 
-// Quais entregas o valor digitado quita e quanto fica a repassar. Sem a conta do entregador (erro ao ler), mostra o erro e
-// deixa tentar de novo; o recebimento pode ser confirmado mesmo assim, porque o servidor confere o pendente.
-export function ReceiveSummary({ ledger, pendingCents, cents, onRetry }: {
-  ledger: CashLedgerState | undefined; pendingCents: number; cents: number | null; onRetry?: () => void;
-}) {
-  if (cents !== null && cents > pendingCents) return <p className="text-sm text-destructive">{cashMessages.earnings_cash_amount_too_high}</p>;
-  if (ledger?.status === 'error') return <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
-    <p>{'As entregas não carregaram. ' + ledger.message}</p>
-    {onRetry && <Button type="button" variant="outline" size="sm" onClick={onRetry}>Tentar de novo</Button>}
-  </div>;
-  if (cents === null || cents < 1) return null;
-  if (!ledger || ledger.status === 'loading') return <p role="status" className="text-xs text-muted-foreground">Carregando as entregas…</p>;
-  if (ledger.detail.pendingCents !== pendingCents) return <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
-    {cashMessages.earnings_cash_pending_changed}</p>;
-  const summary = receiveSummary(ledger.detail.collections, pendingCents, cents);
-  if (!summary) return null;
-  return <div aria-live="polite" className={summary.full
-    ? 'rounded-md bg-emerald-50 p-3 text-sm text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100'
-    : 'rounded-md border border-dashed p-3 text-sm'}>
-    <p className="font-medium">{summary.settled}</p>
-    <p className="text-xs">{summary.remaining}</p>
-  </div>;
+type FormProps = {
+  ledger: CashLedgerState | undefined; startDay: string; today: string; busy: boolean;
+  onClose: () => void;
+  // "Tentar de novo" quando a conta do entregador não carregou.
+  onRetry: () => void;
+  post: (command: CashReceiveInput) => Promise<CashPostResult>;
+};
+
+// "Depois deste recebimento fica em aberto: <b>Quarta, 09/12 · 2 entregas · R$ 116,90</b>"
+function Remaining({ text }: { text: string }) {
+  const split = text.indexOf(': ');
+  return <p className="rounded-md border border-dashed p-3 text-sm text-foreground">
+    {split < 0 ? text : <>{text.slice(0, split + 1)} <b>{text.slice(split + 2)}</b></>}</p>;
 }
 
-export function CashReceiveDialog({ driver, ledger, startDay, today, busy, onOpen, post }: {
-  driver: CashDriverRow; ledger: CashLedgerState | undefined; startDay: string; today: string; busy: boolean;
-  // Abrir (ou "Tentar de novo" no resumo) pede a conta do entregador, se a tela ainda não tem ou deu erro.
-  onOpen: () => void; post: (command: CashReceiveInput) => Promise<CashPostResult>;
+function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, onClose, onRetry, post }: FormProps & {
+  receiving: CashReceiving; driver: CashReceiveDriver;
 }) {
   const ids = useId();
-  const [open, setOpen] = useState(false);
-  const [value, setValue] = useState(() => defaultBrlInput(driver.pendingCents));
   const [receivedOn, setReceivedOn] = useState(today);
   const [note, setNote] = useState('');
   const [problem, setProblem] = useState('');
-  // O mesmo requestId enquanto os campos não mudam: reenviar depois de uma falha de rede é idempotente no servidor.
-  // Campos diferentes pedem outro id (o banco recusa o mesmo id com outros dados).
+  // O mesmo requestId enquanto entregador, entregas, data e observação não mudam: reenviar depois de uma falha de rede não
+  // grava duas vezes. Dados diferentes pedem outro id (o banco recusa o mesmo id com outros dados).
   const [attempt, setAttempt] = useState<{ fields: string; requestId: string } | null>(null);
-  const cents = parseReaisToCents(value);
+  const detail = ledger?.status === 'ready' ? ledger.detail : null;
+  const days = detail ? cashOpenDays(detail.collections) : [];
+  const keys = receiving.stopKeys === 'all' ? 'all' as const : new Set(receiving.stopKeys);
+  const items = cashReceiveItems(days, keys);
+  const total = items.reduce((sum, item) => sum + item.cents, 0);
+  // Alguma entrega escolhida deixou de estar em aberto (a conta foi relida): não confirma sem conferir de novo.
+  const changed = !!detail && (items.length === 0 || (receiving.stopKeys !== 'all' && items.length !== receiving.stopKeys.length));
+  const ready = !!detail && !changed;
+  const chosen = days.map(day => ({ ...day, items: day.items.filter(item => keys === 'all' || keys.has(item.stopKey)) }))
+    .filter(day => day.items.length > 0);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
-    if (cents === null || cents < 1) { setProblem('Informe o valor recebido, por exemplo 150,00.'); return; }
-    if (cents > driver.pendingCents) { setProblem(cashMessages.earnings_cash_amount_too_high); return; }
+    if (busy || !ready) return;
     if (!receivedOn || receivedOn < startDay || receivedOn > today) { setProblem(cashMessages.earnings_invalid_cash_date); return; }
     const trimmed = note.trim();
-    const fields = JSON.stringify([driver.driverId, cents, receivedOn, trimmed, driver.pendingCents]);
+    const fields = JSON.stringify([driver.driverId, items, receivedOn, trimmed]);
     const requestId = attempt?.fields === fields ? attempt.requestId : crypto.randomUUID();
     setAttempt({ fields, requestId });
     setProblem('');
-    const result = await post({ kind: 'receive', driverId: driver.driverId, cents, receivedOn, note: trimmed || null,
-      expectedPendingCents: driver.pendingCents, requestId });
-    if (result.ok) { setAttempt(null); setOpen(false); return; }
+    const result = await post({ kind: 'receive', driverId: driver.driverId, items, receivedOn, note: trimmed || null, requestId });
+    if (result.ok) { setAttempt(null); onClose(); return; }
     // O banco já guardou esse id com outros dados: o próximo envio leva outro.
     if (result.code === 'earnings_cash_request_conflict') setAttempt(null);
     setProblem(result.message);
   }
 
-  return <Dialog open={open} onOpenChange={next => { if (!busy) { setOpen(next); setProblem(''); if (next) onOpen(); } }}>
-    <DialogTrigger asChild>
-      <Button type="button" size="sm" className="h-9 gap-1.5" disabled={busy}><HandCoins className="size-3.5" aria-hidden="true" />Confirmar recebimento</Button>
-    </DialogTrigger>
-    <DialogContent>
-      <form onSubmit={submit} noValidate className="space-y-4">
-        <DialogHeader>
-          <DialogTitle>Confirmar recebimento</DialogTitle>
-          <DialogDescription>{driver.name} · {displayCents(driver.pendingCents)} a repassar em {driver.pendingCount} {driver.pendingCount === 1 ? 'entrega' : 'entregas'}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-1.5">
-          <Label htmlFor={ids + 'value'}>Valor recebido</Label>
-          <div className="relative">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground" aria-hidden="true">R$</span>
-            <Input id={ids + 'value'} inputMode="decimal" autoComplete="off" className="pl-10 tabular-nums" value={value}
-              onChange={event => setValue(event.target.value)} disabled={busy} />
-          </div>
+  return <form onSubmit={submit} noValidate className="space-y-4">
+    <DialogHeader>
+      <DialogTitle>Confirmar recebimento</DialogTitle>
+      <DialogDescription>{driver.name + (ready ? ' · ' + cashCount(items.length, 'entrega', 'entregas') + ' · ' + displayCents(total) : '')}</DialogDescription>
+    </DialogHeader>
+    {!ledger || ledger.status === 'loading'
+      ? <p role="status" className="text-sm text-muted-foreground">Carregando as entregas…</p>
+      : ledger.status === 'error'
+        ? <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
+          <p>{'As entregas não carregaram. ' + ledger.message}</p>
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>Tentar de novo</Button>
         </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={ids + 'date'}>Data do recebimento</Label>
-          <Input id={ids + 'date'} type="date" required min={startDay} max={today} value={receivedOn} onChange={event => setReceivedOn(event.target.value)} disabled={busy} />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={ids + 'note'}>Observação <span className="font-normal text-muted-foreground">(opcional, só o financeiro vê)</span></Label>
-          <Textarea id={ids + 'note'} rows={2} maxLength={300} className="min-h-16" placeholder="Ex.: entregou no fim do turno" value={note}
-            onChange={event => setNote(event.target.value)} disabled={busy} />
-        </div>
-        <ReceiveSummary ledger={ledger} pendingCents={driver.pendingCents} cents={cents} onRetry={onOpen} />
-        {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
-        <DialogFooter>
-          <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>
-          <Button type="submit" className="gap-1.5" disabled={busy}><HandCoins className="size-4" aria-hidden="true" />Confirmar recebimento</Button>
-        </DialogFooter>
-      </form>
+        : changed
+          ? <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+            {cashMessages.earnings_cash_pending_changed}</p>
+          : <div className="max-h-72 overflow-y-auto rounded-md border text-sm">
+            {chosen.map((day, n) => {
+              const codes = [...new Set(day.items.map(item => item.routeCode).filter((code): code is string => !!code))];
+              return <div key={day.day} className={n ? 'border-t' : ''}>
+                <div className="flex items-center justify-between gap-2 bg-muted/60 px-3 py-2">
+                  <span className="flex flex-wrap items-center gap-2 font-medium text-foreground">{cashDayLabel(day.day)}
+                    {codes.map(code => <span key={code} className="rounded-md border bg-background px-2 py-0.5 font-mono text-xs font-normal">{code}</span>)}</span>
+                  <b className="tabular-nums">{displayCents(day.items.reduce((sum, item) => sum + item.dueCents, 0))}</b>
+                </div>
+                {day.items.map(item => <div key={item.stopKey} className="flex items-center justify-between gap-2 border-t px-3 py-2">
+                  <span className="text-foreground"><span className="font-mono text-xs text-muted-foreground">{item.orderNumber ?? 'sem pedido'}</span>
+                    {item.customerName ? ' · ' + item.customerName : ''}</span>
+                  <span className="tabular-nums text-foreground">{displayCents(item.dueCents)}</span>
+                </div>)}
+              </div>;
+            })}
+          </div>}
+    <div className="space-y-1.5">
+      <Label htmlFor={ids + 'date'}>Data do recebimento</Label>
+      <Input id={ids + 'date'} type="date" required min={startDay} max={today} value={receivedOn} onChange={event => setReceivedOn(event.target.value)} disabled={busy} />
+    </div>
+    <div className="space-y-1.5">
+      <Label htmlFor={ids + 'note'}>Observação <span className="font-normal text-muted-foreground">(opcional, só o financeiro vê)</span></Label>
+      <Textarea id={ids + 'note'} rows={2} maxLength={300} className="min-h-16" placeholder="Ex.: entregou no fim do turno" value={note}
+        onChange={event => setNote(event.target.value)} disabled={busy} />
+    </div>
+    {ready && <Remaining text={cashRemainingText(cashRemainingAfter(days, keys))} />}
+    {problem && !(changed && problem === cashMessages.earnings_cash_pending_changed) && <p role="alert" className="text-sm text-destructive">{problem}</p>}
+    <DialogFooter>
+      <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>
+      <Button type="submit" className="gap-1.5" disabled={busy || !ready}><HandCoins className="size-4" aria-hidden="true" />
+        {ready ? 'Confirmar ' + displayCents(total) : 'Confirmar'}</Button>
+    </DialogFooter>
+  </form>;
+}
+
+type Shown = { receiving: CashReceiving; driver: CashReceiveDriver; ledger: CashLedgerState | undefined };
+
+export function CashReceiveDialog({ receiving, driver, ledger, ...props }: Omit<FormProps, 'ledger'> & {
+  // null: janela fechada. O entregador vem da visão (null se ele saiu dela; a tela então limpa receiving, e a janela não volta
+  // sozinha se ele reaparecer).
+  receiving: CashReceiving | null; driver: CashReceiveDriver | null; ledger: CashLedgerState | undefined;
+}) {
+  const current: Shown | null = receiving && driver ? { receiving, driver, ledger } : null;
+  // Enquanto a janela some (animação de fechar), ela continua mostrando o que mostrava.
+  const [last, setLast] = useState<Shown | null>(null);
+  if (current && (last?.receiving !== current.receiving || last.driver !== current.driver || last.ledger !== current.ledger)) setLast(current);
+  const shown = current ?? last;
+  const target = shown && shown.receiving.driverId + '|' + (shown.receiving.stopKeys === 'all' ? 'all' : shown.receiving.stopKeys.join(','));
+  return <Dialog open={current !== null} onOpenChange={next => { if (!next && !props.busy) props.onClose(); }}>
+    <DialogContent className="max-h-[90vh] overflow-y-auto">
+      {shown && <ReceiveForm key={target} {...props} receiving={shown.receiving} driver={shown.driver} ledger={shown.ledger} />}
     </DialogContent>
   </Dialog>;
 }
