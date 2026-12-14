@@ -154,7 +154,7 @@ test('cashPatchDraft: sem rascunho parte do padrão; método e resto mantêm o r
   assert.equal(other.d2.text, '1,00');
 });
 
-test('cashPatchDraft: valor que cobre a entrega ou inválido zera a escolha do resto, que não volta ao baixar de novo', () => {
+test('cashPatchDraft: só valor válido que cobre a entrega zera a escolha do resto; texto inválido a mantém', () => {
   const [open] = cashOpenDays([d1]).flatMap(d => d.items);
   let drafts = cashPatchDraft({}, open, { text: '86,90' });
   drafts = cashPatchDraft(drafts, open, { rest: 'open' });

@@ -349,7 +349,9 @@ test('janela: as entregas do dia com o total, o que fica em aberto, o botão com
   assert.ok(headerAt > 0 && html.slice(headerAt, html.indexOf('>', headerAt)).includes(template));
   assert.match(html, /<div class="grid items-center gap-2 grid-cols-\[minmax\(9rem,1fr\)_5\.5rem_8\.5rem_9\.5rem\]">/);
   assert.ok(!html.includes('minmax(0,1fr)_5.5rem'));
-  assert.match(html, /class="max-h-72 overflow-auto /);
+  assert.match(html, /class="max-h-\[45vh\] overflow-auto /);
+  assert.ok(html.includes('min-w-[35.5rem]'));
+  assert.match(html, /<form[^>]*class="min-w-0 space-y-4"/);
   assert.match(html, /role="group"[^>]*aria-label="Forma de P5173"/);
   assert.match(html, /aria-pressed="true"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Dinheiro</);
   assert.match(html, /aria-pressed="false"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Pix</);

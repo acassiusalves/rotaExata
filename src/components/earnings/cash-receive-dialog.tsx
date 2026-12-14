@@ -170,7 +170,8 @@ export function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, 
     setProblem(result.message);
   }
 
-  return <form onSubmit={submit} noValidate className="space-y-4">
+  // A janela do Dialog é uma grade; sem min-w-0 a lista larga estica a janela no celular em vez de rolar de lado.
+  return <form onSubmit={submit} noValidate className="min-w-0 space-y-4">
     <DialogHeader>
       <DialogTitle>Confirmar recebimento</DialogTitle>
       <DialogDescription>{driver.name + (detail && !changed ? ' · ' + cashCount(lines.length, 'entrega', 'entregas') + ' · ' + displayCents(totals.dueCents) : '')}</DialogDescription>
@@ -185,8 +186,8 @@ export function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, 
         : changed
           ? <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
             {cashMessages.earnings_cash_pending_changed}</p>
-          : <div className="max-h-72 overflow-auto rounded-md border text-sm">
-            <div className="min-w-[34rem]">
+          : <div className="max-h-[45vh] overflow-auto rounded-md border text-sm">
+            <div className="min-w-[35.5rem]">
             <div className={'sticky top-0 z-10 grid gap-2 border-b bg-background px-3 py-2 text-xs font-medium text-muted-foreground ' + ROW_COLS}>
               <span>Entrega</span><span className="text-right">Valor</span><span className="text-right">Recebido</span><span>Forma</span></div>
             {chosen.map((day, n) => {
