@@ -240,6 +240,13 @@ test('marcação: dia com uma de duas marcadas fica parcial, e a barra mostra o 
   }
 });
 
+test('marcação: a barra soma o que falta das marcadas, inclusive de entrega recebida em parte', () => {
+  // scene4: P5173 de R$ 107,00 com R$ 96,90 já cobertos (falta R$ 10,10); P5180 em aberto por R$ 66,90.
+  const html = lucasOpen(scene4, ['d1', 'd2']);
+  assert.match(text(html), /2 entregas marcadas · R\$ 77,00 · fica em aberto R\$ 109,90/);
+  assert.match(html, />Confirmar recebimento de R\$ 77,00</);
+});
+
 test('marcar e desmarcar entregas de um entregador', () => {
   const one = cashMark({}, ids.lucas, ['d3'], true);
   assert.deepEqual(plain(one), { [ids.lucas]: ['d3'] });
@@ -397,6 +404,22 @@ test('janela: Pix, valor inválido e totais por forma', async () => {
   assert.match(bad, /aria-invalid="true"/);
   assert.match(text(bad), /Valor inválido\./);
   assert.match(bad, /<button[^>]*disabled=""[^>]*type="submit"|<button[^>]*type="submit"[^>]*disabled=""/);
+});
+
+test('janela: a chave do recebimento muda com valor, forma, resto, data e observação, e se repete com os mesmos dados', async () => {
+  const key = await stubbed('src/components/earnings/cash-receive-dialog.tsx', 'cashReceiveKey') as unknown as
+    (driverId: string, items: unknown[], receivedOn: string, note: string) => string;
+  const base = { stopKey: 'd1', dueCents: 9690, cents: 8690, method: 'dinheiro', rest: 'open' };
+  const same = key(ids.lucas, [{ ...base }], '2026-12-11', 'ok');
+  assert.equal(key(ids.lucas, [{ ...base }], '2026-12-11', 'ok'), same);
+  for (const [name, other] of Object.entries({
+    cents: key(ids.lucas, [{ ...base, cents: 8000 }], '2026-12-11', 'ok'),
+    method: key(ids.lucas, [{ ...base, method: 'pix' }], '2026-12-11', 'ok'),
+    rest: key(ids.lucas, [{ ...base, rest: 'waive' }], '2026-12-11', 'ok'),
+    date: key(ids.lucas, [{ ...base }], '2026-12-10', 'ok'),
+    note: key(ids.lucas, [{ ...base }], '2026-12-11', 'outra'),
+    driver: key(ids.marcos, [{ ...base }], '2026-12-11', 'ok'),
+  })) assert.notEqual(other, same, name);
 });
 
 test('janela: carregando, erro com Tentar de novo e entregas que mudaram', async () => {

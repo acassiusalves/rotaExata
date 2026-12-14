@@ -39,6 +39,11 @@ type FormProps = {
   initialDrafts?: Record<string, CashDraft>;
 };
 
+// Chave do recebimento: o mesmo requestId vale enquanto entregador, itens (valor, forma e resto), data e observação não mudam.
+export function cashReceiveKey(driverId: string, items: unknown[], receivedOn: string, note: string): string {
+  return JSON.stringify([driverId, items, receivedOn, note]);
+}
+
 const methodIcon = { dinheiro: Banknote, pix: QrCode } as const;
 
 // Uma linha da lista: pedido · cliente, Valor, campo Recebido e forma; abaixo, o aviso de a mais / a menos.
@@ -146,7 +151,7 @@ export function ReceiveForm({ receiving, driver, ledger, startDay, today, busy, 
     if (!receivedOn || receivedOn < startDay || receivedOn > today) { setProblem(cashMessages.earnings_invalid_cash_date); return; }
     const trimmed = note.trim();
     // Valor, forma e resto entram no id: outro valor ou outra forma pede outro id.
-    const fields = JSON.stringify([driver.driverId, items, receivedOn, trimmed]);
+    const fields = cashReceiveKey(driver.driverId, items, receivedOn, trimmed);
     const requestId = attempt?.fields === fields ? attempt.requestId : crypto.randomUUID();
     setAttempt({ fields, requestId });
     setProblem('');
