@@ -12,7 +12,7 @@ import { Chip, StaleNotice, StatCard } from '@/components/earnings/cash-shared';
 import { displayCents } from '@/lib/driver-statement';
 import type { CashCredit, CashDriverRow, CashOverview, CashUnlinked } from '@/lib/earnings/cash-contract';
 import {
-  cashCreditCents, cashDaySelection, cashOpenCents, cashOpenDays, cashReceiveItems, cashRemainingAfter, type CashOpenDay, type CashOpenItem,
+  cashCreditCents, cashDaySelection, cashOpenCents, cashDraftLines, cashOpenDays, cashRemainingAfter, type CashOpenDay, type CashOpenItem,
 } from '@/lib/earnings/cash-open';
 import {
   cashAgeLabel, cashClock, cashCount, cashCreditChip, cashCreditLine, cashCreditNotice, cashDayLabel, cashDayReceivedHint, cashDaysSince,
@@ -161,7 +161,8 @@ function OpenPanel({ driverId, state, selection, busy, onSelect, onClear, onRece
   const days = cashOpenDays(detail.collections);
   const marked = new Set(selection);
   // Só contam as marcadas que continuam em aberto (a conta pode ter sido relida depois de marcar).
-  const items = cashReceiveItems(days, marked);
+  // A barra mostra o que está em aberto nas marcadas (não um valor recebido): cada entrega pelo que falta dela.
+  const items = cashDraftLines(days, marked, {}).map(line => ({ stopKey: line.item.stopKey, cents: line.item.dueCents }));
   const markedCents = items.reduce((sum, item) => sum + item.cents, 0);
   const rest = cashRemainingAfter(days, marked);
   const credit = cashCreditCents(detail);
