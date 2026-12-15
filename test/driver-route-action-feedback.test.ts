@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import { routeActionProblem } from '../src/lib/driver/route-action-feedback.ts';
+import { hasDeliveryOutcome } from '../src/lib/driver/route-lifecycle.ts';
 
 const require = createRequire(import.meta.url);
 const load = require('./support/load-callback.cjs');
@@ -60,7 +61,7 @@ for (const [action, handler] of [['start', 'handleStartRoute'], ['finish', 'hand
     const notices: { title: string; description: string }[] = [];
     const actions = load(page, ['getCompletionPercentage', 'canFinishRoute', handler], {
       route: { status: action === 'start' ? 'dispatched' : 'in_progress', stops: [{ deliveryStatus: 'completed' }] },
-      readOnly: false,
+      readOnly: false, hasDeliveryOutcome,
       routeAction: async () => { throw failure(409, 'earnings_session_revalidating'); },
       startTracking() {}, stopTracking() {}, setIsStarting() {}, isStarting: false,
       toast: (notice: { title: string; description: string }) => notices.push(notice),

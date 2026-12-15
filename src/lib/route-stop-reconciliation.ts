@@ -1,4 +1,5 @@
 import { clearEmptyMunicipalityFields } from './geocoded-municipality.ts';
+import { activeDriverStop } from './driver/runtime-contract.ts';
 import type { PlaceValue } from '@/lib/types';
 import { getStopIdentityKey } from './route-stop-utils.ts';
 
@@ -168,16 +169,19 @@ export function updateStopByIdentity(
   target: Partial<PlaceValue>,
   patch: Partial<PlaceValue>,
 ): { stops: PlaceValue[]; previousStop: PlaceValue; updatedStop: PlaceValue; index: number } {
-  validateStopIdentities(stops, 'A versão atual');
+  // Uma parada desvinculada pode ter o mesmo pedido da sua substituta.
+  // Validamos só as ativas, mas gravamos na posição original para preservar o histórico.
+  validateStopIdentities(stops.filter(activeDriverStop), 'A versão atual');
   const targetKey = getStopIdentityKey(target);
   if (!targetKey) throw new RouteStopNotFoundError('Não foi possível identificar a parada.');
-  const index = stops.findIndex((item) => getStopIdentityKey(item) === targetKey);
+  const index = stops.findIndex((item) => activeDriverStop(item) && getStopIdentityKey(item) === targetKey);
   if (index < 0) throw new RouteStopNotFoundError();
   const previousStop = stops[index];
+  if (target.id && previousStop.id && target.id !== previousStop.id) throw new RouteStopNotFoundError();
   const updatedStop = { ...previousStop, ...patch };
   const next = [...stops];
   next[index] = updatedStop;
-  validateStopIdentities(next, 'A versão atualizada');
+  validateStopIdentities(next.filter(activeDriverStop), 'A versão atualizada');
   return { stops: next, previousStop, updatedStop, index };
 }
 

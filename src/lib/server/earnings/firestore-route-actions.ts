@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { adminDb } from '@/lib/firebase/admin';
 import { factsHash, plannedFingerprint, protectCompletion, sourceStopKey, timestampIso } from '../../../../functions/src/earnings-source-adapter';
 import { getRouteChangeNotificationFingerprint } from '@/lib/route-change-fingerprint';
-import { activeDriverStop } from '@/lib/driver/runtime-contract';
 import { finishReadiness, routeActionLogLine } from '@/lib/driver/route-lifecycle';
 import type { RouteAssistAuthority } from '@/lib/server/driver/authority';
 import { recordBoardWrite } from '@/lib/server/staff/route-board-write';
@@ -166,7 +165,6 @@ export async function performDriverRouteAction(request: Request, uid: string, au
         wentToLocation: visited, completedAt: now,
       } as unknown as Partial<PlaceValue>;
       const mutation = updateStopByIdentity(stops,input.targetStop,driverPatch);
-      if (!activeDriverStop(mutation.previousStop)) return problem('route_stop_changed',409);
       if (authority.bindMedia) {
         const current=factsHash(mutation.previousStop);
         if (confirmationReplay(undefined,digest,input.expectedRevision!,current)!=='new') return problem('route_stop_changed',409);
@@ -260,8 +258,9 @@ export async function performDriverRouteAction(request: Request, uid: string, au
     return Response.json(result.body, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     if (error instanceof Error && ['RouteStopNotFoundError','RouteStructureConflictError'].includes(error.name)) {
-      console.warn(routeActionLogLine({ ...context, httpStatus: 409, code: 'route_stop_changed' }));
-      return Response.json({ code: 'route_stop_changed' }, { status: 409 });
+      const code = error.name === 'RouteStructureConflictError' ? 'route_stop_conflict' : 'route_stop_changed';
+      console.warn(routeActionLogLine({ ...context, httpStatus: 409, code }));
+      return Response.json({ code }, { status: 409 });
     }
     // Sem este log a exceção vira um 503 sem causa nos registros.
     console.error(routeActionLogLine({ ...context, httpStatus: 503, code: 'route_unavailable', error }));

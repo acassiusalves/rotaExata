@@ -6,11 +6,15 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { createRequire } from 'node:module';
 
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8181');
 process.env.FIREBASE_PROJECT_ID='demo-rotaexata-driver';
-const { adminDb:db }=await import('../src/lib/firebase/admin.ts');
-const { performDriverRouteAction }=await import('../src/lib/server/earnings/firestore-route-actions.ts');
+const require=createRequire(import.meta.url);
+const { factsHash }=require('../functions/src/earnings-source-adapter.ts');
+const { serializeDriverRoute }=require('../src/lib/driver/runtime-contract.ts');
+const { adminDb:db }=require('../src/lib/firebase/admin.ts');
+const { performDriverRouteAction }=require('../src/lib/server/earnings/firestore-route-actions.ts');
 assert.ok(db,'Firestore emulator is required');
 after(()=>db.terminate());
 
@@ -98,6 +102,65 @@ test('rota iniciada, confirmada e finalizada pelo app gera evidência de conclus
   await expectResponse(await send(f.driver.id,{action:'finish',routeId:f.ref.id},legacy),200);
   assert.equal((await f.ref.get()).get('status'),'completed');
   assert.equal((await f.evidence.get()).get('completion.kind'),'driver-server-v1');
+});
+
+test('pedido reincluído permite confirmar a rota com foto e finalizar só a partir de 12 de 14',async t=>{
+  const orderNumber='P-TESTE';
+  const archived={...stop('antigo'),orderNumber,unlinkedAt:Timestamp.now(),notes:'Preservar'};
+  const current={...stop('novo'),orderNumber,deliveryStatus:'pending'};
+  const f=await fixture(t,{status:'dispatched',source:'lunna',stops:[archived,current,...stops(0,13)]});
+  const routeId=f.ref.id;
+  const uid=f.driver.id;
+  const media=db.collection('driverDeliveryMedia').doc(randomUUID());
+  const url='/api/driver/media/'+media.id;
+  const receipts=[];
+  t.after(async()=>{
+    const audit=await db.collection('activity_log').where('routeId','==',routeId).get();
+    await Promise.all([media.delete(),...receipts.map(ref=>ref.delete()),...audit.docs.map(doc=>doc.ref.delete())]);
+  });
+  await media.create({uid,routeId,stopKey:'order:p-teste',kind:'delivery',url});
+  await expectResponse(await send(uid,{action:'start',routeId}),200);
+  const initial=await f.ref.get();
+  const visible=serializeDriverRoute(routeId,initial.data(),factsHash).stops;
+  assert.equal(visible.length,14);
+  const command=({id,orderNumber,driverRevision},delivery=false)=>{
+    const requestId=randomUUID();
+    receipts.push(db.doc('driverRouteCommands/'+factsHash([uid,routeId,requestId])));
+    return {action:'confirm',routeId,targetStop:{id,orderNumber},requestId,expectedRevision:driverRevision,
+      media:delivery ? {delivery:media.id}:{},patch:{
+        deliveryStatus:delivery?'completed':'failed',failureReason:delivery?null:'Recusa',wentToLocation:delivery?null:false,
+        payments:delivery?[]:null,deliveredItemIds:delivery?[]:null,photoUrl:delivery?url:null,attemptPhotoUrl:null,
+      }};
+  };
+  for (const item of visible.slice(1,12)) await expectResponse(await send(uid,command(item)),200);
+  const blocked=await expectResponse(await send(uid,{action:'finish',routeId}),409,'route_not_ready');
+  assert.deepEqual([blocked.resolvedStops,blocked.activeStops],[11,14]);
+  const delivery=command(visible[0],true);
+  await expectResponse(await send(uid,{...delivery,expectedRevision:'0'.repeat(64)}),409,'route_stop_changed');
+  await expectResponse(await send(uid,delivery),200);
+  await expectResponse(await send(uid,delivery),200);
+  const saved=await f.ref.get();
+  assert.deepEqual(saved.get('stops')[0],initial.get('stops')[0]);
+  assert.equal(saved.get('stops')[1].photoUrl,url);
+  assert.equal(saved.get('currentStopIndex'),2);
+  assert.equal((await f.driver.get()).get('totalDeliveries'),1);
+  assert.equal((await db.collection('activity_log').where('routeId','==',routeId).get()).size,12);
+  await expectResponse(await send(uid,{action:'finish',routeId}),200);
+  assert.equal((await f.ref.get()).get('status'),'completed');
+  assert.equal((await f.evidence.get()).get('completion.kind'),'driver-server-v1');
+});
+
+test('duplicidade ativa é diferente de uma parada removida e não grava uma confirmação',async t=>{
+  const a={...stop('a'),orderNumber:'P-TESTE'};
+  const f=await fixture(t,{status:'in_progress',stops:[a,{...a,id:'b'}]});
+  const before=await f.ref.get();
+  const command={action:'confirm',routeId:f.ref.id,targetStop:{id:a.id,orderNumber:a.orderNumber},
+    requestId:randomUUID(),expectedRevision:factsHash(a),patch:{
+      deliveryStatus:'failed',failureReason:'Recusa',wentToLocation:false,payments:null,deliveredItemIds:null,
+      photoUrl:null,attemptPhotoUrl:null,
+    }};
+  await expectResponse(await send(f.driver.id,command),409,'route_stop_conflict');
+  assert.deepEqual((await f.ref.get()).updateTime,before.updateTime);
 });
 
 test('rota reaberta pelo painel pode ser finalizada de novo pelo motorista',async t=>{
