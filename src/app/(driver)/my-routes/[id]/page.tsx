@@ -34,6 +34,7 @@ import { useDriverRuntime } from '@/components/driver/driver-runtime';
 import { useDriverResource } from '@/hooks/use-driver-resource';
 import { driverCommand,driverQuery } from '@/lib/driver/runtime-client';
 import { routeActionProblem } from '@/lib/driver/route-action-feedback';
+import { hasDeliveryOutcome } from '@/lib/driver/route-lifecycle';
 import type { DriverRoute,DriverNotice,DriverDeliveryValidation } from '@/lib/driver/runtime-contract';
 import { EarningsRequestError } from '@/components/earnings/earnings-shell';
 import type { PlaceValue, Payment } from '@/lib/types';
@@ -248,9 +249,7 @@ export default function RouteDetailsPage() {
 
   const getCompletionPercentage = () => {
     if (!route || route.stops.length === 0) return 0;
-    const completedCount = route.stops.filter(stop =>
-      stop.deliveryStatus === 'completed' || stop.deliveryStatus === 'failed'
-    ).length;
+    const completedCount = route.stops.filter(stop => hasDeliveryOutcome(stop.deliveryStatus)).length;
     return (completedCount / route.stops.length) * 100;
   };
 
@@ -350,13 +349,17 @@ export default function RouteDetailsPage() {
       setIsConfirmDialogOpen(false);
       setSelectedStop(null);
     } catch (error) {
-      if (error instanceof EarningsRequestError && error.code==='route_stop_changed') {
+      if (error instanceof EarningsRequestError &&
+          (error.code === 'route_stop_changed' || error.code === 'route_stop_conflict')) {
+        detail.refresh();
         setIsConfirmDialogOpen(false);
         setSelectedStop(null);
         toast({
           variant: 'destructive',
-          title: 'Esta parada mudou',
-          description: 'A parada foi removida ou movida enquanto você confirmava. A rota foi atualizada sem recriá-la.',
+          title: 'Confirmação não salva',
+          description: error.code === 'route_stop_conflict'
+            ? 'Há um conflito entre as paradas. Peça à central para revisar a rota.'
+            : 'A parada mudou. Confira os dados na rota e tente de novo se ela ainda estiver pendente.',
         });
         return;
       }
@@ -458,7 +461,7 @@ export default function RouteDetailsPage() {
                   />
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {route.stops.filter(s => s.deliveryStatus === 'completed' || s.deliveryStatus === 'failed').length} de {route.stops.length} entregas processadas
+                  {route.stops.filter(s => hasDeliveryOutcome(s.deliveryStatus)).length} de {route.stops.length} entregas processadas
                   {!canFinishRoute() && ' • Mínimo 80% para finalizar'}
                 </p>
               </div>
@@ -598,7 +601,7 @@ export default function RouteDetailsPage() {
                                         <WhatsAppIcon className="h-4 w-4" />
                                     </Button>
                                  )}
-                                {route.status === 'completed' && stop.deliveryStatus && (
+                                {route.status === 'completed' && hasDeliveryOutcome(stop.deliveryStatus) && (
                                     <Button
                                         size="sm"
                                         variant="outline"
@@ -610,7 +613,7 @@ export default function RouteDetailsPage() {
                                     </Button>
                                 )}
                                 {(route.status === 'in_progress' || route.status === 'dispatched') &&
-                                 !stop.deliveryStatus && (
+                                 !hasDeliveryOutcome(stop.deliveryStatus) && (
                                     <Button
                                         size="sm"
                                         variant="default"
@@ -624,7 +627,7 @@ export default function RouteDetailsPage() {
                                     </Button>
                                 )}
                                 {(route.status === 'in_progress' || route.status === 'dispatched') &&
-                                 stop.deliveryStatus && (
+                                 hasDeliveryOutcome(stop.deliveryStatus) && (
                                     <Button
                                         size="sm"
                                         variant="outline"
@@ -636,7 +639,7 @@ export default function RouteDetailsPage() {
                                     </Button>
                                 )}
                             </div>
-                            {route.status === 'dispatched' && !stop.deliveryStatus && (
+                            {route.status === 'dispatched' && !hasDeliveryOutcome(stop.deliveryStatus) && (
                                 <p id={`start-route-first-${index}`} className="text-right text-xs text-muted-foreground">Inicie a rota para confirmar esta entrega.</p>
                             )}
                         </CardContent>
@@ -672,11 +675,11 @@ export default function RouteDetailsPage() {
             location ? { lat: location.coords.latitude, lng: location.coords.longitude } : null
           }
           existingData={
-            selectedStop.deliveryStatus
+            hasDeliveryOutcome(selectedStop.deliveryStatus)
               ? {
                   photoUrl: selectedStop.photoUrl,
                   notes: selectedStop.driverNotes ?? undefined,
-                  deliveryStatus: selectedStop.deliveryStatus as 'completed' | 'failed' | undefined,
+                  deliveryStatus: selectedStop.deliveryStatus,
                   failureReason: selectedStop.failureReason,
                   wentToLocation: selectedStop.wentToLocation,
                   attemptPhotoUrl: selectedStop.attemptPhotoUrl,

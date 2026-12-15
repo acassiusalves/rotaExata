@@ -2,12 +2,16 @@ import { activeDriverStop } from './runtime-contract.ts';
 
 export type FinishReadiness = { ready: boolean; routeStatus: string | null; activeStops: number; resolvedStops: number };
 
+export function hasDeliveryOutcome(status: unknown): status is 'completed' | 'failed' {
+  return status === 'completed' || status === 'failed';
+}
+
 /** Regra de "Finalizar": rota em andamento com pelo menos 80% das paradas ativas resolvidas. */
 export function finishReadiness(status: unknown, stops: unknown): FinishReadiness {
   const active = (Array.isArray(stops) ? stops : []).filter(activeDriverStop);
   const resolvedStops = active.filter(stop => {
     const outcome = stop && typeof stop === 'object' ? (stop as { deliveryStatus?: unknown }).deliveryStatus : undefined;
-    return outcome === 'completed' || outcome === 'failed';
+    return hasDeliveryOutcome(outcome);
   }).length;
   return {
     ready: status === 'in_progress' && active.length > 0 && resolvedStops * 5 >= active.length * 4,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { finishReadiness, routeActionLogLine } from '../src/lib/driver/route-lifecycle.ts';
+import { finishReadiness, hasDeliveryOutcome, routeActionLogLine } from '../src/lib/driver/route-lifecycle.ts';
 
 const stops = (done: number, open: number, extra: unknown[] = []) => [
   ...Array.from({ length: done }, (_, i) => ({ id: 'd' + i, deliveryStatus: i % 2 ? 'failed' : 'completed' })),
@@ -30,6 +30,14 @@ test('parada desvinculada não conta no total nem como pendência', () => {
 test('parada "pending" ou sem desfecho continua em aberto', () => {
   const result = finishReadiness('in_progress', [{ deliveryStatus: 'pending' }, {}, { deliveryStatus: 'completed' }]);
   assert.deepEqual([result.ready, result.activeStops, result.resolvedStops], [false, 3, 1]);
+});
+
+test('apenas entregas concluídas e falhas têm resultado para edição e finalização', () => {
+  for (const status of ['pending', 'arrived', 'en_route', undefined]) {
+    assert.equal(hasDeliveryOutcome(status), false);
+  }
+  assert.equal(hasDeliveryOutcome('failed'), true);
+  assert.equal(hasDeliveryOutcome('completed'), true);
 });
 
 test('rota sem paradas ativas ou com dados malformados não é finalizável e não quebra', () => {
