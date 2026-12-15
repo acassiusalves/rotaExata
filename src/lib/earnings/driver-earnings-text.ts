@@ -73,6 +73,7 @@ export function driverStopFacts(stop: WeeklyStopResult, adjustedVisit: boolean):
 
 export function driverGoalNote(stop: WeeklyStopResult): string {
   switch (stop.classification) {
+    case 'manual_attempt':
     case 'visited_absent':
     case 'visited_refused': return 'Falha com ida ao local: a taxa é paga, mas conta como falha na meta do bônus.';
     case 'delivered': return 'Conta como realizada na meta do bônus.';

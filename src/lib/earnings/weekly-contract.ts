@@ -23,6 +23,13 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('measure_distances'), weekStart: weekStartSchema, limit: z.number().int().min(1).max(25).default(25) }).strict(),
   z.object({ action: z.literal('set_distance'), weekStart: weekStartSchema, addressKey: addressKeyField, distanceMeters: z.number().int().min(0).max(1000000), reason }).strict(),
   z.object({
+    action: z.literal('set_fee'), weekStart: weekStartSchema, sourceUid, stopKey, reason,
+    mode: z.enum(['replace', 'attempt', 'unconfirmed']),
+    cents: z.number().int().min(0).max(MAX_MANUAL_FEE_CENTS).nullable(),
+    expectedOrder: z.string().min(1).max(100), expectedFee: z.number().int().nonnegative().nullable(),
+    expectedUpdatedAt: z.string().max(64).nullable(),
+  }).strict(),
+  z.object({
     action: z.literal('set_mark'), weekStart: weekStartSchema, sourceUid, stopKey,
     cancelled: z.boolean(), notOrder: z.boolean(), wentToLocation: z.boolean().nullable(),
     // O comando grava a marcação inteira: a taxa manual (R$ 0,00 a R$ 1.000,00) é nula quando o cliente não a envia.
@@ -48,6 +55,9 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
     note: z.string().trim().max(600).nullable().default(null),
   }).strict(),
 ]).superRefine((command, context) => {
+  if (command.action === 'set_fee' && command.mode !== 'replace' && command.cents === 0) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['cents'], message: 'weekly_credit_needs_positive_fee' });
+  }
   if (command.action === 'set_reviews' && command.status === 'disputed' && !command.note) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'weekly_dispute_needs_note' });
   }
@@ -159,6 +169,8 @@ export type WeeklyDriverView = {
   closing: Omit<WeeklyClosingRow, 'statement' | 'driverId'> | null;
   marks: WeeklyMark[];
   advances: WeeklyAdvanceRow[];
+  // Créditos excepcionais indexados pela parada original. Motivos só para o financeiro.
+  credits?: Record<string, Pick<WeeklyMark, 'manualFeeCents' | 'reason' | 'updatedAt'>>;
   // Pagamentos do entregador na semana, inclusive os desfeitos.
   payouts: WeeklyPayoutRow[];
   addresses: WeeklyAddressRow[];
@@ -228,6 +240,8 @@ export function weeklyStopSituation(
     visited_refused: 'Foi ao local, taxa paga',
     failure: stop.unknownVisit ? 'Ida ao local a confirmar' : 'Não foi ao local, sem taxa',
     paid_elsewhere: paidOn ? 'Taxa paga em ' + paidOn : 'Taxa paga em outro fechamento',
+    manual_attempt: 'Frete adicional pela tentativa',
+    manual_open: 'Frete manual sem baixa',
     open: null,
     cancelled: 'Cancelada, fora da conta',
     not_order: 'Não é pedido, sem taxa',
@@ -268,7 +282,7 @@ export function weeklyStopFacts(
       }[stop.classification as string] ?? 'Sem taxa',
     };
   const goal = stop.classification === 'delivered' && stop.payable ? 'Conta como realizada'
-    : stop.classification === 'visited_absent' || stop.classification === 'visited_refused' ? 'Conta como falha (a taxa é paga pela ida ao local)'
+    : stop.classification === 'visited_absent' || stop.classification === 'visited_refused' || stop.classification === 'manual_attempt' ? 'Conta como falha (a taxa é paga pela ida ao local)'
       : stop.classification === 'failure' ? 'Conta como falha'
         : stop.classification === 'paid_elsewhere' ? (stop.status === 'failed' ? 'Conta como falha' : 'Não conta: o pedido já conta na outra parada')
           : 'Não conta';

@@ -2,12 +2,12 @@
 // Lista de pedidos da semana para a conferência com o entregador: filtro pelo status, busca, seleção em lote,
 // linha de resumo por dia e a coluna "Conferência" de cada pedido.
 import { useMemo, useState, type ReactNode } from 'react';
-import { CheckCheck, CircleCheck, CircleDashed, MapPin, MessageCircleWarning, MessageSquare, Search } from 'lucide-react';
+import { CheckCheck, CircleCheck, CircleDashed, MapPin, MessageCircleWarning, MessageSquare, Pencil, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { displayCents } from '@/lib/driver-statement';
-import { foldText, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { foldText, weeklyFeeMode, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { weeklyOutcomeCounts, type WeeklyDriverView, type WeeklyStopReview } from '@/lib/earnings/weekly-contract';
 import type { WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import { km, stopOnDistanceMap, weeklyDayLabel } from './weekly-statement-view';
@@ -49,7 +49,7 @@ function ReviewCell({ review, readOnly, busy, onConfirm }: { review: WeeklyStopR
   </div>;
 }
 
-export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDispute, onShowMap, rowMenu }: {
+export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDispute, onShowMap, onFee, rowMenu }: {
   driver: WeeklyDriverView;
   rule: WeeklyRuleDefinition;
   readOnly: boolean;
@@ -57,6 +57,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
   onReview: (stopKeys: string[], status: 'confirmed' | 'pending') => Promise<boolean>;
   onDispute: (stopKeys: string[]) => void;
   onShowMap: (stop: WeeklyStopResult) => void;
+  onFee: (stop: WeeklyStopResult) => void;
   rowMenu: (stop: WeeklyStopResult) => ReactNode;
 }) {
   const [filter, setFilter] = useState<ReviewFilter>('all');
@@ -129,7 +130,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
             <th className="h-11 px-3 font-medium">Cliente e endereço</th>
             <th className="h-11 w-44 px-3 font-medium">Situação</th>
             <th className="h-11 w-28 px-3 text-right font-medium">Distância</th>
-            <th className="h-11 w-24 px-3 text-right font-medium">Taxa</th>
+            <th className="h-11 w-28 px-3 text-right font-medium">Frete</th>
             <th className="h-11 w-56 px-3 font-medium">Conferência</th>
             <th className="h-11 w-12 px-2"><span className="sr-only">Ações</span></th>
           </tr>
@@ -166,6 +167,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
                 const detail = driver.stopDetails[stop.stopKey];
                 const place = [stop.neighborhood, stop.city].filter(Boolean).join(', ') || 'Endereço sem cidade';
                 const checked = selected.has(stop.stopKey);
+                const fee = stop.payable && stop.feeCents === null ? 'A confirmar' : displayCents(stop.feeCents ?? 0);
                 return <tr key={stop.stopKey} className={'border-b align-top hover:bg-muted/30 ' + (checked ? 'bg-primary/5' : '')}>
                   <td className="px-3 py-3">{!readOnly && <Checkbox checked={checked} onCheckedChange={on => toggle(stop.stopKey, on === true)}
                     aria-label={'Selecionar pedido ' + (stop.orderNumber ?? 'sem número')} />}</td>
@@ -178,14 +180,21 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
                       <span className="whitespace-pre-wrap"><span className="text-foreground">Observação do entregador:</span> {detail.driverNotes}</span>
                     </p>}
                   </td>
-                  <td className="px-3 py-3"><WeeklyStopSituation stop={stop} detail={detail} mark={markOf.get(stop.stopKey) ?? null} readOnly={readOnly} /></td>
+                  <td className="px-3 py-3"><WeeklyStopSituation stop={stop} detail={detail} mark={markOf.get(stop.stopKey) ?? null}
+                    credit={driver.credits?.[stop.stopKey]} readOnly={readOnly} /></td>
                   <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
                     {km(stop.distanceMeters)}
                     {stopOnDistanceMap(stop, rule) && <button type="button" onClick={() => onShowMap(stop)} className="ml-1.5 inline-flex align-middle text-primary"
                       aria-label={'Ver no mapa o trajeto até ' + (stop.orderNumber ?? 'a parada')} title="Ver no mapa"><MapPin className="size-4" aria-hidden="true" /></button>}
                   </td>
                   <td className="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums">
-                    {stop.payable && stop.feeCents === null ? <span className="font-normal text-muted-foreground">a confirmar</span> : displayCents(stop.feeCents ?? 0)}
+                    {!readOnly && weeklyFeeMode(stop) ? <button type="button" aria-haspopup="dialog" disabled={busy}
+                      className="-mr-1 inline-flex min-h-8 items-center gap-1.5 rounded-md px-1 hover:bg-primary/10 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                      aria-label={'Ajustar frete de ' + stop.orderNumber + ' em ' + weeklyDayLabel(stop.routeDate) + ', ' + fee}
+                      title="Ajustar frete" onClick={() => onFee(stop)}>
+                      {fee}<Pencil className="size-3.5 text-primary" aria-hidden="true" />
+                    </button> : fee}
+                    {stop.feeReason === 'manual' && <span className="block text-[11px] text-primary">Manual</span>}
                   </td>
                   <td className="px-3 py-3"><ReviewCell review={reviewOf(stop)} readOnly={readOnly} busy={busy} onConfirm={() => void review([stop.stopKey], 'confirmed')} /></td>
                   <td className="px-2 py-2 text-right">{rowMenu(stop)}</td>

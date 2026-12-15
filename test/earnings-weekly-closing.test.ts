@@ -131,9 +131,11 @@ test('marcações e distâncias sobrepõem a fonte', () => {
 test('leitura da semana calcula ao vivo e marca o extrato provisório quando falta distância', async () => {
   const calls: { name: string; body: Record<string, unknown> }[] = [];
   const view = await readWeeklyWeek(deps(context(), calls), '2026-11-23');
+  const credit = weeklySourceFromRoutes(routes, '2026-11-23')[0].stops[2].creditKey;
+  assert.match(credit!, /^credit:failed:[a-f0-9]{64}$/);
   assert.deepEqual(calls[0], { name: 'rota_earnings_weekly_context', body: {
     p_week_start: '2026-11-23', p_source_uids: ['uid-rafael'],
-    p_stop_keys: ['route-a|id:s1', 'route-a|id:s2', 'route-a|id:s3', 'route-a|id:s4'],
+    p_stop_keys: ['route-a|id:s1', 'route-a|id:s2', 'route-a|id:s3', credit, 'route-a|id:s4'],
     p_address_keys: ['rua 10|75250000', 'rua go-2|74663520', 'rua t-30|74215060'],
   } });
   const driver = view.drivers[0];
@@ -482,6 +484,142 @@ test('endereço sem CEP com taxa manual fecha a semana; sem ela o fechamento é 
   assert.equal(statement.provisional, false);
   assert.equal(statement.totals.feesCents, 1700);
   assert.equal(statement.totals.pendingFees, 0);
+});
+
+// Ajustes de frete. Usa as mesmas leituras por chave e substituição da marcação que a RPC.
+function feeRig(docs: WeeklyRouteDoc[], ctx = pairContext()) {
+  const calls: Call[] = [];
+  const rig = pairDeps(docs, ctx, calls);
+  rig.rpc = async <T>(name: string, body: Record<string, unknown>) => {
+    calls.push({ name, body });
+    if (name === 'rota_earnings_weekly_context') {
+      return { ...ctx, marks: ctx.marks.filter(row => (body.p_stop_keys as string[]).includes(row.stopKey)) } as T;
+    }
+    assert.equal(name, 'rota_earnings_weekly_set_mark');
+    assert.equal(body.p_driver_id, DRIVER_ANA);
+    const key = String(body.p_stop_key);
+    ctx.marks = ctx.marks.filter(mark => mark.stopKey !== key);
+    if (body.p_manual_fee_cents !== null || body.p_went_to_location !== null) {
+      ctx.marks.push(manualMark(key, {
+        manualFeeCents: body.p_manual_fee_cents as number | null, wentToLocation: body.p_went_to_location as boolean | null,
+        reason: String(body.p_reason), updatedAt: new Date(calls.length * 1000).toISOString(),
+      }));
+    }
+    return { status: 'ok' } as T;
+  };
+  return { ctx, calls, read: () => readWeeklyWeek(rig, '2026-11-23'),
+    send: (changes: Record<string, unknown> = {}) => applyWeeklyCommand(rig, 'gestor', weeklyCommandSchema.parse({
+      action: 'set_fee', weekStart: '2026-11-23', sourceUid: 'uid-ana', stopKey: 'route-ana|id:p100',
+      cents: 1200, reason: 'Viagem conferida', mode: 'attempt', expectedOrder: 'P100', expectedFee: 0, expectedUpdatedAt: null,
+      ...changes,
+    })),
+  };
+}
+
+test('frete de uma tentativa com reentrega soma uma vez e a remoção restaura o extrato inicial', async () => {
+  const attempt = anaRoute('2026-11-23', { ...visitedStop, unlinkedAt: '2026-11-23T19:00:00Z' });
+  const delivered = driverRoute('next', 'uid-ana', 'Ana', '2026-11-24', [deliveredStop]);
+  const rig = feeRig([attempt, delivered]);
+  const before = (await rig.read()).drivers[0].statement;
+  const driver = (await rig.send()).drivers[0];
+  const adjusted = driver.statement;
+  assert.equal(adjusted.days[0].stops[0].classification, 'manual_attempt');
+  assert.equal(adjusted.days[0].stops[0].status, 'failed');
+  assert.equal(adjusted.days[0].stops[0].paidElsewhereOn, '2026-11-24');
+  assert.deepEqual(adjusted.days[1], before.days[1]);
+  assert.equal(adjusted.totals.feesCents, before.totals.feesCents + 1200);
+  assert.equal(adjusted.totals.balanceCents, before.totals.balanceCents + 1200);
+  assert.equal(adjusted.totals.failures, 1);
+  assert.equal(adjusted.totals.realized, 1);
+  assert.deepEqual(adjusted.paidOrders, ['P100']);
+  assert.ok(!JSON.stringify(adjusted).includes('Viagem conferida'));
+  const mark = driver.credits!['route-ana|id:p100'];
+  assert.equal(mark.reason, 'Viagem conferida');
+  await assert.rejects(rig.send(), /earnings_weekly_fee_conflict/);
+  const revised = (await rig.send({ expectedFee: 1200, expectedUpdatedAt: mark.updatedAt, cents: 750 })).drivers[0];
+  assert.equal(revised.statement.totals.feesCents, before.totals.feesCents + 750);
+  assert.equal(rig.ctx.marks.length, 1);
+  const cleared = await rig.send({ expectedFee: 750, expectedUpdatedAt: revised.credits!['route-ana|id:p100'].updatedAt, cents: null });
+  assert.deepEqual(cleared.drivers[0].statement, before);
+});
+
+test('tentativa extra de um entregador mantém a taxa principal do outro e não disputa o pedido no banco', async () => {
+  const docs = [anaRoute('2026-11-23', visitedStop), brunoRoute('2026-11-24', deliveredStop)];
+  const rig = feeRig(docs);
+  const view = await rig.send();
+  const ana = pickStop(view, 'uid-ana');
+  assert.equal(ana.stop.feeCents, 1200);
+  assert.equal(ana.stop.paidElsewhereOn, '2026-11-24');
+  assert.deepEqual(ana.driver.statement.paidOrders, []);
+  assert.equal(ana.driver.statement.totals.allowanceCents, 0);
+  assert.equal(ana.driver.statement.totals.failures, 1);
+  assert.deepEqual(pickStop(view, 'uid-bruno').driver.statement.paidOrders, ['P100']);
+  assert.equal(pickStop(view, 'uid-bruno').stop.feeCents, 2200);
+});
+
+test('sem baixa remunera só o frete e não duplica se chegar a confirmação ou houver troca de entregador', async () => {
+  const docs = [anaRoute('2026-11-23', sharedStop({}))];
+  const rig = feeRig(docs);
+  const driver = (await rig.send({ mode: 'unconfirmed', cents: 750 })).drivers[0];
+  const { totals, days, paidOrders } = driver.statement;
+  assert.equal(days[0].stops[0].classification, 'manual_open');
+  assert.equal(days[0].stops[0].status, 'open');
+  assert.equal(totals.open, 1);
+  assert.equal(totals.realized + totals.failures + totals.allowanceCents + totals.bonusCents, 0);
+  assert.equal(totals.balanceCents, 750);
+  assert.deepEqual(paidOrders, ['P100']);
+  docs[0] = anaRoute('2026-11-23', deliveredStop);
+  const late = (await rig.read()).drivers[0];
+  assert.equal(late.statement.totals.feesCents, 2200);
+  assert.equal(late.statement.totals.paid, 1);
+  assert.equal(late.statement.totals.realized, 1);
+  assert.deepEqual(late.credits, {});
+  docs[0] = driverRoute('route-ana', 'uid-bruno', 'Bruno', '2026-11-23', [sharedStop({})]);
+  assert.equal((await rig.read()).drivers[0].statement.totals.feesCents, 0);
+});
+
+test('sem baixa não toma o frete de outra parada, entregador ou semana', async () => {
+  const open = anaRoute('2026-11-23', sharedStop({}));
+  for (const rig of [
+    feeRig([open, brunoRoute('2026-11-24', deliveredStop)]),
+    feeRig([open, driverRoute('b', 'uid-ana', 'Ana', '2026-11-24', [visitedStop])]),
+    feeRig([open], pairContext({ paidBefore: ['P100'] })),
+  ]) {
+    await assert.rejects(rig.send({ mode: 'unconfirmed' }), /earnings_weekly_paid_order_conflict/);
+    assert.equal(rig.ctx.marks.length, 0);
+  }
+});
+
+test('substituir valor preserva a visita, exige reconferência e não vira um adicional se surgir reentrega', async () => {
+  const docs = [anaRoute('2026-11-23', { ...visitedStop, wentToLocation: false })];
+  const saved = manualMark('route-ana|id:p100', { manualFeeCents: null, wentToLocation: true });
+  const rig = feeRig(docs, pairContext({ marks: [saved], reviews: [{
+    stopKey: saved.stopKey, driverId: DRIVER_ANA, status: 'confirmed', classification: 'visited_absent', feeCents: 2200,
+    actorName: 'Operador', note: null, updatedAt: saved.updatedAt,
+  }] }));
+  const driver = (await rig.send({ mode: 'replace', expectedFee: 2200, expectedUpdatedAt: saved.updatedAt, cents: 1500 })).drivers[0];
+  assert.equal(driver.statement.totals.feesCents, 1500);
+  assert.equal(driver.marks[0].wentToLocation, true);
+  assert.equal(driver.reviews[saved.stopKey].status, 'pending');
+  docs.push(brunoRoute('2026-11-24', deliveredStop));
+  const later = await rig.read();
+  assert.equal(pickStop(later, 'uid-ana').stop.feeCents, 0);
+  assert.equal(pickStop(later, 'uid-bruno').stop.feeCents, 2200);
+});
+
+test('frete recusa marcação incompatível, dados desatualizados, semana fechada e valores inválidos', async () => {
+  const docs = [anaRoute('2026-11-23', deliveredStop)];
+  const rig = feeRig(docs);
+  for (const command of [{ mode: 'attempt' }, { mode: 'unconfirmed' }, { expectedOrder: 'P12' }, { expectedFee: 1500 }, { expectedUpdatedAt: 'anterior' }]) {
+    await assert.rejects(rig.send({ mode: 'replace', expectedFee: 2200, ...command }), /earnings_weekly_fee_conflict/);
+  }
+  for (const change of [{ reason: '   ' }, { cents: -1 }, { cents: 0 }, { cents: 1.5 }, { cents: 100001 }]) {
+    assert.throws(() => rig.send(change));
+  }
+  const statement = (await rig.read()).drivers[0].statement;
+  rig.ctx.closings.push({ id: 'closed', status: 'closed', revision: 1, driverId: DRIVER_ANA, statement, updatedAt: '', closedAt: '' });
+  await assert.rejects(rig.send({ mode: 'replace', expectedFee: 2200 }), /earnings_weekly_closed_conflict/);
+  assert.equal(rig.calls.filter(call => call.name === 'rota_earnings_weekly_set_mark').length, 0);
 });
 
 // ---- Maps só onde a taxa depende da distância, dentro do tempo da rota ----

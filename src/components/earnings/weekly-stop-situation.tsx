@@ -25,6 +25,9 @@ function when(iso: string | null) {
 // Avisos que o financeiro precisa resolver antes de fechar: continuam visíveis na linha.
 export function stopAttention(stop: WeeklyStopResult): string[] {
   return [
+    stop.classification === 'paid_elsewhere' ? (stop.paidElsewhereOn ? 'Frete em ' + weeklyDayLabel(stop.paidElsewhereOn) : 'Frete em outro fechamento') : null,
+    stop.classification === 'manual_attempt' ? 'Frete da tentativa' : null,
+    stop.classification === 'manual_open' ? 'Frete sem baixa' : null,
     stop.classification === 'failure' && stop.unknownVisit ? 'Ida ao local a confirmar' : null,
     stop.payable && stop.feeCents === null ? pendingFeeText[stop.feeReason ?? ''] ?? 'Taxa a confirmar' : null,
     stop.distanceNeedsReview ? 'Distância a conferir' : null,
@@ -46,10 +49,11 @@ function Photo({ url, label }: { url: string; label: string }) {
   </a>;
 }
 
-export function WeeklyStopSituation({ stop, detail, mark, readOnly }: {
+export function WeeklyStopSituation({ stop, detail, mark, credit, readOnly }: {
   stop: WeeklyStopResult;
   detail: WeeklyStopDetail | undefined;
   mark: WeeklyMark | null;
+  credit?: Pick<WeeklyMark, 'reason' | 'updatedAt'>;
   readOnly: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -103,10 +107,10 @@ export function WeeklyStopSituation({ stop, detail, mark, readOnly }: {
           <Fact label="Meta do bônus">{facts.goal}</Fact>
         </dl>
 
-        {mark?.reason && <div className="rounded-md border px-3 py-2 text-sm">
-          <p className="text-xs font-medium text-muted-foreground">Ajuste do financeiro{mark.updatedAt ? ' em ' + when(mark.updatedAt) : ''}</p>
-          <p className="mt-0.5 whitespace-pre-wrap">{mark.reason}</p>
-        </div>}
+        {[mark, credit].map((item, index) => item?.reason && <div key={index} className="rounded-md border px-3 py-2 text-sm">
+          <p className="text-xs font-medium text-muted-foreground">{index ? 'Ajuste de frete' : 'Ajuste do financeiro'}{item.updatedAt ? ' em ' + when(item.updatedAt) : ''}</p>
+          <p className="mt-0.5 whitespace-pre-wrap">{item.reason}</p>
+        </div>)}
 
         {detail?.driverNotes && <p className="flex gap-2 rounded-md bg-muted px-3 py-2 text-sm">
           <MessageSquare className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
