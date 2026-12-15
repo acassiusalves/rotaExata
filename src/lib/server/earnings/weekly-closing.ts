@@ -1,5 +1,5 @@
 // Orquestra a semana: rotas do Firestore + marcações, distâncias, adiantamentos e fechamentos do Supabase.
-import { addDays, computeWeeklyStatement, mondayOf, type WeeklyPolicy, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
+import { addDays, claimsOrder, computeWeeklyStatement, mondayOf, weeklyFeeMode, type WeeklyPolicy, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
 import { policyFromRule, WEEKLY_RULE_IN_FORCE_V1, weeklyRuleDefinitionSchema, type WeeklyRuleInForce } from '../../earnings/weekly-rule.ts';
 import type { DriverWallet } from '../../earnings/driver-wallet.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
@@ -9,7 +9,7 @@ import type {
 } from '../../earnings/weekly-contract.ts';
 import type { DistanceAddress, DistanceMeasurement, RouteTrace } from './distance.ts';
 import {
-  applyWeeklyOverrides, routePointFor, stopAddressLine, stopDetailsOf, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver,
+  applyWeeklyOverrides, routePointFor, stopAddressLine, stopDetailsOf, weeklyMarkKeys, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver,
 } from './weekly-source.ts';
 import { EarningsError } from './transport.ts';
 
@@ -82,11 +82,13 @@ function addressReasons(row: WeeklyAddressRow, pinsApart: boolean): WeeklyAddres
 export async function loadWeek(deps: WeeklyDeps, weekStart: string): Promise<LoadedWeek> {
   if (!weekStartSchema.safeParse(weekStart).success) throw new EarningsError(422, 'earnings_invalid_weekly_request');
   const source = weeklySourceFromRoutes(await deps.readRoutes(weekStart), weekStart);
-  const stopKeys = source.flatMap(driver => driver.stops.map(stop => stop.stopKey));
+  const [stopKeys, more] = weeklyMarkKeys(source.flatMap(driver => driver.stops), 5000);
   const addressKeys = [...new Set(source.flatMap(driver => driver.stops.map(stop => stop.addressKey).filter((key): key is string => !!key)))];
-  const context = await deps.rpc<WeeklyContext>('rota_earnings_weekly_context', {
-    p_week_start: weekStart, p_source_uids: source.map(driver => driver.sourceUid), p_stop_keys: stopKeys, p_address_keys: addressKeys,
+  const read = (keys: string[]) => deps.rpc<WeeklyContext>('rota_earnings_weekly_context', {
+    p_week_start: weekStart, p_source_uids: source.map(driver => driver.sourceUid), p_stop_keys: keys, p_address_keys: addressKeys,
   });
+  const context = await read(stopKeys);
+  if (more.length) context.marks = [...context.marks, ...(await read(more)).marks];
   const rule = ruleInForce(context.rule);
   return { weekStart, source, context, rule, policy: policyFromRule(rule.version, rule.definition) };
 }
@@ -104,19 +106,19 @@ function statementFor(loaded: LoadedWeek, driver: WeeklySourceDriver, lostOrders
   }, loaded.policy);
 }
 
-type OrderClaim = { delivered: boolean; routeDate: string; sequence: number; sourceUid: string };
+type OrderClaim = { priority: number; routeDate: string; sequence: number; sourceUid: string };
 
 // Quem fica com o pedido entre os entregadores ao vivo: entregue vence ida ao local, depois a rota mais antiga,
 // a menor posição na rota e, por último, o uid (para o resultado não depender da ordem da fonte).
 function claimBeats(a: OrderClaim, b: OrderClaim): boolean {
-  if (a.delivered !== b.delivered) return a.delivered;
+  if (a.priority !== b.priority) return a.priority > b.priority;
   if (a.routeDate !== b.routeDate) return a.routeDate < b.routeDate;
   if (a.sequence !== b.sequence) return a.sequence < b.sequence;
   return a.sourceUid < b.sourceUid;
 }
 
 function payableStops(statement: WeeklyStatement) {
-  return statement.days.flatMap(day => day.stops).filter(stop => stop.payable && stop.orderKey);
+  return statement.days.flatMap(day => day.stops).filter(claimsOrder);
 }
 
 type FrozenClaim = { paidOn: string | null; ownerUid: string | null; closed: boolean };
@@ -136,7 +138,7 @@ export function liveStatements(loaded: LoadedWeek): Map<string, WeeklyStatement>
     if (uid && closing.status === 'closed') frozenUids.add(uid);
     const paidOn = new Map<string, string>();
     for (const day of Array.isArray(closing.statement.days) ? closing.statement.days : []) {
-      for (const stop of day.stops ?? []) if (stop.payable && stop.orderKey) paidOn.set(stop.orderKey, stop.routeDate);
+      for (const stop of day.stops ?? []) if (claimsOrder(stop)) paidOn.set(stop.orderKey!, stop.routeDate);
     }
     for (const orderKey of Array.isArray(closing.statement.paidOrders) ? closing.statement.paidOrders : []) {
       // O banco não deixa dois donos; se acontecer, o fechamento fechado vence o reaberto (independe da ordem da lista).
@@ -152,7 +154,8 @@ export function liveStatements(loaded: LoadedWeek): Map<string, WeeklyStatement>
   const winners = new Map<string, OrderClaim>();
   for (const [sourceUid, statement] of firstPass) {
     for (const stop of payableStops(statement)) {
-      const claim = { delivered: stop.classification === 'delivered', routeDate: stop.routeDate, sequence: stop.sequence, sourceUid };
+      const priority = stop.status === 'completed' ? 2 : stop.status === 'failed' ? 1 : 0;
+      const claim = { priority, routeDate: stop.routeDate, sequence: stop.sequence, sourceUid };
       const current = winners.get(stop.orderKey!);
       if (!current || claimBeats(claim, current)) winners.set(stop.orderKey!, claim);
     }
@@ -167,11 +170,12 @@ export function liveStatements(loaded: LoadedWeek): Map<string, WeeklyStatement>
       if (claim && claim.ownerUid !== sourceUid) lost.set(orderKey, claim.paidOn);
       else if (!claim && winners.get(orderKey)!.sourceUid !== sourceUid) lost.set(orderKey, winners.get(orderKey)!.routeDate);
     }
-    if (!lost.size) { result.set(sourceUid, statement); continue; }
-    const again = statementFor(loaded, loaded.source.find(item => item.sourceUid === sourceUid)!, lost.keys());
+    const again = lost.size ? statementFor(loaded, loaded.source.find(item => item.sourceUid === sourceUid)!, lost.keys()) : statement;
     for (const stop of again.days.flatMap(day => day.stops)) {
-      if (stop.classification === 'paid_elsewhere' && stop.paidElsewhereOn === null && stop.orderKey && lost.get(stop.orderKey)) {
-        stop.paidElsewhereOn = lost.get(stop.orderKey)!;
+      if (!stop.orderKey || stop.paidElsewhereOn !== null) continue;
+      if (stop.classification === 'paid_elsewhere') stop.paidElsewhereOn = lost.get(stop.orderKey) ?? null;
+      if (stop.classification === 'manual_attempt') {
+        stop.paidElsewhereOn = frozenClaims.get(stop.orderKey)?.paidOn ?? winners.get(stop.orderKey)?.routeDate ?? null;
       }
     }
     result.set(sourceUid, again);
@@ -206,6 +210,7 @@ export function stopReviews(statement: WeeklyStatement, driverId: string | null,
 export function weekView(loaded: LoadedWeek): WeeklyWeekView {
   const { context } = loaded;
   const live = liveStatements(loaded);
+  const markByKey = new Map(context.marks.map(mark => [mark.stopKey, mark]));
   const drivers: WeeklyDriverView[] = loaded.source.map(driver => {
     const mapped = context.drivers.find(item => item.sourceUid === driver.sourceUid);
     const driverId = mapped?.driverId ?? null;
@@ -222,6 +227,12 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
       frozen,
       closing: closing ? closingState as WeeklyDriverView['closing'] : null,
       marks: context.marks.filter(mark => driver.stops.some(stop => stop.stopKey === mark.stopKey)),
+      credits: Object.fromEntries(driver.stops.flatMap(stop => {
+        const mark = stop.creditKey ? markByKey.get(stop.creditKey) : undefined;
+        if (!mark || mark.driverId !== driverId) return [];
+        const { manualFeeCents, updatedAt, reason } = mark;
+        return [[stop.stopKey, { manualFeeCents, updatedAt, reason }]];
+      })),
       advances: context.advances.filter(advance => advance.driverId === driverId),
       payouts: (context.payouts ?? []).filter(payout => payout.driverId === driverId),
       addresses: frozen ? [] : addressRows(driver, live.get(driver.sourceUid), context),
@@ -280,6 +291,46 @@ function driverOf(loaded: LoadedWeek, sourceUid: string) {
   return { source, driverId };
 }
 
+async function setWeeklyFee(deps: WeeklyDeps, loaded: LoadedWeek, command: Extract<WeeklyCommand, { action: 'set_fee' }>) {
+  const { source, driverId } = driverOf(loaded, command.sourceUid);
+  const { context } = loaded;
+  if (context.closings.some(row => row.driverId === driverId && row.status === 'closed')) {
+    throw new EarningsError(409, 'earnings_weekly_closed_conflict');
+  }
+  const live = liveStatements(loaded);
+  const stop = live.get(source.sourceUid)?.days.flatMap(day => day.stops).find(stop => stop.stopKey === command.stopKey);
+  const raw = source.stops.find(item => item.stopKey === command.stopKey);
+  if (!stop || !raw) throw new EarningsError(404, 'earnings_weekly_stop_not_found');
+  const key = command.mode === 'replace' ? raw.stopKey : raw.creditKey;
+  const current = context.marks.find(mark => mark.stopKey === key);
+  if (!key || weeklyFeeMode(stop) !== command.mode || stop.orderKey !== command.expectedOrder
+    || stop.feeCents !== command.expectedFee || (current?.updatedAt ?? null) !== command.expectedUpdatedAt
+    || (current && current.driverId !== driverId) || (command.cents === null && current?.manualFeeCents == null)) {
+    throw new EarningsError(409, 'earnings_weekly_fee_conflict');
+  }
+  // Só a taxa muda. O cliente não controla a marcação da visita, cancelamento ou pedido.
+  const next = {
+    driverId, stopKey: key, cancelled: false, notOrder: false, wentToLocation: current?.wentToLocation ?? null,
+    manualFeeCents: command.cents, reason: command.reason, updatedAt: '',
+  };
+  if (command.mode === 'unconfirmed' && command.cents !== null) {
+    // Inclui a proposta no cálculo entre entregadores antes de gravar. Nunca cadastrar um
+    // crédito sem baixa se outro lançamento já remunera o pedido.
+    const other = [...live.values()].some(statement => payableStops(statement)
+      .some(item => item.stopKey !== stop.stopKey && item.orderKey === stop.orderKey));
+    const marks = [...context.marks.filter(mark => mark.stopKey !== key), next];
+    const proposal = liveStatement({ ...loaded, context: { ...context, marks } }, source);
+    if (other || !proposal.days.some(day => day.stops.some(item => item.stopKey === stop.stopKey && item.classification === 'manual_open'))) {
+      throw new EarningsError(409, 'earnings_weekly_paid_order_conflict');
+    }
+  }
+  await deps.rpc('rota_earnings_weekly_set_mark', {
+    p_driver_id: driverId, p_week_start: command.weekStart, p_stop_key: key, p_cancelled: next.cancelled,
+    p_not_order: next.notOrder, p_went_to_location: next.wentToLocation, p_manual_fee_cents: next.manualFeeCents,
+    p_reason: next.reason,
+  });
+}
+
 export const MEASURE_BUDGET_MS = 25_000;
 
 export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command: WeeklyCommand): Promise<WeeklyWeekView> {
@@ -336,6 +387,9 @@ export async function applyWeeklyCommand(deps: WeeklyDeps, role: string, command
       });
       break;
     }
+    case 'set_fee':
+      await setWeeklyFee(deps, loaded, command);
+      break;
     case 'set_mark': {
       const { source, driverId } = driverOf(loaded, command.sourceUid);
       if (!source.stops.some(stop => stop.stopKey === command.stopKey)) throw new EarningsError(422, 'earnings_invalid_weekly_request');

@@ -18,6 +18,28 @@ const goiania = (id: string, order: string, rua: string, extra: Record<string, u
   ({ id, orderNumber: order, cidade: 'Goiânia', bairro: 'Centro', rua, cep: '74000-000', deliveryStatus: 'completed', ...extra });
 const dist = (rua: string, meters: number) => ({ addressKey: `${rua.toLowerCase()}|74000000`, distanceMeters: meters, status: 'measured' as const, travelMode: 'TWO_WHEELER' as const, cepDivergent: false });
 
+test('prévia do entregador aplica créditos de tentativa e sem baixa sem diária, sem mudar resultados nem criar outro frete principal', () => {
+  const stops = stopsOf([
+    goiania('a', 'P1', 'Rua A', { deliveryStatus: 'failed', wentToLocation: true }),
+    goiania('b', 'P2', 'Rua B', { deliveryStatus: 'pending' }),
+  ]);
+  const marks = stops.map((stop, index) => ({
+    stopKey: stop.creditKey!, cancelled: false, notOrder: false, wentToLocation: null,
+    manualFeeCents: index === 0 ? 1200 : 750,
+  }));
+  const statement = liveStatementFor(WEEK, stops, { ...emptyLive, marks }, rule);
+  assert.deepEqual(statement.days[0].stops.map(stop => [stop.status, stop.classification, stop.feeCents]),
+    [['failed', 'manual_attempt', 1200], ['open', 'manual_open', 750]]);
+  assert.equal(statement.totals.balanceCents, 1950);
+  assert.equal(statement.totals.failures, 1);
+  assert.equal(statement.totals.realized, 0);
+  assert.deepEqual(statement.paidOrders, ['P2']);
+  assert.ok(!JSON.stringify(statement).includes('credit:'));
+  const claimed = liveStatementFor(WEEK, stops, { ...emptyLive, marks, paidElsewhere: ['P1', 'P2'] }, rule);
+  assert.equal(claimed.totals.balanceCents, 1200);
+  assert.deepEqual(claimed.paidOrders, []);
+});
+
 test('prévia: endereço sem distância fica a confirmar e não soma', () => {
   const stops = stopsOf([goiania('a', 'P1', 'Rua A'), goiania('b', 'P2', 'Rua B'), goiania('c', 'P3', 'Rua C')]);
   const statement = liveStatementFor(WEEK, stops, { ...emptyLive, distances: [dist('Rua A', 3000), dist('Rua B', 5000)] }, rule);

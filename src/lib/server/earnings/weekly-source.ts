@@ -1,4 +1,5 @@
 // Converte documentos de rota do Firestore em paradas da semana (puro, sem I/O).
+import { createHash } from 'node:crypto';
 import { sourceStopKey, timestampIso } from '../../../../functions/src/earnings-source-adapter.ts';
 import { cashCentsOf } from '../../earnings/cash.ts';
 import { addDays, addressKey, isRouteDate, orderKeyOf, routeDayFromInstant, type WeeklyStopInput } from '../../earnings/weekly.ts';
@@ -8,6 +9,7 @@ export const WEEKLY_ROUTE_STATUSES = ['dispatched', 'in_progress', 'completed', 
 
 export type WeeklyRouteDoc = { id: string; data: Record<string, unknown> };
 export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 'distanceMeters' | 'distanceNeedsReview' | 'manualFeeCents'> & {
+  creditKey?: string;
   addressKey: string | null;
   street: string | null;
   number: string | null;
@@ -33,6 +35,20 @@ export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 
   cashCents: number;
 };
 export type WeeklySourceDriver = { sourceUid: string; name: string; stops: WeeklySourceStop[] };
+
+// A marcação da parada guarda a correção da tabela. O crédito excepcional tem sua própria
+// marcação auditada, sem "|" (presente em toda chave de parada). Ele expira se a rota mudar
+// de entregador, data, pedido ou resultado. Repetir a operação atualiza a mesma linha.
+function creditKey(uid: string, day: string, key: string, order: string, status: 'open' | 'failed') {
+  const identity = JSON.stringify([uid, day, key, order]);
+  return 'credit:' + status + ':' + createHash('sha256').update(identity).digest('hex');
+}
+
+// Mantém a capacidade original das RPCs mesmo em semanas com muitas tentativas.
+export function weeklyMarkKeys(stops: WeeklySourceStop[], limit: number): [string[], string[]] {
+  const keys = [...new Set(stops.flatMap(stop => stop.creditKey ? [stop.stopKey, stop.creditKey] : [stop.stopKey]))];
+  return [keys.slice(0, limit), keys.slice(limit)];
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -103,8 +119,10 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
       const fallbackKey = order && orderCounts.get(order) === 1 ? 'order:' + order : 'index:' + index;
       const street = text(stop.rua) ?? text(stop.street);
       const cep = text(stop.cep, 20) ?? text(stop.zipCode, 20);
+      const stopKey = route.id + '|' + (sourceStopKey(stop) ?? fallbackKey);
       driver.stops.push({
-        stopKey: route.id + '|' + (sourceStopKey(stop) ?? fallbackKey),
+        stopKey,
+        ...(order && delivery !== 'completed' ? { creditKey: creditKey(driverUid, plannedDay, stopKey, order, delivery) } : {}),
         routeId: route.id,
         routeCode: text(data.code, 40),
         routeDate: plannedDay,
@@ -198,9 +216,10 @@ export function applyWeeklyOverrides(
   const distanceBy = new Map(distances.map(distance => [distance.addressKey, distance]));
   return stops.map(stop => {
     const mark = markBy.get(stop.stopKey);
+    const credit = stop.creditKey ? markBy.get(stop.creditKey) : undefined;
     const distance = stop.addressKey ? distanceBy.get(stop.addressKey) : undefined;
     const {
-      addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
+      creditKey: _creditKey, addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
       customerName: _customer, complement: _complement, driverNotes: _driverNotes,
       lat: _lat, lng: _lng, addressAlert: _alert, addressSeverity: _severity, addressIssues: _issues,
       recordedAt: _recorded, deliveryPhotoUrl: _deliveryPhoto, attemptPhotoUrl: _attemptPhoto, removedFromRouteAt: _removed, cashCents: _cash, ...base
@@ -211,6 +230,7 @@ export function applyWeeklyOverrides(
       cancelled: mark?.cancelled ?? false,
       notOrder: mark?.notOrder ?? false,
       manualFeeCents: mark?.manualFeeCents ?? null,
+      ...(credit?.manualFeeCents != null ? { manualCreditCents: credit.manualFeeCents } : {}),
       distanceMeters: distance?.distanceMeters ?? null,
       distanceNeedsReview: !!distance && (distance.cepDivergent || distance.travelMode === 'DRIVE'),
     };

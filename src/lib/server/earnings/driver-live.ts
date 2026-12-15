@@ -4,7 +4,7 @@
 import { computeWeeklyStatement, mondayOf, orderKeyOf, routeDayFromInstant, type WeeklyStatement } from '../../earnings/weekly.ts';
 import { policyFromRule, type WeeklyRuleInForce } from '../../earnings/weekly-rule.ts';
 import type { WeeklyDriverPage, WeeklyDriverWeek, WeeklyLiveContext } from '../../earnings/weekly-contract.ts';
-import { applyWeeklyOverrides, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceStop } from './weekly-source.ts';
+import { applyWeeklyOverrides, weeklyMarkKeys, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceStop } from './weekly-source.ts';
 import { normalizeDriverPage, readDriverWeekly, type RawDriverPage, type WeeklyRpc } from './weekly-closing.ts';
 
 // A prévia não paga bônus: ele só nasce no fechamento. O resto do cálculo é o mesmo do fechamento.
@@ -97,15 +97,22 @@ export async function readDriverLiveWeek(
   }
   const stops = weeklySourceFromRoutes(routes, weekStart).find(driver => driver.sourceUid === sourceUid)?.stops ?? [];
   const unique = (values: (string | null)[]) => [...new Set(values.filter((value): value is string => !!value))];
+  const [keys, more] = weeklyMarkKeys(stops, 2000);
   const body = {
     p_week_start: weekStart,
-    p_stop_keys: unique(stops.map(stop => stop.stopKey)),
     p_address_keys: unique(stops.map(stop => stop.addressKey)),
     p_order_keys: unique(stops.map(stop => orderKeyOf(stop.orderNumber))),
   };
-  const raw = assist
-    ? await rpc<RawDriverPage & { live?: WeeklyLiveContext }>('rota_earnings_weekly_assist_live', { ...body, p_source_uid: sourceUid })
-    : await rpc<RawDriverPage & { live?: WeeklyLiveContext }>('rota_earnings_weekly_driver_live', body);
+  const read = (p_stop_keys: string[]) => rpc<RawDriverPage & { live?: WeeklyLiveContext }>(
+    assist ? 'rota_earnings_weekly_assist_live' : 'rota_earnings_weekly_driver_live',
+    { ...body, p_stop_keys, ...(assist ? { p_source_uid: sourceUid } : {}) },
+  );
+  const raw = await read(keys);
+  if (more.length && raw.live) {
+    const rest = await read(more);
+    if (!rest.live) return saved();
+    raw.live.marks = [...raw.live.marks, ...rest.live.marks];
+  }
   // O contexto do cálculo nunca vai para a tela.
   const { live, ...rest } = raw;
   const page = normalizeDriverPage(rest);

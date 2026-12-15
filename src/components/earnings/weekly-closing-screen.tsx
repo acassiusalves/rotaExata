@@ -16,26 +16,28 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { earningsMessage } from '@/components/earnings/earnings-shell';
+import { WeeklyFeeDialog } from '@/components/earnings/weekly-fee-dialog';
 import { WeeklyPayoutDialog } from '@/components/earnings/weekly-payout-dialog';
 import { WeeklyRouteDialog } from '@/components/earnings/weekly-route-dialog';
 import { today, weekLabel, WeekPicker } from '@/components/earnings/week-picker';
 import { WeeklyOrdersTable, reviewStamp } from '@/components/earnings/weekly-orders-table';
 import { percent, stopOnDistanceMap, weeklyDayLabel, WeeklyRules } from '@/components/earnings/weekly-statement-view';
 import { displayCents } from '@/lib/driver-statement';
-import { defaultBrlInput, parseBrlInput } from '@/lib/earnings/currency-input';
-import { addDays, foldText, MAX_MANUAL_FEE_CENTS, mondayOf, statementRules, type WeeklyStopResult } from '@/lib/earnings/weekly';
+import { parseBrlInput } from '@/lib/earnings/currency-input';
+import { addDays, foldText, mondayOf, statementRules, weeklyFeeMode, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { policyFromRule, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import {
   activePayout, weeklyPayoutMethodLabel, weeklyPayoutVoidNote,
   type WeeklyAddressReason, type WeeklyAddressRow, type WeeklyCommand, type WeeklyDriverView, type WeeklyPayoutRow, type WeeklyRouteTrace, type WeeklyWeekView,
 } from '@/lib/earnings/weekly-contract';
-import { parseKmToMeters, parseReaisToCents } from '@/lib/earnings/weekly-money';
+import { parseKmToMeters } from '@/lib/earnings/weekly-money';
 
 const endpoint = '/api/financeiro/fechamento-semanal';
 // Devolve true quando o servidor aceitou o comando (a tela já recebeu a semana nova) e false quando deu erro.
 type Send = (command: WeeklyCommand) => Promise<boolean>;
 const weeklyMessages: Record<string, string> = {
   earnings_weekly_paused: 'O fechamento semanal está desligado para esta operação.',
+  earnings_weekly_fee_conflict: 'A parada ou o frete mudou. Atualize a semana e confira o valor antes de tentar novamente.',
   earnings_weekly_closed_conflict: 'Esta semana já foi fechada. Reabra antes de alterar.',
   earnings_weekly_revision_conflict: 'Outra pessoa alterou esta semana. Atualize a tela.',
   earnings_weekly_route_overlap_conflict: 'Há lançamentos por rota nesta semana. Resolva em Pagamentos antes de fechar.',
@@ -135,49 +137,11 @@ function StopMarkForm({ stop, driver, send, busy, onDone }: StopFormProps) {
   </form>;
 }
 
-const manualFeeReasons: readonly string[] = ['missing_distance', 'city_not_in_policy', 'manual'];
-function manualFeeAllowed(stop: WeeklyStopResult) {
-  return stop.payable && !!stop.feeReason && manualFeeReasons.includes(stop.feeReason);
-}
-
-// Taxa digitada pelo financeiro para a parada paga cuja taxa não sai da tabela (ou que já tem taxa manual).
-function ManualFeeForm({ stop, driver, send, busy, onDone }: StopFormProps) {
-  const [problem, setProblem] = useState('');
-  const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
-  const current = mark?.manualFeeCents ?? null;
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const cents = parseReaisToCents(String(data.get('fee')));
-    const reason = String(data.get('reason') ?? '').trim();
-    if (cents === null || cents > MAX_MANUAL_FEE_CENTS) { setProblem('Informe a taxa em reais, de 0,00 a 1.000,00 (exemplo: 17,50).'); return; }
-    if (!reason) { setProblem('Informe o motivo da taxa manual.'); return; }
-    setProblem('');
-    if (busy) return;
-    if (await send(markCommand(driver, stop, { manualFeeCents: cents, reason }))) onDone();
-  }
-  async function remove() {
-    setProblem('');
-    if (busy) return;
-    if (await send(markCommand(driver, stop, { manualFeeCents: null, reason: mark?.reason || 'taxa manual removida' }))) onDone();
-  }
-  return <form key={mark?.updatedAt ?? 'sem-marcacao'} onSubmit={save} noValidate className="flex flex-col gap-3 text-sm">
-    <Input name="fee" inputMode="decimal" aria-label="Taxa manual (R$)" placeholder="Taxa em R$ (ex.: 17,50)" defaultValue={defaultBrlInput(current ?? undefined)} disabled={busy} />
-    <Input name="reason" maxLength={600} aria-label="Motivo da taxa manual" placeholder="Motivo da taxa manual" defaultValue={current !== null ? mark?.reason : ''} disabled={busy} />
-    {problem && <p role="alert" className="text-destructive">{problem}</p>}
-    <DialogFooter className="gap-2">
-      {current !== null && <Button type="button" variant="outline" disabled={busy} onClick={() => void remove()}>Remover taxa manual</Button>}
-      <DialogClose asChild><Button type="button" variant="outline" disabled={busy}>Cancelar</Button></DialogClose>
-      <Button type="submit" disabled={busy}>Salvar taxa</Button>
-    </DialogFooter>
-  </form>;
-}
-
 // Ações do pedido no menu de três pontos da linha: cada opção abre um diálogo com o formulário.
-function StopActionsMenu({ stop, driver, rule, send, busy, readOnly, onShowMap, onDispute, onUndo }: Omit<StopFormProps, 'onDone'> & {
-  rule: WeeklyRuleDefinition; readOnly: boolean; onShowMap: () => void; onDispute: () => void; onUndo: () => void;
+function StopActionsMenu({ stop, driver, rule, send, busy, readOnly, onShowMap, onDispute, onUndo, onFee }: Omit<StopFormProps, 'onDone'> & {
+  rule: WeeklyRuleDefinition; readOnly: boolean; onShowMap: () => void; onDispute: () => void; onUndo: () => void; onFee: () => void;
 }) {
-  const [open, setOpen] = useState<'mark' | 'fee' | 'distance' | null>(null);
+  const [open, setOpen] = useState<'mark' | 'distance' | null>(null);
   const mark = driver.marks.find(item => item.stopKey === stop.stopKey);
   const review = driver.reviews[stop.stopKey];
   const address = driver.addresses.find(row => row.stopKeys.includes(stop.stopKey));
@@ -196,8 +160,8 @@ function StopActionsMenu({ stop, driver, rule, send, busy, readOnly, onShowMap, 
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         {!readOnly && <DropdownMenuItem onSelect={() => setOpen('mark')}><Pencil className="mr-2 size-4" aria-hidden="true" />Ajustar parada{mark ? ' (ajustada)' : ''}</DropdownMenuItem>}
-        {!readOnly && manualFeeAllowed(stop) && <DropdownMenuItem onSelect={() => setOpen('fee')}>
-          <BadgeDollarSign className="mr-2 size-4" aria-hidden="true" />Taxa manual{mark?.manualFeeCents != null ? ' (' + displayCents(mark.manualFeeCents) + ')' : ''}</DropdownMenuItem>}
+        {!readOnly && weeklyFeeMode(stop) && <DropdownMenuItem onSelect={onFee}>
+          <BadgeDollarSign className="mr-2 size-4" aria-hidden="true" />Ajustar frete</DropdownMenuItem>}
         {!readOnly && address && <DropdownMenuItem onSelect={() => setOpen('distance')}><Ruler className="mr-2 size-4" aria-hidden="true" />Digitar distância</DropdownMenuItem>}
         {onMap && <DropdownMenuItem onSelect={onShowMap}><MapIcon className="mr-2 size-4" aria-hidden="true" />Ver no mapa</DropdownMenuItem>}
         {!readOnly && <>
@@ -212,13 +176,6 @@ function StopActionsMenu({ stop, driver, rule, send, busy, readOnly, onShowMap, 
         <DialogHeader><DialogTitle>Ajustar parada {order}</DialogTitle>
           <DialogDescription>Marque se a parada sai da conta ou corrija a ida ao local. O motivo fica no histórico.</DialogDescription></DialogHeader>
         <StopMarkForm stop={stop} driver={driver} send={send} busy={busy} onDone={close} />
-      </DialogContent>
-    </Dialog>
-    <Dialog open={open === 'fee'} onOpenChange={next => { if (!next && !busy) close(); }}>
-      <DialogContent>
-        <DialogHeader><DialogTitle>Taxa manual do pedido {order}</DialogTitle>
-          <DialogDescription>Vale no lugar da tabela para este pedido pago. O motivo fica no histórico.</DialogDescription></DialogHeader>
-        <ManualFeeForm stop={stop} driver={driver} send={send} busy={busy} onDone={close} />
       </DialogContent>
     </Dialog>
     {address && <Dialog open={open === 'distance'} onOpenChange={next => { if (!next && !busy) close(); }}>
@@ -474,6 +431,10 @@ function payoutText(payout: WeeklyPayoutRow) {
 function HistoryPanel({ driver }: { driver: WeeklyDriverView }) {
   const payouts = [...driver.payouts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const stops = new Map(driver.statement.days.flatMap(day => day.stops).map(stop => [stop.stopKey, stop]));
+  const fees = Array.from(stops.values()).flatMap(stop => {
+    const mark = driver.credits?.[stop.stopKey] ?? driver.marks.find(item => item.stopKey === stop.stopKey);
+    return stop.feeReason === 'manual' && mark ? [{ stop, mark }] : [];
+  }).sort((a, b) => b.mark.updatedAt.localeCompare(a.mark.updatedAt));
   const rows = Object.entries(driver.reviews).filter(([, review]) => review.updatedAt)
     .sort(([, a], [, b]) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
   return <div className="space-y-4 p-4 text-sm">
@@ -486,6 +447,15 @@ function HistoryPanel({ driver }: { driver: WeeklyDriverView }) {
         ? <><span className="text-muted-foreground line-through">{payoutText(payout)}</span> <span>{weeklyPayoutVoidNote(payout)}</span></>
         : <span>{payoutText(payout)}</span>}
     </li>)}</ul>}
+    {fees.length > 0 && <section className="space-y-2">
+      <h4 className="font-medium">Fretes ajustados</h4>
+      <ul className="divide-y rounded-md border">{fees.map(({ stop, mark }) => <li key={stop.stopKey}
+        className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2">
+        <span className="min-w-0 break-words">{stop.orderNumber} · {weeklyDayLabel(stop.routeDate)} · <b className="tabular-nums">{displayCents(stop.feeCents ?? 0)}</b>
+          <span className="text-muted-foreground"> · {mark.reason}</span></span>
+        <span className="text-xs text-muted-foreground">{reviewStamp({ actorName: null, updatedAt: mark.updatedAt })}</span>
+      </li>)}</ul>
+    </section>}
     {!rows.length ? <p className="text-muted-foreground">Nenhuma conferência registrada nesta semana.</p> :
       <ul className="divide-y rounded-md border">{rows.map(([key, review]) => <li key={key} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <span><span className="font-mono text-xs">{stops.get(key)?.orderNumber ?? key}</span>
@@ -507,6 +477,7 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState('orders');
   const [mapStop, setMapStop] = useState<{ weekStart: string; stop: WeeklyStopResult } | null>(null);
+  const [feeStop, setFeeStop] = useState<WeeklyStopResult | null>(null);
   const [dispute, setDispute] = useState<string[] | null>(null);
   const loadTrace = useCallback(() => mapStop
     ? request<WeeklyRouteTrace>(endpoint + '/trajeto?week=' + mapStop.weekStart + '&stopKey=' + encodeURIComponent(mapStop.stop.stopKey))
@@ -676,11 +647,12 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
           </div>
           <TabsContent value="orders" className="mt-0">
             <WeeklyOrdersTable key={driver.sourceUid + '|' + driver.statement.weekStart} driver={driver} rule={view.rule.definition} readOnly={readOnly} busy={busy}
+              onFee={stop => { setError(''); setFeeStop(stop); }}
               onReview={(keys, status) => review(keys, status)} onDispute={keys => setDispute(keys)}
               onShowMap={stop => setMapStop({ weekStart: view.weekStart, stop })}
               rowMenu={stop => <StopActionsMenu stop={stop} driver={driver} rule={view.rule.definition} send={send} busy={busy} readOnly={readOnly}
                 onShowMap={() => setMapStop({ weekStart: view.weekStart, stop })} onDispute={() => setDispute([stop.stopKey])}
-                onUndo={() => void review([stop.stopKey], 'pending')} />} />
+                onFee={() => { setError(''); setFeeStop(stop); }} onUndo={() => void review([stop.stopKey], 'pending')} />} />
           </TabsContent>
           <TabsContent value="addresses" className="mt-0"><AddressesPanel driver={driver} send={send} frozen={driver.frozen} busy={busy}
             onShowMap={stop => setMapStop({ weekStart: view.weekStart, stop })} /></TabsContent>
@@ -701,6 +673,8 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
       requestKey={mapStop ? mapStop.weekStart + '|' + mapStop.stop.stopKey : ''}
       title={'Trajeto até ' + (mapStop?.stop.orderNumber ? 'o pedido ' + mapStop.stop.orderNumber : 'a parada')}
       load={loadTrace} formatError={message} policy={weekPolicy} />
+    {feeStop && driver && weekPolicy && !readOnly && <WeeklyFeeDialog stop={feeStop} driver={driver} policy={weekPolicy}
+      busy={busy} error={error} send={send} onDone={() => setFeeStop(null)} />}
     <ReasonDialog open={!!dispute} onOpenChange={open => { if (!open) setDispute(null); }} busy={busy}
       title={dispute && dispute.length > 1 ? `Marcar divergência em ${dispute.length} pedidos` : 'Marcar divergência'}
       description="Registre o que o entregador contestou. O pedido fica com divergência até ser ajustado e conferido de novo, e a semana não fecha enquanto isso."
