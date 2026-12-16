@@ -19,6 +19,7 @@ import { resolveRoutePlanMetrics,type RouteMetrics,type ExistingRoutePlan,type S
 import { getStopIdentityKey } from '@/lib/route-stop-utils';
 import { stopAddressVersion } from '@/lib/stop-address';
 import { RouteStructureConflictError } from '@/lib/route-stop-reconciliation';
+import { RoutePlanBlockedError } from '@/lib/route-plan-batch-conflict-handling';
 import type { OptimizeDeliveryRoutesInput,OptimizeDeliveryRoutesOutput } from '@/ai/flows/optimize-delivery-routes';
 
 type RouteRef={kind:'route';id:string};
@@ -212,13 +213,20 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
       return result;
     } catch(error) {
       if (error instanceof EarningsRequestError && error.status===409) {
+        const transferring=!!input.transferIntents?.length;
         const messages:Record<string,string>={
-          staff_stop_execution_exists:'Esta parada tem visita ou entrega registrada.',
-          staff_order_service_conflict:'O vínculo atual do pedido impede este movimento.',
+          staff_stop_execution_exists:transferring
+            ? 'A parada já tem registro de visita, tentativa, pagamento ou entrega. Ela deve permanecer na rota de origem.'
+            : 'Esta parada tem visita ou entrega registrada.',
+          staff_order_service_conflict:transferring
+            ? 'Confira o vínculo do pedido com a rota de origem na Lunna antes de mover a parada.'
+            : 'O vínculo atual do pedido impede este movimento.',
+          staff_route_service_conflict:'O pedido precisa permanecer no mesmo serviço. Escolha outra rota desse serviço.',
           staff_route_closed:'Esta rota está fechada para alterações.',
           staff_service_closed:'Este serviço está concluído.',
         };
-        throw new RouteStructureConflictError(messages[error.code]);
+        const reason=messages[error.code];
+        throw reason ? new RoutePlanBlockedError(reason) : new RouteStructureConflictError();
       }
       throw error;
     }

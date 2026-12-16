@@ -98,6 +98,7 @@ import type { DropAnimation } from '@dnd-kit/core';
 import {
   arrayMove,
 } from '@dnd-kit/sortable';
+import { RouteStopTransferDialog, type TransferSelection } from '@/components/routes/route-stop-transfer';
 import { RouteTimeline } from '@/components/routes/route-timeline';
 import { useToast } from '@/hooks/use-toast';
 import { commitRoutePoolMove } from '@/components/staff/route-pool-move';
@@ -125,6 +126,7 @@ import {
 } from '@/lib/route-stop-reconciliation';
 import {
   buildRouteStopTransferIntents,
+  routePlanConflictNotice,
   saveRoutePlanBatchWithConflictHandling,
 } from '@/lib/route-plan-batch-conflict-handling';
 import {
@@ -777,14 +779,7 @@ export default function RouteAcompanharPage() {
   livePendingEdits.current = pendingEdits;
   const [isApplyingEdits, setIsApplyingEdits] = React.useState(false);
 
-  // State for transfer dialog
-  const [transferDialogOpen, setTransferDialogOpen] = React.useState(false);
-  const [transferData, setTransferData] = React.useState<{
-    stop: PlaceValue;
-    stopIndex: number;
-    sourceRouteId: string;
-  } | null>(null);
-
+  const [transferData, setTransferData] = React.useState<TransferSelection | null>(null);
 
   // State for Add Service Dialog
   const [isAddServiceDialogOpen, setIsAddServiceDialogOpen] = React.useState(false);
@@ -1095,6 +1090,7 @@ export default function RouteAcompanharPage() {
 
             const routeInfo: RouteInfo = {
               code: routeDoc.code,
+              status: routeDoc.status,
               name: routeDoc.name,
               stops: routeDoc.stops || [],
               encodedPolyline: routeDoc.encodedPolyline || '',
@@ -1186,6 +1182,7 @@ export default function RouteAcompanharPage() {
 
           const routeInfo: RouteInfo = {
             code: routeDoc.code,
+            status: routeDoc.status,
             name: routeDoc.name,
             stops: routeDoc.stops || [],
             encodedPolyline: routeDoc.encodedPolyline || '',
@@ -4368,133 +4365,6 @@ export default function RouteAcompanharPage() {
     toast({ title: 'Ponto excluído!', description: `O ponto foi excluído permanentemente.${hasFirestore ? ' Salvo automaticamente.' : ''}` });
   };
 
-  // Handler to transfer stops between routes with dialog selection
-  const handleTransferStopToAnotherRoute = (stop: PlaceValue, stopIndex: number, sourceRouteId: string) => {
-    setTransferData({ stop, stopIndex, sourceRouteId });
-    setTransferDialogOpen(true);
-  };
-
-  const executeTransferStop = async (targetRouteId: string) => {
-    if (!transferData || !routeData) return;
-
-    const { stop, sourceRouteId } = transferData;
-
-    try {
-      // Find source route
-      const sourceRoute = additionalRoutes.find(r => r.id === sourceRouteId);
-      if (!sourceRoute) {
-        toast({
-          variant: 'destructive',
-          title: 'Erro!',
-          description: 'Rota de origem não encontrada.'
-        });
-        return;
-      }
-
-      // Find target route
-      const targetRoute = additionalRoutes.find(r => r.id === targetRouteId);
-      if (!targetRoute) {
-        toast({
-          variant: 'destructive',
-          title: 'Erro!',
-          description: 'Rota de destino não encontrada.'
-        });
-        return;
-      }
-
-      // Remove from source
-      const newSourceStops = removeStopWithSameIdentity(sourceRoute.data.stops, stop);
-
-      // Add to target
-      if (hasStopWithSameIdentity(targetRoute.data.stops, stop)) {
-        throw new RouteStructureConflictError('A rota de destino já contém esta identidade de parada.');
-      }
-      const newTargetStops = [...targetRoute.data.stops, stop];
-      const stopKey = getStopIdentityKey(stop);
-      if (!stopKey) throw new RouteStructureConflictError('A parada não possui identidade estável.');
-
-      // Recalculate both routes
-      const [newSourceRouteInfo, newTargetRouteInfo] = await Promise.all([
-        newSourceStops.length > 0 ? computeRoute(routeData.origin, newSourceStops) : Promise.resolve(null),
-        computeRoute(routeData.origin, newTargetStops)
-      ]);
-
-      if (!newTargetRouteInfo) {
-        toast({
-          variant: 'destructive',
-          title: 'Erro!',
-          description: 'Não foi possível calcular a rota de destino.'
-        });
-        return;
-      }
-
-      const sourceMetrics: RouteMetrics | undefined = newSourceRouteInfo ? {
-        encodedPolyline: newSourceRouteInfo.encodedPolyline,
-        distanceMeters: newSourceRouteInfo.distanceMeters,
-        duration: newSourceRouteInfo.duration,
-      } : newSourceStops.length === 0 ? {
-        encodedPolyline: '',
-        distanceMeters: 0,
-        duration: '0s',
-      } : undefined;
-      const targetMetrics: RouteMetrics = {
-        encodedPolyline: newTargetRouteInfo.encodedPolyline,
-        distanceMeters: newTargetRouteInfo.distanceMeters,
-        duration: newTargetRouteInfo.duration,
-      };
-      const transferBatch = await saveRoutePlanBatchAtomically({
-        existingPlans: [{
-          routeId: sourceRouteId,
-          baseStops: getPersistedStops(sourceRouteId, sourceRoute.data.stops),
-          plannedStops: newSourceStops,
-          ...(sourceMetrics ? { metrics: sourceMetrics } : {}),
-        }, {
-          routeId: targetRouteId,
-          baseStops: getPersistedStops(targetRouteId, targetRoute.data.stops),
-          plannedStops: newTargetStops,
-          metrics: targetMetrics,
-        }],
-        transferIntents: [{ sourceRouteId, targetRouteId, stopKey }],
-      });
-      const [sourceResult, targetResult] = transferBatch.existingRoutes;
-
-      applySavedRouteResult(sourceRouteId, sourceResult, sourceMetrics);
-      applySavedRouteResult(targetRouteId, targetResult, targetMetrics);
-
-      for (const result of [sourceResult, targetResult]) {
-        try {
-          await notifySavedRouteChanges(result);
-        } catch (notifyError) {
-          console.error('⚠️ [executeTransferStop] Erro ao notificar motorista:', notifyError);
-        }
-      }
-
-      toast({
-        title: 'Parada transferida!',
-        description: 'A parada foi movida com sucesso e as rotas foram atualizadas.'
-      });
-
-      setTransferDialogOpen(false);
-      setTransferData(null);
-
-    } catch (error) {
-      if (error instanceof RouteStructureConflictError) {
-        toast({
-          variant: 'destructive',
-          title: 'A rota mudou durante a edição',
-          description: error.message,
-        });
-        return;
-      }
-      console.error('Erro ao transferir parada:', error);
-      toast({
-        variant: 'destructive',
-        title: 'Erro!',
-        description: 'Não foi possível transferir a parada. Tente novamente.'
-      });
-    }
-  };
-
   const handleShowStopInfo = (stop: PlaceValue, index: number) => {
     setSelectedStopInfo(stop);
     setIsStopInfoDialogOpen(true);
@@ -4757,8 +4627,7 @@ export default function RouteAcompanharPage() {
         addDebugLog('FIRESTORE_ERROR', 'Firestore operation FAILED', { error });
         toast({
           variant: 'destructive',
-          title: 'A rota mudou durante a edição',
-          description: 'Recarregue as rotas e tente aplicar as alterações novamente.',
+          ...routePlanConflictNotice(error),
         });
       },
     });
@@ -4829,8 +4698,7 @@ export default function RouteAcompanharPage() {
       if (error instanceof RouteStructureConflictError) {
         toast({
           variant: 'destructive',
-          title: 'A rota mudou durante a edição',
-          description: 'Recarregue as rotas e tente aplicar as alterações novamente.',
+          ...routePlanConflictNotice(error),
         });
         return;
       }
@@ -4960,6 +4828,13 @@ export default function RouteAcompanharPage() {
 
   // Tabela unificada: rotas principais primeiro, depois as adicionais
   const routesForTable = [...mainRoutes, ...additionalRoutesForTable] as any[];
+  const transferRoutes = routesForTable.flatMap(route => {
+    const id = getExistingRouteId(route.key);
+    if (!id || isClosedPlanningRoute(route.data.status)) return [];
+    const driverName = route.additionalRouteData?.driverInfo?.name ??
+      availableDrivers.find(driver => driver.id === assignedDrivers[route.key])?.name;
+    return [{ id, key: route.key, name: route.name, data: route.data, driverName, pending: hasPendingEdit(route.key) }];
+  });
 
   const handleRefreshDriverLocation = async (driverId: string) => {
     try {
@@ -5171,9 +5046,7 @@ export default function RouteAcompanharPage() {
                                 const isVisible = isAdditionalRoute
                                   ? routeVisibility[routeItem.key] === true
                                   : routeItem.data.visible;
-                                const handleRemove = isAdditionalRoute
-                                  ? (stop: PlaceValue, index: number) => handleTransferStopToAnotherRoute(stop, index, routeItem.key)
-                                  : (stop: PlaceValue, index: number) => handleRemoveFromRouteTimeline(stop, index, routeItem.key);
+                                const transferSource = transferRoutes.find(route => route.key === routeItem.key);
 
                                 // Período para rotas adicionais
                                 const additionalRoutePeriod = routeItem.additionalRouteData?.plannedDate ? (() => {
@@ -5249,7 +5122,11 @@ export default function RouteAcompanharPage() {
                                             const id = String(stop.id ?? stop.placeId ?? "");
                                             if (id) mapApiRef.current?.openStopInfo(id);
                                         }}
-                                        onRemoveFromRoute={handleRemove}
+                                        onTransferStop={transferSource && transferRoutes.some(route => route.id !== transferSource.id)
+                                          ? stop => setTransferData({ stop, sourceRouteId: transferSource.id })
+                                          : undefined}
+                                        onRemoveFromRoute={isAdditionalRoute ? undefined :
+                                          (stop, index) => handleRemoveFromRouteTimeline(stop, index, routeItem.key)}
                                         onDeleteStop={(stop, index) => handleDeleteStopFromTimeline(stop, index, routeItem.key)}
                                         onShowInfo={handleShowStopInfo}
                                         />
@@ -5875,60 +5752,16 @@ export default function RouteAcompanharPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Transfer Stop Dialog */}
-      <Dialog open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
-        <DialogContent className="sm:max-w-[500px]">
-          <DialogHeader>
-            <DialogTitle>Transferir Parada para Outra Rota</DialogTitle>
-            <DialogDescription>
-              Escolha para qual rota você deseja transferir a parada &quot;{transferData?.stop.customerName || transferData?.stop.address}&quot;.
-              Os motoristas de ambas as rotas serão notificados.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>Rotas Disponíveis</Label>
-              <div className="space-y-2 max-h-[300px] overflow-y-auto">
-                {additionalRoutes
-                  .filter(route => route.id !== transferData?.sourceRouteId)
-                  .map((route, idx) => (
-                    <Button
-                      key={route.id}
-                      variant="outline"
-                      className="w-full justify-start text-left h-auto py-3"
-                      onClick={() => executeTransferStop(route.id)}
-                    >
-                      <div className="flex flex-col gap-1 w-full">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold">Rota {additionalRoutes.findIndex(r => r.id === route.id) + 2}</span>
-                          <Badge variant="secondary">{route.data.stops.length} paradas</Badge>
-                        </div>
-                        {route.driverInfo && (
-                          <span className="text-sm text-muted-foreground">
-                            Motorista: {route.driverInfo.name}
-                          </span>
-                        )}
-                        <span className="text-sm text-muted-foreground">
-                          {formatDistance(route.data.distanceMeters)} km • {formatDuration(route.data.duration)}
-                        </span>
-                      </div>
-                    </Button>
-                  ))}
-                {additionalRoutes.filter(route => route.id !== transferData?.sourceRouteId).length === 0 && (
-                  <div className="text-center py-8 text-muted-foreground">
-                    Nenhuma outra rota disponível no período
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="outline">Cancelar</Button>
-            </DialogClose>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {transferData && <RouteStopTransferDialog
+        selection={transferData}
+        routes={transferRoutes}
+        origin={routeData.origin}
+        compute={computeRoute}
+        save={saveRoutePlanBatchAtomically}
+        apply={applySavedRouteResult}
+        notify={notifySavedRouteChanges}
+        onClose={() => setTransferData(null)}
+      />}
 
       {/* Dialog para escolher tipo de atualização de coordenadas */}
       <Dialog open={showCoordinateUpdateDialog} onOpenChange={setShowCoordinateUpdateDialog}>

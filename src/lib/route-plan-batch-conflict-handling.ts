@@ -7,6 +7,14 @@ export type RoutePlanBatchConflictOutcome<Result> =
   | { status: 'saved'; result: Result }
   | { status: 'conflict' };
 
+export class RoutePlanBlockedError extends RouteStructureConflictError {}
+
+export function routePlanConflictNotice(error: RouteStructureConflictError) {
+  return error instanceof RoutePlanBlockedError
+    ? { title: 'Não foi possível aplicar a alteração', description: error.message }
+    : { title: 'A rota mudou durante a edição', description: 'Recarregue as rotas e tente aplicar as alterações novamente.' };
+}
+
 export function buildRouteStopTransferIntents({
   targetRouteKeys,
   pendingEdits,

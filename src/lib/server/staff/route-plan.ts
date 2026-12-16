@@ -14,6 +14,7 @@ import { copyStopAddress,serviceAddressCopies,stopAddressVersion } from '../../s
 import { availableRouteStops,getStopIdentityKey,poolStopKeys,removeStopWithSameIdentity,stopHasExecution } from '../../route-stop-utils.ts';
 import { EarningsError } from '../earnings/transport.ts';
 import { servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
+import { prepareStopTransfers } from './route-transfers.ts';
 
 type Operator=BoardWriteActor & {name:string;sourceUid?:string;scopeId?:string};
 type QueueWrite=(ref:DocumentReference,write:(ref:DocumentReference)=>void)=>void;
@@ -126,14 +127,6 @@ function canonicalServiceStops<T extends {orderNumber?:string}>(stops:T[],servic
       .map(field=>[field,found[0][field]]));
     return {...stop,...facts};
   });
-}
-
-function preserveRemovedExecution(result:SavedRoutePlanBatch) {
-  for (const route of result.existingRoutes) {
-    if (route.removedStops.some(stopHasExecution)) {
-      throw new EarningsError(409,'staff_stop_execution_exists');
-    }
-  }
 }
 
 async function poolRouteState(
@@ -367,7 +360,7 @@ async function canonicalPlan(db:Firestore,tx:Transaction,batch:StaffPlanBatch,by
     }};
   }) as unknown as NewRoutePlan[];
   const plans:RoutePlanBatchInput={existingPlans,newRoutes,transferIntents:batch.transferIntents,serviceLink:batch.serviceLink};
-  return {plans,pool};
+  return {plans,pool,routeDocs,services};
 }
 
 function verifyNewServiceAssignments(
@@ -390,6 +383,7 @@ function verifyNewServiceAssignments(
 
 async function applyDispatchLinks(
   db:Firestore,tx:Transaction,batch:StaffPlanBatch,result:SavedRoutePlanBatch,plans:RoutePlanBatchInput,queueWrite:QueueWrite,
+  transferTargets:Map<string,string>,
 ) {
   const dispatches=[
     ...result.createdRoutes.map((route,index)=>({route,newRoute:plans.newRoutes![index].data,
@@ -433,7 +427,8 @@ async function applyDispatchLinks(
       const orders=await tx.get(db.collection('orders').where('number','in',numbers));
       const linked=orders.docs.filter(order=>order.get('rotaExataServiceId')===serviceId);
       if (linked.length!==numbers.length || new Set(linked.map(order=>order.get('number'))).size!==numbers.length ||
-          linked.some(order=>order.get('rotaExataRouteId') && order.get('rotaExataRouteId')!==route.routeId)) {
+          linked.some(order=>order.get('rotaExataRouteId') && order.get('rotaExataRouteId')!==route.routeId &&
+            transferTargets.get(order.id)!==route.routeId)) {
         throw new EarningsError(409,'staff_order_service_conflict');
       }
       for (const order of linked) {
@@ -642,14 +637,14 @@ export async function applyStaffPlanBatch(db:Firestore,actor:Operator,value:unkn
         writes.push(()=>write(ref));
         changed.push(ref);
       };
-      const {plans,pool}=await canonicalPlan(db,tx,batch,by,queueWrite,visibility);
+      const {plans,pool,routeDocs,services}=await canonicalPlan(db,tx,batch,by,queueWrite,visibility);
       const result=await transactionGateway(db,tx,queueWrite).saveRoutePlanBatchAtomically(plans);
-      preserveRemovedExecution(result);
+      const transferTargets=await prepareStopTransfers(db,tx,plans,result,routeDocs,services,queueWrite);
       if (batch.existingPlans[0]?.addressEdit) {
         await syncEditedServiceAddress(db,tx,batch.existingPlans[0],result.existingRoutes[0],queueWrite,visibility);
       }
       if (batch.unlink) await applyUnlink(db,tx,batch.unlink,result,queueWrite);
-      await applyDispatchLinks(db,tx,batch,result,plans,queueWrite);
+      await applyDispatchLinks(db,tx,batch,result,plans,queueWrite,transferTargets);
       for (const write of writes) write();
       auditStopChanges(db,tx,actor,batch,result);
       for (const route of result.existingRoutes) {

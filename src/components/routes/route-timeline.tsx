@@ -1,7 +1,7 @@
 
 "use client";
 
-import { Home, Trash2, Info, XCircle } from 'lucide-react';
+import { ArrowRightLeft, Home, Trash2, Info, XCircle } from 'lucide-react';
 import * as React from 'react';
 import { PlaceValue } from '@/lib/types';
 import {
@@ -24,6 +24,7 @@ interface SortableStopProps {
   routeKey: string;
   color?: string;
   onStopClick?: (stop: PlaceValue, index: number) => void;
+  onTransferStop?: (stop: PlaceValue) => void;
   onRemoveFromRoute?: (stop: PlaceValue, index: number) => void;
   onDeleteStop?: (stop: PlaceValue, index: number) => void;
   onShowInfo?: (stop: PlaceValue, index: number) => void;
@@ -38,6 +39,7 @@ function SortableStop({
   routeKey,
   color,
   onStopClick,
+  onTransferStop,
   onRemoveFromRoute,
   onDeleteStop,
   onShowInfo,
@@ -145,6 +147,16 @@ function SortableStop({
           onOpenAutoFocus={(e) => e.preventDefault()}
         >
           <div className="flex flex-col">
+            {!readOnly && onTransferStop && <button
+              onClick={() => {
+                setContextMenuOpen(false);
+                onTransferStop(stop);
+              }}
+              className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
+            >
+              <ArrowRightLeft className="mr-2 h-4 w-4" />
+              Transferir parada
+            </button>}
             {!readOnly && onRemoveFromRoute && <button
               onClick={() => {
                 onRemoveFromRoute(stop, index);
@@ -189,6 +201,7 @@ interface RouteTimelineProps {
   color?: string;
   routeKey: string;
   onStopClick?: (stop: PlaceValue, index: number) => void;
+  onTransferStop?: (stop: PlaceValue) => void;
   onRemoveFromRoute?: (stop: PlaceValue, index: number) => void;
   onDeleteStop?: (stop: PlaceValue, index: number) => void;
   onShowInfo?: (stop: PlaceValue, index: number) => void;
@@ -236,6 +249,7 @@ export function RouteTimeline({
   color = '#888888',
   routeKey,
   onStopClick,
+  onTransferStop,
   onRemoveFromRoute,
   onDeleteStop,
   onShowInfo,
@@ -296,6 +310,7 @@ export function RouteTimeline({
               routeKey={routeKey}
               color={color}
               onStopClick={onStopClick}
+              onTransferStop={onTransferStop}
               onRemoveFromRoute={onRemoveFromRoute}
               onDeleteStop={onDeleteStop}
               onShowInfo={onShowInfo}
