@@ -11,10 +11,12 @@ import { MAX_MANUAL_FEE_CENTS, stopFee, weeklyFeeMode, type WeeklyPolicy, type W
 import type { WeeklyCommand, WeeklyDriverView } from '@/lib/earnings/weekly-contract';
 import { parseReaisToCents } from '@/lib/earnings/weekly-money';
 import { weeklyDayLabel } from './weekly-statement-view';
+import { feeSourceLabel } from './weekly-stop-situation';
 
 const options = {
   replace: { label: 'Valor final', reason: 'Correção do valor do frete', save: 'Salvar ajuste' },
   attempt: { label: 'Frete da tentativa', reason: 'Tentativa com ida ao local', save: 'Incluir tentativa' },
+  redelivery: { label: 'Frete da reentrega', reason: 'Nova viagem para concluir a entrega', save: 'Adicionar frete da reentrega' },
   unconfirmed: { label: 'Frete desta parada', reason: 'Entrega confirmada fora do app', save: 'Incluir frete' },
 };
 
@@ -25,12 +27,12 @@ export function WeeklyFeeDialog({ stop, driver, policy, send, busy, error, onDon
   const mode = weeklyFeeMode(stop);
   const existing = mode === 'replace' ? driver.marks.find(mark => mark.stopKey === stop.stopKey) : driver.credits?.[stop.stopKey];
   const manual = existing?.manualFeeCents != null;
-  const suggestion = mode === 'attempt' ? stopFee(stop, policy).cents : mode === 'replace' ? stop.feeCents : null;
+  const suggestion = mode === 'attempt' || mode === 'redelivery' ? stopFee(stop, policy).cents : mode === 'replace' ? stop.feeCents : null;
   const previousReason = manual ? existing.reason : '';
   const [value, setValue] = useState(() => defaultBrlInput(existing?.manualFeeCents ?? suggestion ?? undefined));
   const [reason, setReason] = useState(() => {
     if (previousReason) return mode && previousReason === options[mode].reason ? 'preset' : 'other';
-    return mode === 'unconfirmed' ? '' : 'preset';
+    return mode === 'unconfirmed' || mode === 'redelivery' ? '' : 'preset';
   });
   const [detail, setDetail] = useState(previousReason);
   const [problem, setProblem] = useState('');
@@ -39,19 +41,18 @@ export function WeeklyFeeDialog({ stop, driver, policy, send, busy, error, onDon
   const config = options[mode];
   const cents = parseReaisToCents(value) ?? parseBrlInput(value);
   const valid = cents !== undefined && cents <= MAX_MANUAL_FEE_CENTS && (mode === 'replace' || cents > 0);
-  const others = driver.statement.days.flatMap(day => day.stops)
-    .filter(item => item.stopKey !== stop.stopKey && item.orderKey === stop.orderKey && item.payable);
-  const primary = others.find(item => item.classification !== 'manual_attempt');
+  const related = driver.relatedFees?.[stop.stopKey];
+  const others = related?.items ?? [];
+  const primary = others.find(item => !item.extra);
   const prior = stop.feeCents ?? 0;
   const remaining = others.reduce((total, item) => total + (item.feeCents ?? 0), 0);
   const delta = valid ? cents - prior : 0;
-  const blocked = mode === 'unconfirmed' && (!!primary || stop.classification === 'paid_elsewhere');
-  const related = primary
-    ? 'O pedido já tem ' + (primary.feeCents === null ? 'um frete a confirmar' : displayCents(primary.feeCents)) + ' em ' + weeklyDayLabel(primary.routeDate) + '.'
-    : stop.paidElsewhereOn ? 'A outra parada já tem frete em ' + weeklyDayLabel(stop.paidElsewhereOn) + '.'
-      : 'Atenção ao frete do mesmo pedido em outro fechamento.';
-  const info = blocked ? related + ' Confira o lançamento existente para evitar duplicidade.'
-    : mode === 'attempt' ? related + ' O frete da tentativa é adicional. A falha continua na meta do bônus.'
+  const missingPrimary = mode === 'redelivery' && !primary;
+  const blocked = missingPrimary || (mode === 'unconfirmed' && (!!primary || stop.classification === 'paid_elsewhere'));
+  const info = missingPrimary ? 'Não foi possível identificar o frete principal. Atualize o fechamento e confira o pedido.'
+    : blocked ? 'O pedido já tem frete em outra parada. Confira o lançamento para evitar duplicidade.'
+    : mode === 'redelivery' ? 'Confirme o adicional apenas se houve outra viagem. O valor será somado ao frete principal, sem alterar a diária ou o bônus.'
+    : mode === 'attempt' ? (primary ? '' : 'Confira o frete em outro fechamento. ') + 'O frete da tentativa é adicional. A falha continua na meta do bônus.'
       : mode === 'unconfirmed' ? 'Ajuste só o frete. A entrega continua sem baixa na rota e fora da meta do bônus.'
         : 'O valor substitui o frete desta parada. A distância e os demais pedidos permanecem iguais.';
   async function save(amount: number | null, why: string) {
@@ -61,6 +62,7 @@ export function WeeklyFeeDialog({ stop, driver, policy, send, busy, error, onDon
       action: 'set_fee', weekStart: driver.statement.weekStart, sourceUid: driver.sourceUid,
       stopKey: stop.stopKey, mode, cents: amount, reason: why,
       expectedOrder: stop.orderKey, expectedFee: stop.feeCents, expectedUpdatedAt: existing?.updatedAt ?? null,
+      expectedRelated: related?.version,
     })) onDone();
   }
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -74,11 +76,15 @@ export function WeeklyFeeDialog({ stop, driver, policy, send, busy, error, onDon
   return <Dialog open onOpenChange={open => { if (!open && !busy) onDone(); }}>
     <DialogContent className="max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto rounded-lg">
       <DialogHeader className="text-left">
-        <DialogTitle>Ajustar frete · {stop.orderNumber}</DialogTitle>
+        <DialogTitle>{mode === 'redelivery' ? 'Frete da reentrega' : 'Ajustar frete'} · {stop.orderNumber}</DialogTitle>
         <DialogDescription>{driver.name} · {weeklyDayLabel(stop.routeDate)}{stop.routeCode && ' · ' + stop.routeCode}</DialogDescription>
       </DialogHeader>
-      <form onSubmit={submit} noValidate className="space-y-4 text-sm">
-        <p className="flex gap-2 rounded-lg bg-primary/5 p-3"><Info className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />{info}</p>
+      <form onSubmit={submit} onChange={() => setProblem('')} noValidate className="space-y-4 text-sm">
+        <div className={'space-y-2 rounded-lg p-3 ' + (others.length || blocked ? 'bg-amber-50 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100' : 'bg-primary/5')}>
+          {others.map((fee, index) => <p key={index}><strong>{fee.extra ? 'Adicional' : 'Frete principal'}</strong>
+            <span className="block tabular-nums">{feeSourceLabel(fee)}</span></p>)}
+          <p className="flex gap-2"><Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />{info}</p>
+        </div>
         {!blocked && <>
           <div className="grid gap-3 sm:grid-cols-[9rem_1fr]">
             <label className="flex flex-col gap-1.5 font-medium">{config.label}
@@ -91,7 +97,7 @@ export function WeeklyFeeDialog({ stop, driver, policy, send, busy, error, onDon
             <label className="flex min-w-0 flex-col gap-1.5 font-medium">Motivo
               <select className="h-10 w-full rounded-md border border-input bg-background px-2 font-normal" disabled={busy}
                 value={reason} onChange={event => setReason(event.target.value)}>
-                {mode === 'unconfirmed' && <option value="">Selecione o motivo</option>}
+                {(mode === 'unconfirmed' || mode === 'redelivery') && <option value="">Selecione o motivo</option>}
                 <option value="preset">{config.reason}</option>
                 <option value="other">Outro motivo</option>
               </select>
@@ -100,7 +106,7 @@ export function WeeklyFeeDialog({ stop, driver, policy, send, busy, error, onDon
           {reason === 'other' && <Input aria-label="Descreva o motivo" placeholder="Descreva o motivo" maxLength={600}
             disabled={busy} value={detail} onChange={event => setDetail(event.target.value)} />}
           <div aria-live="polite" className="flex flex-wrap items-center gap-2 tabular-nums">
-            <span className="text-muted-foreground">{mode === 'attempt' && !primary ? 'Nesta parada' : 'Total do pedido'}</span>
+            <span className="text-muted-foreground">{mode === 'attempt' && !primary ? 'Nesta parada' : 'Total de fretes do pedido'}</span>
             {stop.feeCents === null || others.some(item => item.feeCents === null) ? 'A confirmar' : displayCents(prior + remaining)}
             {valid && <><ArrowRight aria-hidden="true" className="size-4" /><strong>{displayCents(cents + remaining)}{others.some(item => item.feeCents === null) && ' + frete a confirmar'}</strong>
               {delta !== 0 && stop.feeCents !== null && <span className="font-medium text-primary">({delta > 0 ? '+' : '−'}{displayCents(Math.abs(delta))})</span>}</>}

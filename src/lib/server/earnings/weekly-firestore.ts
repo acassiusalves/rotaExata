@@ -51,6 +51,9 @@ async function mapsKey() {
 export function weeklyDeps(actor: EarningsActor): WeeklyDeps {
   return {
     readRoutes: readWeeklyRoutes,
+    readFeeSources: (weekStart, orders) => actorRpc(actor, 'rota_earnings_weekly_fee_sources', {
+      p_week_start: weekStart, p_order_keys: orders,
+    }),
     rpc: <T>(name: string, body: Record<string, unknown>) => actorRpc<T>(actor, name, body),
     measure: async address => measureAddressDistance(address, await mapsKey()),
     trace: async address => traceRoute(address, await mapsKey()),

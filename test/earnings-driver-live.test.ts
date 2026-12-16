@@ -18,6 +18,21 @@ const goiania = (id: string, order: string, rua: string, extra: Record<string, u
   ({ id, orderNumber: order, cidade: 'Goiânia', bairro: 'Centro', rua, cep: '74000-000', deliveryStatus: 'completed', ...extra });
 const dist = (rua: string, meters: number) => ({ addressKey: `${rua.toLowerCase()}|74000000`, distanceMeters: meters, status: 'measured' as const, travelMode: 'TWO_WHEELER' as const, cepDivergent: false });
 
+test('prévia da reentrega conserva a entrega, mas credita só o adicional e não duplica o frete anterior', () => {
+  const stops = stopsOf([goiania('a', 'P1', 'Rua A')]);
+  const mark = { stopKey: stops[0].creditKey!, cancelled: false, notOrder: false, wentToLocation: null, manualFeeCents: 1500 };
+  const live = { ...emptyLive, paidElsewhere: ['P1'], marks: [mark], distances: [dist('Rua A', 16359)] };
+  const statement = liveStatementFor(WEEK, stops, live, rule);
+  const stop = statement.days[0].stops[0];
+  assert.equal(stop.status, 'completed');
+  assert.equal(stop.classification, 'manual_redelivery');
+  assert.equal(statement.totals.balanceCents, 1500);
+  assert.equal(statement.totals.daysWorked + statement.totals.realized + statement.totals.failures, 0);
+  assert.deepEqual(statement.paidOrders, []);
+  const failed = stopsOf([goiania('a', 'P1', 'Rua A', { deliveryStatus: 'failed', wentToLocation: true })]);
+  assert.equal(liveStatementFor(WEEK, failed, live, rule).totals.balanceCents, 0);
+});
+
 test('prévia do entregador aplica créditos de tentativa e sem baixa sem diária, sem mudar resultados nem criar outro frete principal', () => {
   const stops = stopsOf([
     goiania('a', 'P1', 'Rua A', { deliveryStatus: 'failed', wentToLocation: true }),
@@ -223,7 +238,9 @@ test('conta do entregador: lê as rotas dele e chama a RPC própria com as chave
   const call = state.calls[0];
   assert.equal(call.name, 'rota_earnings_weekly_driver_live');
   assert.equal(call.body.p_week_start, WEEK);
-  assert.equal((call.body.p_stop_keys as string[]).length, 3);
+  const keys = call.body.p_stop_keys as string[];
+  assert.equal(new Set(keys).size, 5);
+  assert.equal(keys.filter(key => key.startsWith('credit:completed:')).length, 2);
   assert.deepEqual(call.body.p_address_keys, ['rua a|74000000', 'rua c|74000000']);
   assert.deepEqual(call.body.p_order_keys, [orderKeyOf('P1'), orderKeyOf('P2')]);
   assert.equal((call.body.p_order_keys as string[]).length, 2);
@@ -245,7 +262,7 @@ test('rota de outro driverId que chegue na leitura fica de fora', async () => {
   const { state, rpc, deps } = liveRig({ routes });
   await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
   const body = state.calls[0].body;
-  assert.equal((body.p_stop_keys as string[]).length, 1);
+  assert.equal((body.p_stop_keys as string[]).length, 2);
   assert.deepEqual(body.p_address_keys, ['rua a|74000000']);
 });
 
@@ -329,6 +346,6 @@ test('cache separado por entregador', async () => {
   await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-a', assist: false });
   await readDriverLiveWeek(rpc, deps, { sourceUid: 'uid-b', assist: false });
   assert.deepEqual(state.reads, ['uid-a|' + WEEK, 'uid-b|' + WEEK]);
-  assert.equal((state.calls[0].body.p_stop_keys as string[]).length, 1);
-  assert.equal((state.calls[1].body.p_stop_keys as string[]).length, 2);
+  assert.equal((state.calls[0].body.p_stop_keys as string[]).length, 2);
+  assert.equal((state.calls[1].body.p_stop_keys as string[]).length, 4);
 });

@@ -24,10 +24,11 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('set_distance'), weekStart: weekStartSchema, addressKey: addressKeyField, distanceMeters: z.number().int().min(0).max(1000000), reason }).strict(),
   z.object({
     action: z.literal('set_fee'), weekStart: weekStartSchema, sourceUid, stopKey, reason,
-    mode: z.enum(['replace', 'attempt', 'unconfirmed']),
+    mode: z.enum(['replace', 'attempt', 'unconfirmed', 'redelivery']),
     cents: z.number().int().min(0).max(MAX_MANUAL_FEE_CENTS).nullable(),
     expectedOrder: z.string().min(1).max(100), expectedFee: z.number().int().nonnegative().nullable(),
     expectedUpdatedAt: z.string().max(64).nullable(),
+    expectedRelated: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict(),
   z.object({
     action: z.literal('set_mark'), weekStart: weekStartSchema, sourceUid, stopKey,
@@ -57,6 +58,9 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
 ]).superRefine((command, context) => {
   if (command.action === 'set_fee' && command.mode !== 'replace' && command.cents === 0) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['cents'], message: 'weekly_credit_needs_positive_fee' });
+  }
+  if (command.action === 'set_fee' && command.mode === 'redelivery' && command.cents !== null && !command.expectedRelated) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['expectedRelated'], message: 'weekly_redelivery_needs_source' });
   }
   if (command.action === 'set_reviews' && command.status === 'disputed' && !command.note) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'weekly_dispute_needs_note' });
@@ -160,6 +164,11 @@ export type WeeklyStopReview = {
   note: string | null;
 };
 export type WeeklyReviewSummary = { total: number; confirmed: number; pending: number; disputed: number };
+// Somente na conferência financeira. Nunca gravar no extrato compartilhado com o entregador.
+export type WeeklyFeeSource = {
+  driverName: string; routeDate: string; routeCode: string | null; feeCents: number | null; extra: boolean;
+};
+export type WeeklyRelatedFees = { items: WeeklyFeeSource[]; version: string };
 export type WeeklyDriverView = {
   sourceUid: string;
   driverId: string | null;
@@ -171,6 +180,7 @@ export type WeeklyDriverView = {
   advances: WeeklyAdvanceRow[];
   // Créditos excepcionais indexados pela parada original. Motivos só para o financeiro.
   credits?: Record<string, Pick<WeeklyMark, 'manualFeeCents' | 'reason' | 'updatedAt'>>;
+  relatedFees?: Record<string, WeeklyRelatedFees>;
   // Pagamentos do entregador na semana, inclusive os desfeitos.
   payouts: WeeklyPayoutRow[];
   addresses: WeeklyAddressRow[];
@@ -187,6 +197,7 @@ export function activePayout(driver: Pick<WeeklyDriverView, 'payouts' | 'closing
 export type WeeklyWeekView = {
   weekStart: string; weekEnd: string; enabled: boolean; firstWeek: string | null;
   drivers: WeeklyDriverView[]; missingDistances: number;
+  feeHistoryUnavailable?: boolean;
   // Regra usada nesta semana (extratos fechados guardam a versão com que foram calculados).
   rule: WeeklyRuleInForce;
 };
@@ -239,8 +250,9 @@ export function weeklyStopSituation(
     visited_absent: 'Foi ao local, taxa paga',
     visited_refused: 'Foi ao local, taxa paga',
     failure: stop.unknownVisit ? 'Ida ao local a confirmar' : 'Não foi ao local, sem taxa',
-    paid_elsewhere: paidOn ? 'Taxa paga em ' + paidOn : 'Taxa paga em outro fechamento',
+    paid_elsewhere: paidOn ? 'Frete em ' + paidOn : 'Frete contabilizado em outro fechamento',
     manual_attempt: 'Frete adicional pela tentativa',
+    manual_redelivery: 'Frete adicional de reentrega',
     manual_open: 'Frete manual sem baixa',
     open: null,
     cancelled: 'Cancelada, fora da conta',
@@ -274,7 +286,7 @@ export function weeklyStopFacts(
     : {
       cents: null,
       note: {
-        paid_elsewhere: paidOn ? 'Paga na outra parada do mesmo pedido, em ' + paidOn : 'Paga em outro fechamento',
+        paid_elsewhere: paidOn ? 'Frete na outra parada do mesmo pedido em ' + paidOn : 'Frete contabilizado em outro fechamento',
         failure: stop.unknownVisit ? 'Sem taxa até confirmar a ida ao local' : 'Sem taxa: o entregador não foi até o local',
         cancelled: 'Sem taxa: cancelada ou culpa do cliente',
         not_order: 'Sem taxa: não é pedido',
@@ -282,6 +294,7 @@ export function weeklyStopFacts(
       }[stop.classification as string] ?? 'Sem taxa',
     };
   const goal = stop.classification === 'delivered' && stop.payable ? 'Conta como realizada'
+    : stop.classification === 'manual_redelivery' ? 'O adicional de reentrega não altera a meta'
     : stop.classification === 'visited_absent' || stop.classification === 'visited_refused' || stop.classification === 'manual_attempt' ? 'Conta como falha (a taxa é paga pela ida ao local)'
       : stop.classification === 'failure' ? 'Conta como falha'
         : stop.classification === 'paid_elsewhere' ? (stop.status === 'failed' ? 'Conta como falha' : 'Não conta: o pedido já conta na outra parada')

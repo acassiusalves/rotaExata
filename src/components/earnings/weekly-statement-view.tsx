@@ -74,7 +74,7 @@ export function WeeklyRules({ rule = WEEKLY_RULE_V1 }: { rule?: WeeklyRuleDefini
         <li>Ajuda de custo de {displayCents(rule.allowancePerDayCents)} por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
         <li>Bônus de {bonus} por semana quando {Math.round(rule.bonusTargetBasisPoints / 100)}% ou mais das entregas são realizadas. Com menos de {rule.bonusBaseDays} dias trabalhados, o bônus é proporcional ({bonus} ÷ {rule.bonusBaseDays} × dias).</li>
         <li>A ida ao local pode gerar frete mesmo com cliente ausente ou recusa. Toda tentativa que falhou conta como falha para o bônus. Canceladas e paradas sem pedido ficam fora da meta.</li>
-        <li>O cálculo automático atribui um frete por pedido, com prioridade para a entrega concluída. O financeiro pode corrigir o valor, incluir uma tentativa adicional ou lançar frete sem baixa. Créditos extras e sem baixa, por si só, não geram diária nem bônus.</li>
+        <li>O cálculo automático atribui um frete por pedido. Na mesma semana, a entrega concluída tem prioridade. O financeiro pode corrigir o valor, incluir um adicional por tentativa ou reentrega e lançar frete sem baixa. Adicionais e fretes sem baixa não geram diária nem bônus.</li>
       </ul>
   </div>;
 }

@@ -1,11 +1,12 @@
 // Orquestra a semana: rotas do Firestore + marcações, distâncias, adiantamentos e fechamentos do Supabase.
-import { addDays, claimsOrder, computeWeeklyStatement, mondayOf, weeklyFeeMode, type WeeklyPolicy, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
+import { createHash } from 'node:crypto';
+import { addDays, claimsOrder, computeWeeklyStatement, isExtraFee, mondayOf, orderKeyOf, weeklyFeeMode, type WeeklyPolicy, type WeeklyStatement, type WeeklyStopResult } from '../../earnings/weekly.ts';
 import { policyFromRule, WEEKLY_RULE_IN_FORCE_V1, weeklyRuleDefinitionSchema, type WeeklyRuleInForce } from '../../earnings/weekly-rule.ts';
 import type { DriverWallet } from '../../earnings/driver-wallet.ts';
 import { weekStartSchema } from '../../earnings/weekly-contract.ts';
 import type {
   WeeklyAddressReason, WeeklyAddressRow, WeeklyCommand, WeeklyContext, WeeklyDriverPage, WeeklyDriverView, WeeklyDriverWeek, WeeklyReviewSummary, WeeklyRouteTrace,
-  WeeklyStopReview, WeeklyWeekView,
+  WeeklyFeeSource, WeeklyRelatedFees, WeeklyStopReview, WeeklyWeekView,
 } from '../../earnings/weekly-contract.ts';
 import type { DistanceAddress, DistanceMeasurement, RouteTrace } from './distance.ts';
 import {
@@ -14,8 +15,10 @@ import {
 import { EarningsError } from './transport.ts';
 
 export type WeeklyRpc = <T>(name: string, body: Record<string, unknown>) => Promise<T>;
+type FeeRow = WeeklyFeeSource & { orderKey: string; stopKey: string };
 export type WeeklyDeps = {
   readRoutes: (weekStart: string) => Promise<WeeklyRouteDoc[]>;
+  readFeeSources?: (weekStart: string, orders: string[]) => Promise<FeeRow[]>;
   rpc: WeeklyRpc;
   measure: (address: DistanceAddress) => Promise<DistanceMeasurement>;
   // Trajeto com as rotas alternativas, para o diálogo "Ver no mapa".
@@ -174,7 +177,7 @@ export function liveStatements(loaded: LoadedWeek): Map<string, WeeklyStatement>
     for (const stop of again.days.flatMap(day => day.stops)) {
       if (!stop.orderKey || stop.paidElsewhereOn !== null) continue;
       if (stop.classification === 'paid_elsewhere') stop.paidElsewhereOn = lost.get(stop.orderKey) ?? null;
-      if (stop.classification === 'manual_attempt') {
+      if (isExtraFee(stop)) {
         stop.paidElsewhereOn = frozenClaims.get(stop.orderKey)?.paidOn ?? winners.get(stop.orderKey)?.routeDate ?? null;
       }
     }
@@ -207,9 +210,53 @@ export function stopReviews(statement: WeeklyStatement, driverId: string | null,
   return { reviews, summary };
 }
 
-export function weekView(loaded: LoadedWeek): WeeklyWeekView {
+// Origem e valor dos fretes. A reserva do pedido continua em paidBefore.
+async function previousFees(deps: WeeklyDeps, loaded: LoadedWeek, order?: string) {
+  if (!loaded.context.enabled || !deps.readFeeSources) return [];
+  const keys = order ? [order] : [...new Set(loaded.source.flatMap(driver => driver.stops
+    .map(stop => orderKeyOf(stop.orderNumber)).filter((key): key is string => !!key)))];
+  return keys.length ? deps.readFeeSources(loaded.weekStart, keys) : [];
+}
+
+// A mesma lista serve à prévia e à validação do comando. Não inclui a própria parada.
+function relatedFees(loaded: LoadedWeek, live: Map<string, WeeklyStatement>, previous: FeeRow[]) {
+  const byOrder = new Map<string, FeeRow[]>();
+  function add(row: FeeRow) {
+    const rows = byOrder.get(row.orderKey) ?? [];
+    rows.push(row);
+    byOrder.set(row.orderKey, rows);
+  }
+  function collect(statement: WeeklyStatement, driverName: string) {
+    for (const day of statement.days) for (const stop of day.stops) {
+      if (!stop.payable || !stop.orderKey) continue;
+      const { orderKey, stopKey, routeDate, routeCode, feeCents } = stop;
+      add({ orderKey, stopKey, routeDate, routeCode, driverName, feeCents, extra: isExtraFee(stop) });
+    }
+  }
+  previous.forEach(add);
+  for (const [uid, statement] of live) {
+    const name = loaded.context.drivers.find(driver => driver.sourceUid === uid)?.name
+      ?? loaded.source.find(driver => driver.sourceUid === uid)?.name;
+    collect(statement, name ?? 'Entregador sem nome');
+  }
+  for (const closing of loaded.context.closings) {
+    if (closing.status !== 'closed') continue;
+    collect(closing.statement, loaded.context.drivers.find(driver => driver.driverId === closing.driverId)?.name ?? 'Entregador sem nome');
+  }
+  return (stop: WeeklyStopResult): WeeklyRelatedFees | undefined => {
+    const other = byOrder.get(stop.orderKey ?? '')?.filter(row => row.stopKey !== stop.stopKey);
+    if (!other?.length) return;
+    other.sort((a, b) => a.routeDate.localeCompare(b.routeDate) || a.stopKey.localeCompare(b.stopKey));
+    const items = other.map(({ driverName, routeDate, routeCode, feeCents, extra }) => ({ driverName, routeDate, routeCode, feeCents, extra }));
+    const version = createHash('sha256').update(JSON.stringify([other.map(row => row.stopKey), items])).digest('hex');
+    return { items, version };
+  };
+}
+
+export function weekView(loaded: LoadedWeek, previous: FeeRow[] = []): WeeklyWeekView {
   const { context } = loaded;
   const live = liveStatements(loaded);
+  const related = relatedFees(loaded, live, previous);
   const markByKey = new Map(context.marks.map(mark => [mark.stopKey, mark]));
   const drivers: WeeklyDriverView[] = loaded.source.map(driver => {
     const mapped = context.drivers.find(item => item.sourceUid === driver.sourceUid);
@@ -227,6 +274,10 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
       frozen,
       closing: closing ? closingState as WeeklyDriverView['closing'] : null,
       marks: context.marks.filter(mark => driver.stops.some(stop => stop.stopKey === mark.stopKey)),
+      relatedFees: Object.fromEntries(statement.days.flatMap(day => day.stops.flatMap(stop => {
+        const fees = related(stop);
+        return fees ? [[stop.stopKey, fees]] : [];
+      }))),
       credits: Object.fromEntries(driver.stops.flatMap(stop => {
         const mark = stop.creditKey ? markByKey.get(stop.creditKey) : undefined;
         if (!mark || mark.driverId !== driverId) return [];
@@ -249,7 +300,17 @@ export function weekView(loaded: LoadedWeek): WeeklyWeekView {
 }
 
 export async function readWeeklyWeek(deps: WeeklyDeps, weekStart: string): Promise<WeeklyWeekView> {
-  return weekView(await loadWeek(deps, weekStart));
+  const loaded = await loadWeek(deps, weekStart);
+  // Uma falha só no histórico não deve esconder a semana nem sugerir que uma gravação falhou.
+  // A autorização de um novo adicional continua exigindo a origem no servidor.
+  let fees: FeeRow[];
+  try {
+    fees = await previousFees(deps, loaded);
+  } catch (error) {
+    if (!(error instanceof EarningsError) || error.status !== 503) throw error;
+    return { ...weekView(loaded), feeHistoryUnavailable: true };
+  }
+  return weekView(loaded, fees);
 }
 
 // Trajeto da loja até uma parada da semana, com o mesmo destino da medição: o ponto da rota do endereço (primeiro pino
@@ -307,6 +368,13 @@ async function setWeeklyFee(deps: WeeklyDeps, loaded: LoadedWeek, command: Extra
     || stop.feeCents !== command.expectedFee || (current?.updatedAt ?? null) !== command.expectedUpdatedAt
     || (current && current.driverId !== driverId) || (command.cents === null && current?.manualFeeCents == null)) {
     throw new EarningsError(409, 'earnings_weekly_fee_conflict');
+  }
+  if (command.cents !== null && (command.mode === 'redelivery' || command.expectedRelated)) {
+    const related = relatedFees(loaded, live, await previousFees(deps, loaded, stop.orderKey))(stop);
+    if (!related || related.version !== command.expectedRelated
+      || (command.mode === 'redelivery' && !related.items.some(item => !item.extra))) {
+      throw new EarningsError(409, 'earnings_weekly_fee_conflict');
+    }
   }
   // Só a taxa muda. O cliente não controla a marcação da visita, cancelamento ou pedido.
   const next = {

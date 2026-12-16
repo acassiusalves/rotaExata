@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { computeWeeklyStatement } from '../src/lib/earnings/weekly.ts';
+import { computeWeeklyStatement, weeklyFeeMode } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_IN_FORCE_V1, WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
 import { activePayout, weeklyCommandSchema, weeklyPayoutVoidNote, type WeeklyContext, type WeeklyReviewRow } from '../src/lib/earnings/weekly-contract.ts';
 import { applyWeeklyOverrides, routeDayOf, routePointFor, stopAddressLine, stopDetailsOf, weeklyRouteWindow, weeklySourceFromRoutes, type WeeklyRouteDoc } from '../src/lib/server/earnings/weekly-source.ts';
 import { applyWeeklyCommand, MEASURE_BUDGET_MS, readDriverWallet, readDriverWeekly, readWeeklyWeek, traceWeeklyStop, type WeeklyDeps } from '../src/lib/server/earnings/weekly-closing.ts';
+import { EarningsError } from '../src/lib/server/earnings/transport.ts';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000002';
 // 2026-11-24 00:00 em São Paulo = 03:00Z
@@ -131,11 +132,13 @@ test('marcações e distâncias sobrepõem a fonte', () => {
 test('leitura da semana calcula ao vivo e marca o extrato provisório quando falta distância', async () => {
   const calls: { name: string; body: Record<string, unknown> }[] = [];
   const view = await readWeeklyWeek(deps(context(), calls), '2026-11-23');
-  const credit = weeklySourceFromRoutes(routes, '2026-11-23')[0].stops[2].creditKey;
+  const [first, second, credit] = weeklySourceFromRoutes(routes, '2026-11-23')[0].stops.map(stop => stop.creditKey);
+  assert.match(first!, /^credit:completed:[a-f0-9]{64}$/);
+  assert.notEqual(first, second);
   assert.match(credit!, /^credit:failed:[a-f0-9]{64}$/);
   assert.deepEqual(calls[0], { name: 'rota_earnings_weekly_context', body: {
     p_week_start: '2026-11-23', p_source_uids: ['uid-rafael'],
-    p_stop_keys: ['route-a|id:s1', 'route-a|id:s2', 'route-a|id:s3', credit, 'route-a|id:s4'],
+    p_stop_keys: ['route-a|id:s1', first, 'route-a|id:s2', second, 'route-a|id:s3', credit, 'route-a|id:s4'],
     p_address_keys: ['rua 10|75250000', 'rua go-2|74663520', 'rua t-30|74215060'],
   } });
   const driver = view.drivers[0];
@@ -487,9 +490,10 @@ test('endereço sem CEP com taxa manual fecha a semana; sem ela o fechamento é 
 });
 
 // Ajustes de frete. Usa as mesmas leituras por chave e substituição da marcação que a RPC.
-function feeRig(docs: WeeklyRouteDoc[], ctx = pairContext()) {
+function feeRig(docs: WeeklyRouteDoc[], ctx = pairContext(), readFeeSources?: WeeklyDeps['readFeeSources']) {
   const calls: Call[] = [];
   const rig = pairDeps(docs, ctx, calls);
+  rig.readFeeSources = readFeeSources;
   rig.rpc = async <T>(name: string, body: Record<string, unknown>) => {
     calls.push({ name, body });
     if (name === 'rota_earnings_weekly_context') {
@@ -515,6 +519,95 @@ function feeRig(docs: WeeklyRouteDoc[], ctx = pairContext()) {
     })),
   };
 }
+
+test('reentrega com frete na semana anterior permite incluir, revisar e retirar só o adicional', async () => {
+  const old = { orderKey: 'P100', stopKey: 'old|id:p100', routeDate: '2026-11-21', driverName: 'Bruno Costa',
+    routeCode: 'ANTERIOR', feeCents: 1500, extra: false };
+  const docs = [anaRoute('2026-11-23', deliveredStop)];
+  const rig = feeRig(docs, pairContext({ paidBefore: ['P100'], reviews: [{
+    driverId: DRIVER_ANA, stopKey: 'route-ana|id:p100', status: 'confirmed', classification: 'paid_elsewhere', feeCents: 0,
+    note: null, actorName: null, updatedAt: '2026-11-23T08:00:00Z',
+  }] }), async (week, orders) => {
+    assert.equal(week, '2026-11-23');
+    assert.deepEqual(orders, ['P100']);
+    return [old];
+  });
+  const { driver, stop } = pickStop(await rig.read(), 'uid-ana');
+  assert.equal(weeklyFeeMode(stop), 'redelivery');
+  assert.equal(stop.feeCents, 0);
+  const related = driver.relatedFees![stop.stopKey];
+  assert.deepEqual(related.items, [{ routeDate: old.routeDate, driverName: old.driverName, routeCode: old.routeCode, feeCents: 1500, extra: false }]);
+  const command = { mode: 'redelivery', expectedRelated: related.version, cents: 1500 };
+  for (const changes of [{ reason: '   ' }, { cents: 0 }, { expectedRelated: undefined }]) {
+    assert.throws(() => rig.send({ ...command, ...changes }));
+  }
+  old.feeCents = 1200;
+  await assert.rejects(rig.send(command), /earnings_weekly_fee_conflict/);
+  old.feeCents = 1500;
+  await assert.rejects(rig.send({ mode: 'replace' }), /earnings_weekly_fee_conflict/);
+  const adjusted = pickStop(await rig.send(command), 'uid-ana');
+  const { totals, paidOrders } = adjusted.driver.statement;
+  assert.equal(adjusted.stop.status, 'completed');
+  assert.equal(adjusted.stop.classification, 'manual_redelivery');
+  assert.equal(weeklyFeeMode(adjusted.stop), 'redelivery');
+  assert.equal(totals.feesCents, 1500);
+  assert.equal(totals.balanceCents, 1500);
+  assert.equal(totals.realized + totals.failures + totals.allowanceCents + totals.bonusCents, 0);
+  assert.deepEqual(paidOrders, []);
+  assert.equal(adjusted.driver.reviews[stop.stopKey].status, 'pending');
+  assert.equal(adjusted.driver.credits![stop.stopKey].reason, 'Viagem conferida');
+  assert.doesNotMatch(JSON.stringify(adjusted.driver.statement), /Bruno Costa|ANTERIOR|Viagem conferida/);
+  await assert.rejects(rig.send(command), /earnings_weekly_fee_conflict/);
+  const edited = (await rig.send({ ...command, expectedFee: 1500,
+    expectedUpdatedAt: adjusted.driver.credits![stop.stopKey].updatedAt, cents: 1200 })).drivers[0];
+  assert.equal(edited.statement.totals.balanceCents, 1200);
+  assert.equal(rig.ctx.marks.length, 1);
+  const restored = await rig.send({ ...command, expectedFee: 1200,
+    expectedUpdatedAt: edited.credits![stop.stopKey].updatedAt, cents: null });
+  assert.deepEqual(restored.drivers[0].statement, driver.statement);
+});
+
+test('sem histórico a semana permanece visível, mas a reentrega exige a origem e a permissão continua obrigatória', async () => {
+  const docs = [anaRoute('2026-11-23', deliveredStop)];
+  const rig = feeRig(docs, pairContext({ paidBefore: ['P100'] }), async () => {
+    throw new EarningsError(503, 'earnings_unavailable');
+  });
+  const view = await rig.read();
+  assert.equal(view.feeHistoryUnavailable, true);
+  assert.equal(pickStop(view, 'uid-ana').stop.feeCents, 0);
+  await assert.rejects(rig.send({ mode: 'redelivery', expectedRelated: '0'.repeat(64) }), /earnings_unavailable/);
+  assert.equal(rig.ctx.marks.length, 0);
+  const denied = feeRig(docs, pairContext(), async () => { throw new EarningsError(403, 'earnings_access_denied'); });
+  await assert.rejects(denied.read(), /earnings_access_denied/);
+});
+
+test('entregas de dois entregadores mantêm a principal com o primeiro e o adicional separado', async () => {
+  const rig = feeRig([anaRoute('2026-11-24', deliveredStop), brunoRoute('2026-11-23', deliveredStop)]);
+  const { driver, stop } = pickStop(await rig.read(), 'uid-ana');
+  const related = driver.relatedFees![stop.stopKey];
+  assert.equal(related.items[0].driverName, 'Bruno Costa');
+  assert.equal(related.items[0].feeCents, 2200);
+  const view = await rig.send({ mode: 'redelivery', expectedRelated: related.version });
+  assert.deepEqual(pickStop(view, 'uid-ana').driver.statement.paidOrders, []);
+  const bruno = pickStop(view, 'uid-bruno');
+  assert.deepEqual(bruno.driver.statement.paidOrders, ['P100']);
+  assert.equal(bruno.stop.feeCents, 2200);
+  assert.equal(bruno.driver.relatedFees![bruno.stop.stopKey].items[0].extra, true);
+});
+
+test('cancelamento financeiro bloqueia a edição e conserva o frete da outra tentativa', async () => {
+  const cancelled = manualMark('route-ana|id:p100', { cancelled: true, manualFeeCents: null });
+  const docs = [anaRoute('2026-11-23', visitedStop), driverRoute('other', 'uid-ana', 'Ana', '2026-11-24', [visitedStop])];
+  const rig = feeRig(docs, pairContext({ marks: [cancelled] }));
+  const { driver, stop } = pickStop(await rig.read(), 'uid-ana');
+  assert.equal(weeklyFeeMode(stop), null);
+  assert.equal(stop.classification, 'cancelled');
+  assert.equal(stop.feeCents, 0);
+  assert.equal(driver.relatedFees![stop.stopKey].items[0].routeDate, '2026-11-24');
+  assert.equal(driver.statement.totals.feesCents, 2200);
+  await assert.rejects(rig.send(), /earnings_weekly_fee_conflict/);
+  await assert.rejects(rig.send({ mode: 'redelivery', expectedRelated: driver.relatedFees![stop.stopKey].version }), /earnings_weekly_fee_conflict/);
+});
 
 test('frete de uma tentativa com reentrega soma uma vez e a remoção restaura o extrato inicial', async () => {
   const attempt = anaRoute('2026-11-23', { ...visitedStop, unlinkedAt: '2026-11-23T19:00:00Z' });

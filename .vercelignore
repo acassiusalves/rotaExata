@@ -14,6 +14,7 @@ functions/src/*
 !functions/src/push-outcome.ts
 !functions/src/route-reopen.ts
 /scripts/
+/supabase/
 docs/investigations
 docs/superpowers
 firebase-debug.log

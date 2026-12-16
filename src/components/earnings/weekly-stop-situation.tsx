@@ -6,7 +6,7 @@ import { ChevronRight, CircleCheck, CircleDashed, CircleX, ExternalLink, Message
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { displayCents } from '@/lib/driver-statement';
 import { weekdayName, type WeeklyStopResult } from '@/lib/earnings/weekly';
-import { weeklyStopFacts, weeklyStopSituation, type WeeklyMark, type WeeklyStopDetail, type WeeklyStopSituation } from '@/lib/earnings/weekly-contract';
+import { weeklyStopFacts, weeklyStopSituation, type WeeklyFeeSource, type WeeklyMark, type WeeklyStopDetail, type WeeklyStopSituation } from '@/lib/earnings/weekly-contract';
 import { weeklyDayLabel } from './weekly-statement-view';
 
 const badgeTone: Record<WeeklyStopSituation['outcome'], string> = {
@@ -23,9 +23,17 @@ function when(iso: string | null) {
 }
 
 // Avisos que o financeiro precisa resolver antes de fechar: continuam visíveis na linha.
-export function stopAttention(stop: WeeklyStopResult): string[] {
+export function feeSourceLabel(fee: WeeklyFeeSource, compact = false) {
+  return [weeklyDayLabel(fee.routeDate), compact ? fee.driverName.split(' ')[0] : fee.driverName,
+    compact ? null : fee.routeCode, fee.feeCents == null ? 'A confirmar' : displayCents(fee.feeCents)].filter(Boolean).join(' · ');
+}
+
+export function stopAttention(stop: WeeklyStopResult, primary?: WeeklyFeeSource): string[] {
   return [
-    stop.classification === 'paid_elsewhere' ? (stop.paidElsewhereOn ? 'Frete em ' + weeklyDayLabel(stop.paidElsewhereOn) : 'Frete em outro fechamento') : null,
+    stop.cancelled ? 'Cancelada pelo financeiro' : null,
+    stop.classification === 'paid_elsewhere' ? (primary ? 'Frete em ' + feeSourceLabel(primary, true)
+      : stop.paidElsewhereOn ? 'Frete em ' + weeklyDayLabel(stop.paidElsewhereOn) : 'Frete em outro fechamento') : null,
+    stop.classification === 'manual_redelivery' ? 'Adicional de reentrega' : null,
     stop.classification === 'manual_attempt' ? 'Frete da tentativa' : null,
     stop.classification === 'manual_open' ? 'Frete sem baixa' : null,
     stop.classification === 'failure' && stop.unknownVisit ? 'Ida ao local a confirmar' : null,
@@ -49,18 +57,19 @@ function Photo({ url, label }: { url: string; label: string }) {
   </a>;
 }
 
-export function WeeklyStopSituation({ stop, detail, mark, credit, readOnly }: {
+export function WeeklyStopSituation({ stop, detail, mark, credit, related, readOnly }: {
   stop: WeeklyStopResult;
   detail: WeeklyStopDetail | undefined;
   mark: WeeklyMark | null;
   credit?: Pick<WeeklyMark, 'reason' | 'updatedAt'>;
+  related?: WeeklyFeeSource[];
   readOnly: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const situation = weeklyStopSituation(stop);
   const facts = weeklyStopFacts(stop, mark);
   const Icon = badgeIcon[situation.outcome];
-  const attention = stopAttention(stop);
+  const attention = stopAttention(stop, related?.find(fee => !fee.extra));
   const order = stop.orderNumber ?? 'sem número';
   const recorded = when(detail?.recordedAt ?? null);
   const removed = when(detail?.removedFromRouteAt ?? null);
@@ -99,11 +108,14 @@ export function WeeklyStopSituation({ stop, detail, mark, credit, readOnly }: {
             <span className={'font-medium ' + (facts.visit.answer === 'Não informado' ? 'text-amber-700 dark:text-amber-300' : '')}>{facts.visit.answer}</span>
             <span className="block text-xs text-muted-foreground">{facts.visit.source}</span>
           </Fact>}
-          <Fact label="Taxa">
+          <Fact label="Frete desta parada">
             {facts.fee.cents !== null
               ? <><span className="font-medium tabular-nums">{displayCents(facts.fee.cents)}</span> <span className="text-muted-foreground">({facts.fee.note})</span></>
-              : <span className={facts.fee.note.startsWith('A confirmar') ? 'font-medium text-amber-700 dark:text-amber-300' : ''}>{facts.fee.note}</span>}
+              : <span className={facts.fee.note.startsWith('A confirmar') ? 'font-medium text-amber-700 dark:text-amber-300' : ''}>
+                {stop.cancelled ? 'Cancelada pelo financeiro' : stop.classification === 'paid_elsewhere' && related?.some(item => !item.extra) ? 'Frete em outra parada' : facts.fee.note}
+              </span>}
           </Fact>
+          {related?.map((fee, index) => <Fact key={index} label={fee.extra ? 'Adicional' : 'Frete principal'}>{feeSourceLabel(fee)}</Fact>)}
           <Fact label="Meta do bônus">{facts.goal}</Fact>
         </dl>
 

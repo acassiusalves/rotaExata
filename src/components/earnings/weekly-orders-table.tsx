@@ -181,7 +181,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
                     </p>}
                   </td>
                   <td className="px-3 py-3"><WeeklyStopSituation stop={stop} detail={detail} mark={markOf.get(stop.stopKey) ?? null}
-                    credit={driver.credits?.[stop.stopKey]} readOnly={readOnly} /></td>
+                    credit={driver.credits?.[stop.stopKey]} related={driver.relatedFees?.[stop.stopKey]?.items} readOnly={readOnly} /></td>
                   <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
                     {km(stop.distanceMeters)}
                     {stopOnDistanceMap(stop, rule) && <button type="button" onClick={() => onShowMap(stop)} className="ml-1.5 inline-flex align-middle text-primary"
@@ -191,7 +191,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
                     {!readOnly && weeklyFeeMode(stop) ? <button type="button" aria-haspopup="dialog" disabled={busy}
                       className="-mr-1 inline-flex min-h-8 items-center gap-1.5 rounded-md px-1 hover:bg-primary/10 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                       aria-label={'Ajustar frete de ' + stop.orderNumber + ' em ' + weeklyDayLabel(stop.routeDate) + ', ' + fee}
-                      title="Ajustar frete" onClick={() => onFee(stop)}>
+                      title={weeklyFeeMode(stop) === 'redelivery' ? 'Ajustar frete da reentrega' : 'Ajustar frete'} onClick={() => onFee(stop)}>
                       {fee}<Pencil className="size-3.5 text-primary" aria-hidden="true" />
                     </button> : fee}
                     {stop.feeReason === 'manual' && <span className="block text-[11px] text-primary">Manual</span>}

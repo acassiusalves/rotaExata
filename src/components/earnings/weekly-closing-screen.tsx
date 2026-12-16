@@ -48,7 +48,7 @@ const weeklyMessages: Record<string, string> = {
   earnings_weekly_review_incomplete: 'Ainda há pedidos a conferir ou com divergência. Confira todos com o entregador antes de fechar.',
   earnings_weekly_rule_changed_conflict: 'As regras de ganhos mudaram para esta semana. Atualize a tela e confira os valores antes de fechar.',
   earnings_weekly_rule_invalid: 'As regras de ganhos desta semana estão com um problema. Confira a página Regras de ganhos.',
-  earnings_weekly_paid_order_conflict: 'Um pedido deste extrato já foi pago em outro fechamento (outro entregador ou outra semana). Atualize a tela e confira o extrato antes de fechar.',
+  earnings_weekly_paid_order_conflict: 'Um pedido deste extrato já tem frete em outro fechamento (outro entregador ou outra semana). Atualize a tela e confira o extrato antes de fechar.',
   earnings_weekly_paid_conflict: 'Esta semana já tem pagamento registrado. Desfaça o pagamento antes de reabrir ou de registrar outro.',
   earnings_weekly_not_closed_conflict: 'Só dá para registrar pagamento de semana fechada.',
   earnings_invalid_weekly_payout_balance: 'O saldo desta semana é zero ou negativo: não há o que pagar.',
@@ -161,7 +161,8 @@ function StopActionsMenu({ stop, driver, rule, send, busy, readOnly, onShowMap, 
       <DropdownMenuContent align="end" className="w-56">
         {!readOnly && <DropdownMenuItem onSelect={() => setOpen('mark')}><Pencil className="mr-2 size-4" aria-hidden="true" />Ajustar parada{mark ? ' (ajustada)' : ''}</DropdownMenuItem>}
         {!readOnly && weeklyFeeMode(stop) && <DropdownMenuItem onSelect={onFee}>
-          <BadgeDollarSign className="mr-2 size-4" aria-hidden="true" />Ajustar frete</DropdownMenuItem>}
+          <BadgeDollarSign className="mr-2 size-4" aria-hidden="true" />
+          {weeklyFeeMode(stop) === 'redelivery' ? 'Frete da reentrega' : 'Ajustar frete'}</DropdownMenuItem>}
         {!readOnly && address && <DropdownMenuItem onSelect={() => setOpen('distance')}><Ruler className="mr-2 size-4" aria-hidden="true" />Digitar distância</DropdownMenuItem>}
         {onMap && <DropdownMenuItem onSelect={onShowMap}><MapIcon className="mr-2 size-4" aria-hidden="true" />Ver no mapa</DropdownMenuItem>}
         {!readOnly && <>
@@ -558,6 +559,9 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
     {view && !view.enabled && <p className="rounded-lg border bg-card p-5 text-sm">O fechamento semanal está desligado para esta operação.</p>}
 
     {view?.enabled && <>
+      {view.feeHistoryUnavailable && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+        Não foi possível consultar os fretes de outras semanas. Atualize a tela antes de incluir um adicional.
+      </p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold">Entregadores da semana</h3>

@@ -39,7 +39,7 @@ export type WeeklySourceDriver = { sourceUid: string; name: string; stops: Weekl
 // A marcação da parada guarda a correção da tabela. O crédito excepcional tem sua própria
 // marcação auditada, sem "|" (presente em toda chave de parada). Ele expira se a rota mudar
 // de entregador, data, pedido ou resultado. Repetir a operação atualiza a mesma linha.
-function creditKey(uid: string, day: string, key: string, order: string, status: 'open' | 'failed') {
+function creditKey(uid: string, day: string, key: string, order: string, status: WeeklyStopInput['status']) {
   const identity = JSON.stringify([uid, day, key, order]);
   return 'credit:' + status + ':' + createHash('sha256').update(identity).digest('hex');
 }
@@ -122,7 +122,7 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
       const stopKey = route.id + '|' + (sourceStopKey(stop) ?? fallbackKey);
       driver.stops.push({
         stopKey,
-        ...(order && delivery !== 'completed' ? { creditKey: creditKey(driverUid, plannedDay, stopKey, order, delivery) } : {}),
+        ...(order ? { creditKey: creditKey(driverUid, plannedDay, stopKey, order, delivery) } : {}),
         routeId: route.id,
         routeCode: text(data.code, 40),
         routeDate: plannedDay,
