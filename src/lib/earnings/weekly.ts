@@ -57,7 +57,7 @@ export type WeeklyStopInput = {
   distanceNeedsReview: boolean;
   // Taxa digitada pelo financeiro para a parada (centavos, 0 a MAX_MANUAL_FEE_CENTS); vale só para parada paga.
   manualFeeCents?: number | null;
-  // Autorização específica para uma tentativa adicional ou para uma parada sem baixa.
+  // Autorização específica para uma viagem adicional ou para uma parada sem baixa.
   // Uma correção anterior da tabela nunca autoriza outra taxa por conta própria.
   manualCreditCents?: number | null;
 };
@@ -75,7 +75,7 @@ export type WeeklyInput = {
 
 export type WeeklyClassification =
   | 'delivered' | 'visited_absent' | 'visited_refused' | 'failure'
-  | 'paid_elsewhere' | 'open' | 'cancelled' | 'not_order' | 'manual_attempt' | 'manual_open';
+  | 'paid_elsewhere' | 'open' | 'cancelled' | 'not_order' | 'manual_attempt' | 'manual_redelivery' | 'manual_open';
 
 export type WeeklyFeeReason = 'fixed_city' | 'distance_band' | 'missing_distance' | 'city_not_in_policy' | 'manual';
 
@@ -231,21 +231,26 @@ export function stopFee(
 
 type Draft = WeeklyStopResult;
 
-// A tentativa adicional remunera aquela viagem e não disputa a taxa principal do pedido.
+// Cada adicional remunera somente aquela viagem, sem disputar o frete principal.
+export function isExtraFee(stop: Pick<WeeklyStopResult, 'classification'>): boolean {
+  return stop.classification === 'manual_attempt' || stop.classification === 'manual_redelivery';
+}
+
 export function claimsOrder(stop: WeeklyStopResult): boolean {
-  return stop.payable && stop.classification !== 'manual_attempt' && !!stop.orderKey;
+  return stop.payable && !isExtraFee(stop) && !!stop.orderKey;
 }
 
 export function weeklyFeeMode(stop: WeeklyStopResult) {
   if (!stop.orderKey || stop.cancelled || stop.notOrder) return null;
   if (stop.status === 'open') return 'unconfirmed';
+  if (stop.status === 'completed' && (stop.classification === 'paid_elsewhere' || stop.classification === 'manual_redelivery')) return 'redelivery';
   if (stop.status === 'failed' && stop.wentToLocation && (stop.classification === 'paid_elsewhere' || stop.manualCreditCents != null)) return 'attempt';
   return stop.payable ? 'replace' : null;
 }
 
 // Meta do bônus: entrega concluída que ficou com a taxa conta como realizada.
 function countsAsRealized(item: Draft): boolean {
-  return item.payable && item.status === 'completed';
+  return item.payable && item.classification === 'delivered';
 }
 
 // Meta do bônus: toda tentativa que falhou conta como falha, inclusive a que
@@ -258,7 +263,7 @@ function initialClassification(stop: WeeklyStopInput, orderKey: string | null): 
   if (stop.notOrder || !orderKey) return 'not_order';
   if (stop.status === 'open' || !STOP_STATUSES.includes(stop.status)) return 'open';
   if (stop.cancelled) return 'cancelled';
-  if (stop.status === 'completed') return 'delivered';
+  if (stop.status === 'completed') return stop.manualCreditCents != null ? 'manual_redelivery' : 'delivered';
   if (stop.wentToLocation === true && stop.manualCreditCents != null) return 'manual_attempt';
   if (stop.wentToLocation === true) return foldText(stop.failureReason ?? '') === 'recusou' ? 'visited_refused' : 'visited_absent';
   return 'failure';
@@ -334,7 +339,7 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
       candidates.find(item => item.classification === 'delivered') ?? candidates[0];
     // Não deixar o adicional ganhar a taxa principal, mesmo na prévia de um só entregador.
     for (const item of list) {
-      if (item.classification !== 'manual_attempt') continue;
+      if (!isExtraFee(item)) continue;
       item.payable = true;
       item.paidElsewhereOn = winner?.routeDate ?? null;
     }
@@ -347,7 +352,7 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
 
   for (const draft of drafts) {
     if (!draft.payable) continue;
-    const manual = draft.classification === 'manual_open' || draft.classification === 'manual_attempt'
+    const manual = draft.classification === 'manual_open' || isExtraFee(draft)
       ? draft.manualCreditCents : draft.manualFeeCents;
     const fee = manual != null ? { cents: manual, reason: 'manual' as const } : stopFee(draft, policy);
     draft.feeCents = fee.cents;
@@ -362,7 +367,7 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
     const payable = stops.filter(item => item.payable);
     const feesCents = payable.reduce((sum, item) => sum + (item.feeCents ?? 0), 0);
     // Um crédito financeiro isolado não cria dia trabalhado nem aumenta o bônus proporcional.
-    const allowanceCents = payable.some(item => item.classification !== 'manual_attempt' && item.classification !== 'manual_open')
+    const allowanceCents = payable.some(item => !isExtraFee(item) && item.classification !== 'manual_open')
       ? policy.allowancePerDayCents : 0;
     days.push({
       date, weekday: weekdayName(date),

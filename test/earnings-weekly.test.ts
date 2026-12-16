@@ -487,14 +487,14 @@ test('situação mostra que a entrega falhou mesmo quando a taxa é paga por ida
   assert.deepEqual(weeklyOutcomeCounts(statement.days[0].stops), { delivered: 1, failed: 3, visited: 1, open: 0, cancelled: 1 });
 });
 
-test('situação de pedido pago em outra parada diz o dia em que a taxa foi paga', () => {
+test('situação do pedido indica em que dia o frete entrou', () => {
   const statement = week([
     one({}),
     one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24', status: 'failed', failureReason: 'ausente', wentToLocation: true }),
   ]);
   const later = statement.days[1].stops[0];
   assert.equal(later.classification, 'paid_elsewhere');
-  assert.deepEqual(weeklyStopSituation(later), { outcome: 'failed', label: 'Falhou', reason: 'Cliente ausente', detail: 'Taxa paga em 23/11', warn: false });
+  assert.deepEqual(weeklyStopSituation(later), { outcome: 'failed', label: 'Falhou', reason: 'Cliente ausente', detail: 'Frete em 23/11', warn: false });
 });
 
 test('caixa de detalhes: ida ao local com a origem, taxa e meta do bônus de cada caso', () => {
@@ -530,7 +530,7 @@ test('caixa de detalhes: pedido pago em outra parada: a falha conta, a entrega r
   ]);
   assert.deepEqual(weeklyStopFacts(statement.days[1].stops[0], null), {
     visit: { answer: 'Sim', source: 'Informado pelo entregador no app' },
-    fee: { cents: null, note: 'Paga na outra parada do mesmo pedido, em 23/11' }, goal: 'Conta como falha',
+    fee: { cents: null, note: 'Frete na outra parada do mesmo pedido em 23/11' }, goal: 'Conta como falha',
   });
   const twice = week([one({}), one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24' })]);
   assert.equal(weeklyStopFacts(twice.days[1].stops[0], null).goal, 'Não conta: o pedido já conta na outra parada');
