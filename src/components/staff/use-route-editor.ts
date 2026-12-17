@@ -13,7 +13,7 @@ import { staffWorkspaceKey } from '@/lib/staff/workspace';
 import { collectStaffPages,staffPollDelay } from '@/lib/staff/query-pages';
 import { staffRouteDates } from '@/lib/staff/route-dates';
 import { editorStop,staffPlanPayload } from '@/lib/staff/editor-payload';
-import { staffArrangementSchema,staffManualStopSchema,type StaffEditorRead } from '@/lib/staff/editor-contract';
+import { staffArrangementSchema,staffManualStopSchema,staffPlanningAddressFields,type StaffEditorRead,type StaffPlanningAddress,type StaffPlanningStop } from '@/lib/staff/editor-contract';
 import type { PlaceValue,RouteInfo } from '@/lib/types';
 import { resolveRoutePlanMetrics,type RouteMetrics,type ExistingRoutePlan,type SavedRoutePlanBatch } from '@/lib/route-stop-mutations';
 import { getStopIdentityKey } from '@/lib/route-stop-utils';
@@ -66,7 +66,9 @@ function list(docs:EditorSnapshot[],changes:EditorChange[]=[]) {
     docChanges:()=>changes};
 }
 type EditorList=ReturnType<typeof list>;
-type EditorListRead=Exclude<StaffEditorRead,{kind:'route'|'service'|'origin'}>;
+type EditorListRead=Exclude<StaffEditorRead,{kind:'route'|'service'|'origin'|'planning-stops'}>;
+type PlanningRead=Extract<StaffEditorRead,{kind:'planning-stops'}>;
+type EditorResult={record?:EditorRow|null;records?:Array<EditorRow & {id:string}>;planningStops?:StaffPlanningStop[];cursor?:string|null};
 function queryRef(read:StaffEditorRead,id:string,row?:EditorRow):EditorRef {
   return read.kind==='orders' ? orderRef(id,row?.revision):read.kind==='service' ? serviceRef(id):routeRef(id);
 }
@@ -94,13 +96,20 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
   };
 
   async function read(query:StaffEditorRead,signal?:AbortSignal,cursor?:string) {
-    return staffRouteDates<{record?:EditorRow|null;records?:Array<EditorRow & {id:string}>;cursor?:string|null}>(
+    return staffRouteDates<EditorResult>(
       await request('/api/staff/routes/editor',post({...editorBody(query),...(cursor?{cursor}:{})},'POST',signal)));
   }
   const listAll=(query:StaffEditorRead,signal?:AbortSignal)=>collectStaffPages(async cursor=>{
     const data=await read(query,signal,cursor);
     return {items:(data.records ?? []).filter(Boolean),cursor:data.cursor ?? null};
   });
+  async function readPlanningStops(query:PlanningRead,signal?:AbortSignal) {
+    const records=await collectStaffPages(async cursor=>{
+      const data=await read(query,signal,cursor);
+      return {items:(data.planningStops ?? []).map(entry=>({id:entry.orderId,entry})),cursor:data.cursor ?? null};
+    });
+    return records.map(({entry})=>entry);
+  }
 
   async function readDocument(reference:EditorRef,server=false):Promise<EditorSnapshot> {
     if (!nativeStaffEnabled) {
@@ -121,13 +130,15 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
 
   function watch(query:RouteRef|ServiceRef,apply:(value:EditorSnapshot)=>unknown,reject?:(error:Error)=>void):()=>void;
   function watch(query:EditorListRead,apply:(value:EditorList)=>unknown,reject?:(error:Error)=>void):()=>void;
-  function watch(query:EditorListRead|RouteRef|ServiceRef,apply:(value:any)=>unknown,reject?:(error:Error)=>void) {
+  function watch(query:PlanningRead,apply:(value:StaffPlanningStop[])=>unknown,reject?:(error:Error)=>void):()=>void;
+  function watch(query:EditorListRead|RouteRef|ServiceRef|PlanningRead,apply:(value:any)=>unknown,reject?:(error:Error)=>void) {
     const controller=new AbortController();
     let unsubscribe:(()=>void)|undefined;
     const receiveError=(error:unknown)=>{
       if (!controller.signal.aborted) reject?.(error instanceof Error ? error:new Error('Não foi possível atualizar a rota.'));
     };
     if (!nativeStaffEnabled) {
+      if (query.kind==='planning-stops') return ()=>{};
       void loadLegacy().then(module=>{
         if (controller.signal.aborted) return;
         const receive=(value:any)=>{
@@ -154,14 +165,16 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
       const readEpoch=planEpoch;
       try {
         if (document.visibilityState==='visible') {
-          const response=query.kind==='route'||query.kind==='service' ?
-            await read(query,controller.signal) : {record:undefined,records:await listAll(query,controller.signal)};
+          const response:EditorResult=query.kind==='route'||query.kind==='service' ? await read(query,controller.signal)
+            : query.kind==='planning-stops' ? {planningStops:await readPlanningStops(query,controller.signal)}
+            : {records:await listAll(query,controller.signal)};
           if (readEpoch!==planEpoch) return;
           failures=0;
           const next=JSON.stringify(response);
           if (next!==last && !controller.signal.aborted) {
             last=next;
             if (query.kind==='route' || query.kind==='service') await apply(snapshot(query,response.record ?? null));
+            else if (query.kind==='planning-stops') await apply(response.planningStops ?? []);
             else {
               const docs=(response.records ?? []).filter(Boolean).map(row=>snapshot(queryRef(query,row.id,row),row));
               const indexed=new Map(docs.map(doc=>[doc.id,doc]));
@@ -176,7 +189,11 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
             }
           }
         }
-      } catch(error) {failures++;receiveError(error);}
+      } catch(error) {
+        failures++;
+        if (query.kind==='planning-stops') last='';
+        receiveError(error);
+      }
       finally {
         pending=false;
         if (!controller.signal.aborted) timer=window.setTimeout(refresh,staffPollDelay(delay,failures));
@@ -213,6 +230,7 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
       return result;
     } catch(error) {
       if (error instanceof EarningsRequestError && error.status===409) {
+        if (input.planningAllocations?.length) planEpoch++;
         const transferring=!!input.transferIntents?.length;
         const messages:Record<string,string>={
           staff_stop_execution_exists:transferring
@@ -224,6 +242,10 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
           staff_route_service_conflict:'O pedido precisa permanecer no mesmo serviço. Escolha outra rota desse serviço.',
           staff_route_closed:'Esta rota está fechada para alterações.',
           staff_service_closed:'Este serviço está concluído.',
+          staff_planning_stale:'O pedido, o endereço ou a rota mudou. Cancele o rascunho e confira o pedido em Não alocados.',
+          staff_planning_order_changed:'Os dados do pedido mudaram. Retire o pedido do planejamento e envie-o novamente pelo Lunna.',
+          staff_planning_position_changed:'A posição escolhida alcança um trecho já iniciado. Coloque o pedido após as paradas em execução.',
+          staff_planning_address_required:'Confira o endereço do pedido em Não alocados antes de aplicar a inclusão.',
         };
         const reason=messages[error.code];
         throw reason ? new RoutePlanBlockedError(reason) : new RouteStructureConflictError();
@@ -276,10 +298,34 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
 
   async function patch(command:EditorRow) {
     const fingerprint=JSON.stringify(command);
-    const result=await request<{stop?:PlaceValue}>('/api/staff/routes/editor',
+    const result=await request<{stop?:PlaceValue;planningStop?:StaffPlanningStop}>('/api/staff/routes/editor',
       post(editorBody({...command,commandId:commitId(fingerprint)}),'PATCH'));
     ids.delete(fingerprint);
     return result;
+  }
+
+  async function editPlanningStop(entry:StaffPlanningStop,address:StaffPlanningAddress) {
+    try {
+      const result=await patch({kind:'edit_planning_stop',routeId:entry.requestedRouteId,orderId:entry.orderId,
+        stopId:entry.stopId,expectedAddress:entry.addressVersion,address:staffPlanningAddressFields.parse(address)});
+      if (!result.planningStop) throw new Error('A gravação não retornou o endereço confirmado.');
+      planEpoch++;
+      return result.planningStop;
+    } catch (error) {
+      if (error instanceof EarningsRequestError) {
+        const message:Record<string,string>={
+          staff_planning_stale:'A pendência foi alterada em outra aba, retirada ou aplicada. Confira o estado atual antes de editar.',
+          staff_route_closed:'A rota selecionada foi encerrada. Confira o destino do pedido no Lunna.',
+          staff_service_closed:'O serviço foi concluído. Confira o destino do pedido no Lunna.',
+          staff_access_denied:'Seu acesso à rota mudou. Confira o destino do pedido antes de editar.',
+        };
+        if (message[error.code]) {
+          planEpoch++;
+          throw new RoutePlanBlockedError(message[error.code]);
+        }
+      }
+      throw error;
+    }
   }
 
   async function editPoolStop(targetReference:string|ServiceRef,original:PlaceValue,edited:PlaceValue) {
@@ -494,7 +540,7 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
       if (!nativeStaffEnabled) return (await loadLegacy()).addNotification(data);
       return {id:noticeIdFrom(notices,data.routeId)};
     },
-    movePoolStop,editPoolStop,resolveServiceMapsLink,
+    movePoolStop,editPoolStop,editPlanningStop,readPlanningStops,resolveServiceMapsLink,
     code:async()=>nativeStaffEnabled ? '':(await loadLegacy()).code(),
     plan:saveBatch,
     saveExisting:async(plans:ExistingRoutePlan[])=>(await saveBatch({existingPlans:plans})).existingRoutes,

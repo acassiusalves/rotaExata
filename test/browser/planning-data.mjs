@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 
@@ -66,3 +67,21 @@ export const pages = {
   completed: '/routes/'+closedId+'/acompanhar',
   initial: '/routes/organize?draft='+draftId,
 };
+
+export async function seedLunnaPlanningStop({db,active,service,driverId}, suffix, target = active, serviceId = service.id) {
+  const order = db.doc('orders/web-lunna-planning-'+suffix);
+  const stopId = 'lunna-'+createHash('sha256').update(order.id).digest('hex');
+  const number = 'P900'+suffix;
+  const stop = {...point(stopId,'Cliente planejamento '+suffix,-16.695,-49.248),
+    address:'Rua do Planejamento, 100, Goiânia',rua:'Rua do Planejamento',numero:'100',bairro:'Centro',cidade:'Goiânia',
+    orderNumber:number,expectedValue:125,deliveryStatus:'pending'};
+  const queued = db.doc('lunnaPlanningStops/'+order.id);
+  const fields = {version:1,stopId,requestedRouteId:target.id,serviceId};
+  const orderFingerprint = createHash('sha256').update(JSON.stringify([number,null,null,null,null,125,[],null,null])).digest('hex');
+  await Promise.all([
+    queued.set({...fields,orderId:order.id,orderFingerprint,stop,queuedAt:new Date(),queuedBy:'staff-fixture'}),
+    order.set({number,billing:{finalValue:125},items:[],status:'confirmado',rotaExataPlanning:fields}),
+    ...(serviceId ? [db.doc('services/'+serviceId).update({source:'lunna'})]:[]),
+  ]);
+  return {stop,queued,order,driverId};
+}

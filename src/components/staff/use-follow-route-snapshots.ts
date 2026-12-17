@@ -9,7 +9,7 @@ import { draftMetricReader, routeGeometryKey, storedRouteMetrics } from '@/lib/s
 
 type Editor = ReturnType<typeof useRouteEditor>;
 type Drafts = Record<string, PlaceValue[] | null>;
-type RouteRow = Partial<RouteInfo> & { revision?: string; unassignedStops?: PlaceValue[]; origin?: PlaceValue };
+type RouteRow = Partial<RouteInfo> & { revision?: string; unassignedStops?: PlaceValue[]; origin?: PlaceValue; driverId?: string };
 
 type FollowOptions = {
   origin?: PlaceValue;
@@ -27,6 +27,7 @@ type FollowOptions = {
   localRouteStops: PlaceValue[][];
   getBase: (id: string, fallback: PlaceValue[]) => PlaceValue[];
   remember: (id: string, stops: PlaceValue[]) => void;
+  rememberDriver: (id: string, driverId?: string) => void;
   conflicts: Map<string, { key: string; base: PlaceValue[] }>;
   onConflict: () => void;
 };
@@ -72,6 +73,7 @@ export function useFollowRouteSnapshots(options: FollowOptions) {
       if (row.revision && previousRow?.revision && row.revision < previousRow.revision) return;
       routes.set(id, row);
       const view = current.current;
+      view.rememberDriver(id, row.driverId);
       const key = view.getKey(id);
       if (!key || !row.stops) return;
       const route = view.getRoute(key);
@@ -97,6 +99,7 @@ export function useFollowRouteSnapshots(options: FollowOptions) {
         ...storedRouteMetrics(row, previous, next.stops),
         stops: next.stops,
         status: row.status ?? previous.status,
+        currentStopIndex: row.currentStopIndex ?? previous.currentStopIndex,
       } : previous);
 
       const routeOrigin = row.origin && Number.isFinite(row.origin.lat) ? row.origin : origin!;
