@@ -4,7 +4,10 @@ import { staffQueryPage } from './query-page.ts';
 import { staffRouteRevision } from './route-commands.ts';
 import { availableRouteStops } from '../../route-stop-utils.ts';
 import type { PlaceValue } from '../../types';
-import type { StaffEditorRead } from '../../staff/editor-contract.ts';
+import type { StaffEditorRead,StaffPlanningStop } from '../../staff/editor-contract.ts';
+import { lunnaPlanningOrderIdSchema } from '../../staff/route-plan-contract.ts';
+import { stopAddressVersion } from '../../stop-address.ts';
+import { LUNNA_PLANNING_STOPS,planningEntry } from './lunna-planning.ts';
 
 import { servicePlanningStops,servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
 
@@ -29,7 +32,26 @@ function service(document:DocumentSnapshot) {
   return {...projected,allStops:projected.allStops?.filter(stop=>!stop.unlinkedAt)};
 }
 
-export async function readStaffEditor(db:Firestore,read:StaffEditorRead,cursor?:string,visibility?:PoolVisibility) {
+export function projectPlanningStop(entry:NonNullable<ReturnType<typeof planningEntry>>):StaffPlanningStop {
+  const {orderId,stopId,requestedRouteId,serviceId,stop}=entry;
+  return {orderId,stopId,requestedRouteId,serviceId,addressVersion:stopAddressVersion(stop),
+    stop:projectStaffPlace(stop) as PlaceValue};
+}
+
+export async function readPlanningStops(db:Firestore,read:Extract<StaffEditorRead,{kind:'planning-stops'}>,
+  cursor:string|undefined,visibility:PoolVisibility|undefined) {
+  const page=await staffQueryPage(db.collection(LUNNA_PLANNING_STOPS)
+    .where(read.scope==='route' ? 'requestedRouteId':'serviceId','==',read.id),cursor,{documentId:lunnaPlanningOrderIdSchema});
+  const entries=page.docs.map(planningEntry).filter(entry=>entry!==null);
+  const ids=[...new Set(entries.map(entry=>entry.requestedRouteId))];
+  const routes=ids.length ? await db.getAll(...ids.map(id=>db.collection('routes').doc(id))):[];
+  const readable=new Map(routes.filter(doc=>doc.exists && visibility?.route(doc)).map(doc=>[doc.id,doc.get('serviceId') ?? null]));
+  return {planningStops:entries.filter(entry=>readable.get(entry.requestedRouteId)===entry.serviceId &&
+    (!entry.serviceId || visibility?.service(entry.serviceId))).map(projectPlanningStop),
+    cursor:page.cursor};
+}
+
+export async function readStaffEditor(db:Firestore,read:Exclude<StaffEditorRead,{kind:'planning-stops'}>,cursor?:string,visibility?:PoolVisibility) {
   switch (read.kind) {
     case 'route': {
       const document=await db.collection('routes').doc(read.id).get();

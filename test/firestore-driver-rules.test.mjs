@@ -31,6 +31,7 @@ beforeEach(async () => {
       db.doc('activity_log/log-a').set({ eventType: 'route_dispatched' }),
       db.doc('orders/protected').set({ retornoFinanceiro: { versao: 2 }, billing: { finalValue: 100 } }),
       db.doc('products/protected').set({ name: 'Produto' }),
+      db.doc('lunnaPlanningStops/queued').set({ version:1,orderId:'queued',requestedRouteId:'route-a',serviceId:null }),
     ]);
   });
 });
@@ -55,6 +56,16 @@ test('motorista confirma mudanças sem alterar a identidade do aviso', async () 
 });
 test('usuário não autenticado não lê avisos', async () => {
   await assertFails(env.unauthenticatedContext().firestore().doc('notifications/notice-a').get());
+});
+test('fila de planejamento Lunna só é acessível pelo servidor', async () => {
+  for (const uid of ['a','admin']) {
+    const source=db(uid);
+    await assertFails(source.doc('lunnaPlanningStops/queued').get());
+    await assertFails(source.collection('lunnaPlanningStops').where('requestedRouteId','==','route-a').get());
+    await assertFails(source.doc('lunnaPlanningStops/queued').update({requestedRouteId:'other'}));
+    await assertFails(source.doc('lunnaPlanningStops/new').set({version:1,orderId:'new'}));
+    await assertFails(source.doc('lunnaPlanningStops/queued').delete());
+  }
 });
 test('administrador mantém gestão dos avisos', async () => {
   await assertSucceeds(db('admin').doc('notifications/notice-a').update({ title: 'Mensagem revisada' }));

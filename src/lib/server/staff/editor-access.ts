@@ -3,6 +3,7 @@ import { requireStaffActor,requireStaffBoardActor,type StaffActor } from './acto
 import { staffSourceDb } from './source';
 import { staffEditorPath,staffPathAllowed,type StaffEditorSurface } from '../../staff/access';
 import { EarningsError } from '../earnings/transport';
+import type { PoolVisibility } from './pool-state';
 
 export async function requireStaffEditor(request:Request,surface:StaffEditorSurface,trackBoard=false) {
   const actor=await (trackBoard ? requireStaffBoardActor : requireStaffActor)(request,'session');
@@ -30,6 +31,17 @@ export function editorCanReadRoute(actor:StaffActor,surface:StaffEditorSurface,
 export function editorCanReadService(actor:StaffActor,surface:StaffEditorSurface,id:string) {
   if ((surface.view==='service-follow'||surface.view==='service-organize') && id===surface.anchor) return true;
   return staffPathAllowed(actor,'/routes/service/'+id+'/acompanhar');
+}
+
+export function planningEditorVisibility(actor:StaffActor,surface:StaffEditorSurface):PoolVisibility {
+  return {
+    service:id=>(surface.view==='route-follow' || surface.view==='service-follow' && surface.anchor===id) &&
+      staffPathAllowed(actor,'/routes/service/'+id+'/acompanhar'),
+    route:doc=>staffPathAllowed(actor,'/routes/'+doc.id+'/acompanhar') && (
+      surface.view==='route-follow' && surface.anchor===doc.id ||
+      surface.view==='service-follow' && surface.anchor===doc.get('serviceId')
+    ),
+  };
 }
 
 export async function assertEditorResources(db:Firestore,actor:StaffActor,surface:StaffEditorSurface,refs:{
