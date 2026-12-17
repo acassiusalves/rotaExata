@@ -54,6 +54,7 @@ export type SavedRoutePlan = {
   removedStops: PlaceValue[];
   changes: RouteChange[];
   noticeId?: string;
+  metrics?: RouteMetrics;
   previousStatus: string;
   previousDriverId?: string;
   status: string;

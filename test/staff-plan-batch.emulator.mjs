@@ -8,10 +8,11 @@ import { getStopIdentityKey } from '../src/lib/route-stop-utils.ts';
 import { readStaffRouteRemovals } from '../src/lib/server/staff/history.ts';
 import { applyStaffEditorCommand } from '../src/lib/server/staff/editor-commands.ts';
 import { staffRouteRevision } from '../src/lib/server/staff/route-commands.ts';
-import { readStaffEditor } from '../src/lib/server/staff/editor-read.ts';
+import { readPlanningStops,readStaffEditor } from '../src/lib/server/staff/editor-read.ts';
 import { staffPlanPayload } from '../src/lib/staff/editor-payload.ts';
 import { serializeDriverRoute } from '../src/lib/driver/runtime-contract.ts';
 import { stopAddressVersion } from '../src/lib/stop-address.ts';
+import { planningOrderFingerprint } from '../src/lib/server/staff/lunna-planning.ts';
 
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8181');
 
@@ -70,7 +71,7 @@ test('publishes a Lunna planning point only on Apply and preserves route progres
     ]}),{status:409,code:'staff_planning_stale'});
 
     await client.update({telefone:'62999999999'});
-    await assert.rejects(applyStaffPlanBatch(db,actor,request),{status:409,code:'staff_planning_order_changed'});
+    await assert.rejects(applyStaffPlanBatch(db,actor,request),{status:409,code:'staff_planning_order_changed',stopId:point.id});
     await client.set(clientData);
     await queue.update({'stop.address':'Rua corrigida em outra aba'});
     await assert.rejects(applyStaffPlanBatch(db,actor,request),{status:409,code:'staff_planning_stale'});
@@ -87,6 +88,20 @@ test('publishes a Lunna planning point only on Apply and preserves route progres
     assert.equal((await queue.get()).exists,true);
     assert.equal((await notice.get()).exists,false);
 
+    const notes='Observação do pedido. '.repeat(750);
+    const complement={notes};
+    await Promise.all([
+      order.update({complement}),
+      queue.update({'stop.notes':notes,orderFingerprint:planningOrderFingerprint({...orderData,complement},clientData)}),
+    ]);
+    const editor=await readPlanningStops(db,{kind:'planning-stops',scope:'route',id:route.id},undefined,
+      {route:()=>true,service:()=>true});
+    assert.ok(editor.planningStops[0]?.stop.notes===notes);
+    const stopForDraft={...point,notes};
+    const payload=staffPlanPayload(request.commandId,{...request,existingPlans:[{
+      ...request.existingPlans[0],baseStops:[first,last],plannedStops:[first,stopForDraft,last],
+    }]});
+    assert.equal(payload.existingPlans[0].plannedStops[1].notes,undefined);
     const attempts=await Promise.allSettled([applyStaffPlanBatch(db,actor,request),applyStaffPlanBatch(db,actor,competing)]);
     assert.equal(attempts.filter(attempt=>attempt.status==='fulfilled').length,1);
     const action=attempts[0].status==='fulfilled' ? request:competing;
@@ -102,6 +117,7 @@ test('publishes a Lunna planning point only on Apply and preserves route progres
     assert.equal(saved.get('stops')[0].photoUrl,first.photoUrl);
     assert.equal(saved.get('stops')[1].lunnaOrderId,order.id);
     assert.equal(saved.get('stops')[1].address,point.address);
+    assert.equal(saved.get('stops')[1].notes,notes);
     assert.equal(saved.get('currentStopIndex'),1);
     assert.deepEqual(saved.get('currentLocation'),location);
     assert.equal(publishedOrder.get('logisticsStatus'),'em_rota');
@@ -113,8 +129,16 @@ test('publishes a Lunna planning point only on Apply and preserves route progres
     assert.equal(pending.exists,false);
     assert.equal(publishedNotice.get('staffNoticeId'),noticeId);
     assert.equal((await applyStaffPlanBatch(db,actor,action)).replayed,true);
+    await assert.rejects(applyStaffPlanBatch(db,actor,action,{route:()=>false,service:()=>true}),{status:403});
     await assert.rejects(applyStaffPlanBatch(db,actor,{...request,commandId:randomUUID()}),{status:409});
     assert.equal((await notice.get()).updateTime.isEqual(publishedNotice.updateTime),true);
+    const metrics={encodedPolyline:'current-geometry',distanceMeters:2300,duration:'620s'};
+    await route.update({driverId:'replacement-driver',status:'dispatched',...metrics});
+    const replay=await applyStaffPlanBatch(db,actor,action);
+    assert.equal(replay.existingRoutes[0].driverId,'replacement-driver');
+    assert.equal(replay.existingRoutes[0].status,'dispatched');
+    assert.deepEqual(replay.existingRoutes[0].metrics,metrics);
+    assert.equal(replay.existingRoutes[0].noticeId,undefined);
   } finally {
     await Promise.all([
       route.delete(),service.delete(),order.delete(),queue.delete(),notice.delete(),client.delete(),
@@ -153,6 +177,44 @@ test('a planning point in a standalone route cannot be published through an ordi
   } finally {
     await Promise.all([route.delete(),order.delete(),queue.delete(),db.doc('rotaStaffCommands/'+commandId).delete(),
       db.doc('activity_log/staff-'+commandId).delete(),db.doc('routeChangeNotifications/'+route.id).delete()]);
+    await deleteApp(app);
+  }
+});
+
+test('a resent Lunna point in a mixed route pool keeps its verified order link',async()=>{
+  const app=initializeApp({projectId:'demo-rotaexata-driver'},'staff-plan-standalone-resend');
+  const db=getFirestore(app);
+  const route=db.collection('routes').doc();
+  const order=db.collection('orders').doc();
+  const commandId=randomUUID();
+  const actor={userId:'10000000-0000-4000-8000-000000000001',name:'Operador teste'};
+  const number='P-031';
+  const item={id:number+'-item-0',code:'QA',description:'Item fictício',quantity:1,subtotal:10,tipo:'Venda'};
+  const point={id:'resend-'+order.id,placeId:'resend',address:'Rua de teste',lat:-16.6,lng:-49.2,
+    orderNumber:number,lunnaOrderId:order.id,deliveryStatus:'pending',items:[item],deliveredItemIds:[item.id]};
+  let noticeId;
+  try {
+    await Promise.all([
+      route.create({code:'ROTA-AVULSA',source:'rota-exata',status:'dispatched',driverId:'driver-qa',
+        stops:[],unassignedStops:[point]}),
+      order.create({number,logisticsStatus:'em_rota',rotaExataRouteId:route.id}),
+    ]);
+    const editor=await readStaffEditor(db,{kind:'route',id:route.id});
+    assert.equal(editor.record.unassignedStops[0]?.orderNumber,number);
+    const result=await applyStaffPlanBatch(db,actor,{
+      commandId,poolMove:{kind:'allocate',routeId:route.id,stopKey:getStopIdentityKey(point)},
+      existingPlans:[{routeId:route.id,expectedStatus:'dispatched',baseStops:[],
+        plannedStops:[{id:point.id,orderNumber:number,lat:point.lat,lng:point.lng}]}],
+    });
+    noticeId=result.existingRoutes[0].noticeId;
+    const saved=(await route.get()).data();
+    assert.equal(saved.stops[0]?.lunnaOrderId,order.id);
+    assert.equal(serializeDriverRoute(route.id,saved).stops[0]?.isLunnaOrder,true);
+    assert.equal((await order.get()).get('rotaExataRouteId'),route.id);
+  } finally {
+    await Promise.all([route.delete(),order.delete(),db.doc('rotaStaffCommands/'+commandId).delete(),
+      db.doc('activity_log/staff-'+commandId).delete(),db.doc('routeChangeNotifications/'+route.id).delete(),
+      ...(noticeId ? [db.doc('rotaStaffRouteNotices/'+noticeId).delete()] : [])]);
     await deleteApp(app);
   }
 });

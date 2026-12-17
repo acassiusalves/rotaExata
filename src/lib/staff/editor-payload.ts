@@ -22,6 +22,7 @@ function metadata(data:Record<string,unknown>) {
 }
 
 export function staffPlanPayload(commandId:string,input:RoutePlanBatchInput & {draftDispatch?:unknown;unlink?:unknown;poolMove?:StaffPlanBatch['poolMove']}) {
+  const plannedRoutes=new Map(input.planningAllocations?.map(item=>[item.stopId,item.targetRouteId]));
   return staffPlanBatchSchema.parse({
     commandId,
     existingPlans:input.existingPlans.map(plan=>({
@@ -29,7 +30,13 @@ export function staffPlanPayload(commandId:string,input:RoutePlanBatchInput & {d
       baseStops:plan.baseStops.map(({id,placeId,pointCode,orderNumber,address,lat,lng})=>({
         id:typeof id==='number' ? String(id):id,placeId,pointCode,orderNumber,address,lat,lng,
       })),
-      plannedStops:plan.plannedStops.map(stop=>editorStop({...stop,id:stop.id!=null ? String(stop.id):undefined})),
+      plannedStops:plan.plannedStops.map(stop=>{
+        const id=stop.id!=null ? String(stop.id):undefined;
+        if (id && plannedRoutes.get(id)===plan.routeId) {
+          return editorStop({id,orderNumber:stop.orderNumber,lat:stop.lat,lng:stop.lng});
+        }
+        return editorStop({...stop,id});
+      }),
       metadata:plan.metadata && Object.keys(plan.metadata).length ? metadata(plan.metadata):undefined,
       unassignedStops:Array.isArray(plan.metadata?.unassignedStops) ? plan.metadata!.unassignedStops.map(editorStop):undefined,
     })),

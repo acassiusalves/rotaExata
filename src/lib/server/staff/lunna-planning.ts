@@ -20,8 +20,12 @@ const planningEntrySchema = z.object({
   requestedRouteId: routeDocumentId,
   serviceId: routeDocumentId.nullable(),
   orderFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-  stop: staffPlannedPlaceSchema.extend({
-    orderNumber: z.string().min(1).max(500),
+  // Queue records come from the Lunna order writer. Keep its complete display data
+  // and validate only the fields that identify and position the stop.
+  stop: staffPlannedPlaceSchema.pick({ id: true, lat: true, lng: true }).extend({
+    address: z.string(),
+    placeId: z.string(),
+    orderNumber: z.string().min(1).max(2000),
     deliveryStatus: z.literal('pending'),
   }).passthrough(),
   queuedAt: z.instanceof(Timestamp),
@@ -50,6 +54,15 @@ type QueuedWrite = (ref: DocumentReference, write: (ref: DocumentReference) => v
 type Allocation = { entry: NonNullable<ReturnType<typeof planningEntry>>; order: DocumentSnapshot; queue: DocumentSnapshot };
 type PlanningRoute = { stops: PlaceValue[]; metadata: { lunnaOrderIds: string[]; currentStopIndex: number } };
 
+export class PlanningOrderChangedError extends EarningsError {
+  readonly stopId: string;
+
+  constructor(stopId: string) {
+    super(409, 'staff_planning_order_changed');
+    this.stopId = stopId;
+  }
+}
+
 function deny(code: string): never {
   throw new EarningsError(code === 'staff_access_denied' ? 403 : 409, code);
 }
@@ -67,7 +80,7 @@ function validateOrder(allocation: Allocation, client: DocumentData | undefined)
   if (data.rotaExataRouteId || data.rotaExataServiceId ||
       (logisticsStatus && logisticsStatus !== 'pendente') || /cancelad|desist/i.test(String(commercialStatus)) ||
       data.number !== entry.stop.orderNumber || planningOrderFingerprint(data, client) !== entry.orderFingerprint) {
-    deny('staff_planning_order_changed');
+    throw new PlanningOrderChangedError(entry.stopId);
   }
 }
 
@@ -110,8 +123,7 @@ function planRoute(route: DocumentSnapshot, plan: StaffPlanBatch['existingPlans'
   let protectedLength = currentStopIndex;
   const source = route.get('source');
   latest.forEach((stop, index) => {
-    const origin = stop.lunnaOrderId ? 'lunna' : source;
-    const [execution] = servicePlanningStops([stop], origin);
+    const [execution] = servicePlanningStops([stop], source);
     if (stopHasExecution(execution) || execution.deliveryStatus === 'en_route') {
       protectedLength = Math.max(protectedLength, index + 1);
     }

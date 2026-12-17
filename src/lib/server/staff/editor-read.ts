@@ -18,7 +18,7 @@ function route(document:DocumentSnapshot,assigned?:PlaceValue[][],excluded:strin
   const draftAssignments = projected.status==='draft' && Array.isArray(arranged)
     ? arranged.map(row=>Array.isArray(row?.stops) ? row.stops as PlaceValue[]:[])
     : undefined;
-  const candidates=pool ?? (projected.unassignedStops ? places(document,'unassignedStops'):undefined);
+  const candidates=pool ?? (projected.unassignedStops ? servicePlanningStops(places(document,'unassignedStops'),undefined):undefined);
   const available=candidates ?
     availableRouteStops(candidates,assigned ?? draftAssignments ?? [places(document,'stops')],excluded):undefined;
   return {...projected,stops:projected.stops.filter(stop=>!stop.unlinkedAt),
