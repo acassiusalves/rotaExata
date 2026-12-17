@@ -27,3 +27,24 @@ test('a rota ativa exclui destino desvinculado e a linha antiga que passava por 
   assert.deepEqual(projected.stops.map(stop=>stop.id),['delivered']);
   assert.equal(projected.encodedPolyline,'');
 });
+
+test('uma rota avulsa classifica somente o ponto publicado do Lunna e mantém a identificação privada', () => {
+  const view = serializeDriverRoute('mixed-route', { source: 'rota-exata', status: 'in_progress', stops: [
+    { id: 'manual', orderNumber: 'MANUAL-1' },
+    { id: 'integrated', orderNumber: 'P0001', lunnaOrderId: 'private-order-id', orderFingerprint: 'private-fingerprint' },
+  ] });
+  assert.equal(view.source, 'rota-exata');
+  assert.deepEqual(view.stops.map(stop => [stop.orderNumber, stop.isLunnaOrder]), [
+    ['MANUAL-1', false], ['P0001', true],
+  ]);
+  const json = JSON.stringify(view);
+  assert.ok(!json.includes('private-order-id'));
+  assert.ok(!json.includes('private-fingerprint'));
+});
+
+test('a projeção continua identificando as paradas das rotas antigas do Lunna', () => {
+  const view = serializeDriverRoute('legacy-route', { source: 'lunna', status: 'in_progress', stops: [
+    { id: 'legacy', orderNumber: 'P0001' },
+  ] });
+  assert.equal(view.stops[0].isLunnaOrder, true);
+});

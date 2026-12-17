@@ -4,6 +4,7 @@ import { factsHash } from '../../../../functions/src/earnings-source-adapter.ts'
 import { driverTimestamp } from '../../driver/runtime-contract.ts';
 import { reportRouteDate, reportStatuses, type ReportCommand, type ReportSelection, type ReportStopRef } from '../../staff/reports-contract.ts';
 import { routeDocumentId } from '../../staff/route-contract.ts';
+import { readPublishedLunnaOrder } from '../lunna-order-link.ts';
 import { EarningsError } from '../earnings/transport.ts';
 import { staffRouteRevision } from './route-commands.ts';
 import { activeRouteStatuses, activeServiceStatuses } from './route-board-status.ts';
@@ -142,10 +143,14 @@ export async function applyStaffReportCommand(db:Firestore,actor:ReportOperator,
       }):[];
       const paymentsChanged=factsHash(beforePayments)!==factsHash(payments);
       const orderNumber=typeof prior.orderNumber==='string' || typeof prior.orderNumber==='number' ? prior.orderNumber:null;
-      const orderCandidates=route.source==='lunna' && orderNumber ?
-        await tx.get(db.collection('orders').where('number','==',orderNumber).where('rotaExataRouteId','==',routeId).limit(2)):null;
-      const linked=orderCandidates?.docs ?? [];
-      orderSyncWarning=route.source==='lunna' && linked.length!==1;
+      let linkedOrder;
+      if (prior.lunnaOrderId !== undefined) {
+        linkedOrder = await readPublishedLunnaOrder(db, tx, prior, routeId);
+      } else if (route.source === 'lunna' && orderNumber) {
+        const matches = await tx.get(db.collection('orders').where('number','==',orderNumber).where('rotaExataRouteId','==',routeId).limit(2));
+        if (matches.size === 1) linkedOrder = matches.docs[0];
+      }
+      orderSyncWarning = (prior.lunnaOrderId !== undefined || route.source === 'lunna') && !linkedOrder;
       const serviceId=routeDocumentId.safeParse(route.serviceId);
       const service=statusChanged && serviceId.success ? await tx.get(db.collection('services').doc(serviceId.data)):null;
       const related=service?.exists ? await tx.get(db.collection('routes').where('serviceId','==',service.id)):null;
@@ -163,7 +168,7 @@ export async function applyStaffReportCommand(db:Firestore,actor:ReportOperator,
       if (statusChanged || paymentsChanged) next=removeReconciliation(next);
       updatedStops[target.index]=next;
 
-      if (linked.length===1) tx.update(linked[0].ref,{logisticsStatus:values.status==='completed'?'entregue':'falha',updatedAt:now});
+      if (linkedOrder) tx.update(linkedOrder.ref,{logisticsStatus:values.status==='completed'?'entregue':'falha',updatedAt:now});
       if (service && related) {
         const stops=related.docs.flatMap(row=>row.id===routeId ? updatedStops : Array.isArray(row.get('stops')) ? row.get('stops'):[]);
         const patch={

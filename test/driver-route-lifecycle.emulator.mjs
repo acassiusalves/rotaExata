@@ -150,6 +150,94 @@ test('pedido reincluído permite confirmar a rota com foto e finalizar só a par
   assert.equal((await f.evidence.get()).get('completion.kind'),'driver-server-v1');
 });
 
+test('entrega e falha em rota avulsa sincronizam o pedido publicado pelo seu ID', async t => {
+  const order = db.collection('orders').doc();
+  const sameNumber = db.collection('orders').doc();
+  const manualOrder = db.collection('orders').doc();
+  const integrated = { ...stop('via-lunna'), orderNumber: 'P-' + order.id, lunnaOrderId: order.id };
+  const manual = { ...stop('manual'), orderNumber: 'P-' + manualOrder.id };
+  const { driver, ref } = await fixture(t, { status: 'in_progress', source: 'rota-exata', stops: [manual, integrated] });
+  const routeId = ref.id;
+  const photo = db.collection('driverDeliveryMedia').doc(randomUUID());
+  const url = '/api/driver/media/' + photo.id;
+  const receipts = [];
+  t.after(async () => {
+    const audit = await db.collection('activity_log').where('routeId', '==', routeId).get();
+    const notifications = await db.collection('notifications').where('routeId', '==', routeId).get();
+    await Promise.all([order, sameNumber, manualOrder, photo, ...receipts,
+      ...audit.docs.map(doc => doc.ref), ...notifications.docs.map(doc => doc.ref)].map(doc => doc.delete()));
+  });
+  await Promise.all([
+    order.create({ number: integrated.orderNumber, rotaExataRouteId: routeId, logisticsStatus: 'em_rota' }),
+    sameNumber.create({ number: integrated.orderNumber, rotaExataRouteId: routeId, logisticsStatus: 'em_rota' }),
+    manualOrder.create({ number: manual.orderNumber, rotaExataRouteId: routeId, logisticsStatus: 'em_rota' }),
+    photo.create({ uid: driver.id, routeId, stopKey: 'order:' + integrated.orderNumber.toLowerCase(), kind: 'delivery', url }),
+  ]);
+  const confirm = async (index, completed = false) => {
+    const current = (await ref.get()).get('stops')[index];
+    const { id, orderNumber } = current;
+    const requestId = randomUUID();
+    receipts.push(db.doc('driverRouteCommands/' + factsHash([driver.id, routeId, requestId])));
+    const command = { action: 'confirm', routeId, targetStop: { id, orderNumber }, requestId, expectedRevision: factsHash(current),
+      media: completed ? { delivery: photo.id } : {}, patch: {
+        deliveryStatus: completed ? 'completed' : 'failed', failureReason: completed ? null : 'Recusa',
+        wentToLocation: completed ? null : false, payments: completed ? [] : null, deliveredItemIds: completed ? [] : null,
+        photoUrl: completed ? url : null, attemptPhotoUrl: null,
+      },
+    };
+    const first = await expectResponse(await send(driver.id, command), 200);
+    const replay = await expectResponse(await send(driver.id, command), 200);
+    assert.deepEqual(replay.updatedStop, first.updatedStop);
+    assert.equal(Object.hasOwn(first.updatedStop, 'lunnaOrderId'), false);
+    return first;
+  };
+
+  assert.equal((await confirm(0)).updatedStop.deliveryStatus, 'failed');
+  assert.equal((await manualOrder.get()).get('logisticsStatus'), 'em_rota');
+  assert.equal((await confirm(1)).updatedStop.deliveryStatus, 'failed');
+  assert.equal((await order.get()).get('logisticsStatus'), 'falha');
+  assert.equal((await confirm(1, true)).updatedStop.deliveryStatus, 'completed');
+  assert.equal((await order.get()).get('logisticsStatus'), 'entregue');
+  assert.equal((await sameNumber.get()).get('logisticsStatus'), 'em_rota');
+  assert.equal((await ref.get()).get('stops')[1].lunnaOrderId, order.id);
+  assert.equal((await driver.get()).get('totalDeliveries'), 1);
+});
+
+test('a confirmação de uma parada publicada recusa vínculo ou número divergente sem gravar', async t => {
+  const order = db.collection('orders').doc();
+  const sameNumber = db.collection('orders').doc();
+  const point = { ...stop('via-lunna'), orderNumber: 'P-' + order.id, lunnaOrderId: order.id };
+  const { driver, ref } = await fixture(t, { status: 'in_progress', source: 'rota-exata', stops: [point] });
+  const routeId = ref.id;
+  const receipts = [];
+  t.after(async () => {
+    const audit = await db.collection('activity_log').where('routeId', '==', routeId).get();
+    await Promise.all([order, sameNumber, ...receipts, ...audit.docs.map(doc => doc.ref)].map(doc => doc.delete()));
+  });
+  await sameNumber.create({ number: point.orderNumber, rotaExataRouteId: routeId, logisticsStatus: 'em_rota' });
+  const before = await ref.get();
+  for (const orderData of [
+    { number: point.orderNumber, rotaExataRouteId: 'other-route' },
+    { number: 'other-number', rotaExataRouteId: routeId },
+  ]) {
+    await order.set({ ...orderData, logisticsStatus: 'em_rota' });
+    const requestId = randomUUID();
+    const receipt = db.doc('driverRouteCommands/' + factsHash([driver.id, routeId, requestId]));
+    receipts.push(receipt);
+    const command = { action: 'confirm', routeId, targetStop: { id: point.id, orderNumber: point.orderNumber },
+      requestId, expectedRevision: factsHash(point), patch: {
+        deliveryStatus: 'failed', failureReason: 'Recusa', wentToLocation: false, payments: null, deliveredItemIds: null,
+        photoUrl: null, attemptPhotoUrl: null,
+      },
+    };
+    await expectResponse(await send(driver.id, command), 409, 'route_stop_changed');
+    assert.deepEqual((await ref.get()).updateTime, before.updateTime);
+    assert.equal((await receipt.get()).exists, false);
+    assert.equal((await order.get()).get('logisticsStatus'), 'em_rota');
+    assert.equal((await sameNumber.get()).get('logisticsStatus'), 'em_rota');
+  }
+});
+
 test('duplicidade ativa é diferente de uma parada removida e não grava uma confirmação',async t=>{
   const a={...stop('a'),orderNumber:'P-TESTE'};
   const f=await fixture(t,{status:'in_progress',stops:[a,{...a,id:'b'}]});

@@ -88,6 +88,7 @@ export type PlaceValue = {
   // Sistema de numeração sequencial (INTERNO - não visível na UI)
   pointCode?: string; // Formato: {ROUTE_CODE}-{SEQUENCE} (ex: "RT-0001-001", "LN-0011-A-002")
   // Campos específicos para pedidos Lunna
+  lunnaOrderId?: string; // ID interno do pedido gravado ao publicar uma parada planejada.
   expectedValue?: number; // Valor total esperado do pedido (billing.finalValue)
   items?: LunnaOrderItem[]; // Lista de produtos do pedido
   deliveredItemIds?: string[]; // IDs dos itens efetivamente entregues

@@ -35,7 +35,7 @@ import { useDriverResource } from '@/hooks/use-driver-resource';
 import { driverCommand,driverQuery } from '@/lib/driver/runtime-client';
 import { routeActionProblem } from '@/lib/driver/route-action-feedback';
 import { hasDeliveryOutcome } from '@/lib/driver/route-lifecycle';
-import type { DriverRoute,DriverNotice,DriverDeliveryValidation } from '@/lib/driver/runtime-contract';
+import type { DriverRoute,DriverNotice,DriverDeliveryValidation,DriverStop } from '@/lib/driver/runtime-contract';
 import { EarningsRequestError } from '@/components/earnings/earnings-shell';
 import type { PlaceValue, Payment } from '@/lib/types';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -82,7 +82,7 @@ export default function RouteDetailsPage() {
     return result;
   }
 
-  const [selectedStop, setSelectedStop] = React.useState<PlaceValue | null>(null);
+  const [selectedStop, setSelectedStop] = React.useState<DriverStop | null>(null);
   const confirmationAttempt=React.useRef<{signature:string;requestId:string;media:Partial<Record<'delivery'|'attempt',{id:string;url:string}>>} | undefined>(undefined);
   const [isConfirmDialogOpen, setIsConfirmDialogOpen] = React.useState(false);
   const [isAcknowledging, setIsAcknowledging] = React.useState(false);
@@ -329,7 +329,7 @@ export default function RouteDetailsPage() {
         attemptPhotoUrl: resolvedAttemptPhotoUrl,
       };
 
-      const result = await routeAction<{ updatedStop: PlaceValue; stopIndex: number; wasPreviouslyFinalized: boolean }>('confirm', {
+      const result = await routeAction<{ updatedStop: Pick<PlaceValue, 'deliveryStatus'>; wasPreviouslyFinalized: boolean }>('confirm', {
         targetStop,media,patch:deliveryPatch,requestId:attempt.requestId,expectedRevision:selectedStop.driverRevision,
       });
 
@@ -373,7 +373,7 @@ export default function RouteDetailsPage() {
     }
   };
 
-  const handleOpenConfirmDialog = (stop: PlaceValue) => {
+  const handleOpenConfirmDialog = (stop: DriverStop) => {
     confirmationAttempt.current=undefined;
     setSelectedStop(stop);
     setIsConfirmDialogOpen(true);
@@ -540,7 +540,7 @@ export default function RouteDetailsPage() {
                                 currentSequence={index}
                               />
                             )}
-                            {stop.orderNumber && route.source === 'lunna' ? (
+                            {stop.orderNumber && stop.isLunnaOrder ? (
                                 <div className="flex items-center gap-2 flex-wrap">
                                     <Badge variant="outline" className="text-xs font-mono bg-blue-50 text-blue-700 border-blue-200">
                                         <Package className="mr-1 h-3 w-3" />
@@ -689,7 +689,7 @@ export default function RouteDetailsPage() {
               : undefined
           }
           // Props Lunna
-          isLunnaOrder={route.source === 'lunna'}
+          isLunnaOrder={selectedStop.isLunnaOrder}
           expectedValue={selectedStop.expectedValue}
           orderNumber={selectedStop.orderNumber}
           items={selectedStop.items}

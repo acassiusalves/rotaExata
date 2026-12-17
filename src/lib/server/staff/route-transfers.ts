@@ -3,6 +3,7 @@ import type { RoutePlanBatchInput, SavedRoutePlanBatch } from '../../route-stop-
 import { getStopIdentityKey, stopHasExecution } from '../../route-stop-utils.ts';
 import type { PlaceValue } from '../../types';
 import { EarningsError } from '../earnings/transport.ts';
+import { readPublishedLunnaOrder } from '../lunna-order-link.ts';
 import { servicePlanningStops, storedPlaces } from './pool-state.ts';
 
 type QueueWrite = (ref: DocumentReference, write: (ref: DocumentReference) => void) => void;
@@ -10,7 +11,8 @@ type Transfer = {
   source: DocumentSnapshot;
   targetId: string;
   serviceId?: string;
-  number: string;
+  orderNumber: string;
+  lunnaOrderId?: string;
   active: boolean;
   code: string | null;
 };
@@ -22,7 +24,7 @@ function conflict(): never {
 function checkPending(stop: PlaceValue, source: unknown) {
   // Only a verified transfer may ignore the Lunna import's exact, full checklist.
   // Keep the original stop intact for the driver and for the audit.
-  const [planning] = servicePlanningStops([stop], source);
+  const [planning] = servicePlanningStops([stop], stop.lunnaOrderId !== undefined ? 'lunna' : source);
   if (stopHasExecution(planning) || stop.failureReason || stop.reconciled || stop.reconciledAt) {
     throw new EarningsError(409, 'staff_stop_execution_exists');
   }
@@ -51,11 +53,15 @@ export async function prepareStopTransfers(
       const target = routes.get(move.targetRouteId);
       const destination = target?.stops.find(item => getStopIdentityKey(item) === key);
       if (!destination || destination.orderNumber !== stop.orderNumber ||
+          destination.lunnaOrderId !== stop.lunnaOrderId ||
           (stop.id && String(destination.id) !== String(stop.id))) conflict();
       if (service?.get('status') === 'completed') throw new EarningsError(409, 'staff_service_closed');
       const origin = service?.get('source') ?? source.get('source');
       checkPending(stop, origin);
-      if (!stop.orderNumber) continue;
+      if (!stop.orderNumber) {
+        if (stop.lunnaOrderId !== undefined) conflict();
+        continue;
+      }
 
       const existing = documents.get(move.targetRouteId);
       const newRoute = created.get(move.targetRouteId);
@@ -68,51 +74,69 @@ export async function prepareStopTransfers(
       }
       const status = existing?.get('status') ?? newRoute?.status;
       const code = existing?.get('code') ?? newRoute?.code;
-      transfers.push({ source, targetId: move.targetRouteId, serviceId: service?.id, number: stop.orderNumber,
+      transfers.push({ source, targetId: move.targetRouteId, serviceId: service?.id,
+        orderNumber: stop.orderNumber, lunnaOrderId: stop.lunnaOrderId,
         active: status === 'dispatched' || status === 'in_progress', code: typeof code === 'string' ? code : null });
     }
   }
 
   // Resolve numbers in the original service. A number alone cannot identify an order.
-  const numbers = [...new Set(transfers.map(move => move.number))];
   const routeNumbers = new Map<string, Set<string>>();
-  function changeMembership(id: string, number: string, add: boolean) {
+  function changeMembership(id: string, number: string, add: boolean, published: boolean) {
     const doc = documents.get(id);
     if (!doc) return;
     const recorded = doc.get('lunnaOrderIds');
+    const useAllNumbers = !published || doc.get('source') === 'lunna' || Boolean(doc.get('serviceId'));
     const ids = routeNumbers.get(id) ?? new Set<string>(Array.isArray(recorded) ? recorded :
-      storedPlaces(doc, 'stops').flatMap(stop => !stop.unlinkedAt && stop.orderNumber ? [stop.orderNumber] : []));
+      storedPlaces(doc, 'stops').flatMap(stop =>
+        !stop.unlinkedAt && stop.orderNumber && (useAllNumbers || stop.lunnaOrderId) ? [stop.orderNumber] : []));
     if (add) ids.add(number);
     else ids.delete(number);
     routeNumbers.set(id, ids);
   }
+
+  function transferOrder(move: Transfer, order: DocumentSnapshot) {
+    const linked = order.get('rotaExataRouteId');
+    if (targets.has(order.id) || (linked && linked !== move.source.id)) conflict();
+    if (['entregue', 'falha'].includes(order.get('logisticsStatus'))) {
+      throw new EarningsError(409, 'staff_stop_execution_exists');
+    }
+    targets.set(order.id, move.targetId);
+    const published = move.lunnaOrderId !== undefined;
+    changeMembership(move.source.id, move.orderNumber, false, published);
+    if (move.active) changeMembership(move.targetId, move.orderNumber, true, published);
+    queueWrite(order.ref, ref => tx.update(ref, {
+      rotaExataRouteId: move.active ? move.targetId : null,
+      rotaExataRouteCode: move.active ? move.code : null,
+      logisticsStatus: move.active ? 'em_rota' : move.serviceId ? 'programado' : null,
+      updatedAt: FieldValue.serverTimestamp(),
+    }));
+  }
+
+  for (const move of transfers) {
+    if (move.lunnaOrderId === undefined) continue;
+    // O despacho de um rascunho avulso não restabelece o vínculo do pedido.
+    if (!move.serviceId && !move.active) conflict();
+    const order = await readPublishedLunnaOrder(db, tx, move, move.source.id);
+    if (!order || (order.get('rotaExataServiceId') || undefined) !== move.serviceId) conflict();
+    transferOrder(move, order);
+  }
+
+  const legacy = transfers.filter(move => move.lunnaOrderId === undefined);
+  const numbers = [...new Set(legacy.map(move => move.orderNumber))];
   for (let index = 0; index < numbers.length; index += 30) {
     const chunk = numbers.slice(index, index + 30);
     const orders = await tx.get(db.collection('orders').where('number', 'in', chunk)
       .select('number', 'rotaExataServiceId', 'rotaExataRouteId', 'logisticsStatus'));
-    for (const move of transfers.filter(item => chunk.includes(item.number))) {
-      const matches = orders.docs.filter(order => order.get('number') === move.number && (move.serviceId
+    for (const move of legacy.filter(item => chunk.includes(item.orderNumber))) {
+      const matches = orders.docs.filter(order => order.get('number') === move.orderNumber && (move.serviceId
         ? order.get('rotaExataServiceId') === move.serviceId
         : !order.get('rotaExataServiceId') && order.get('rotaExataRouteId') === move.source.id));
       // Standalone manual points may carry a free-form order number.
       if (!matches.length && !move.serviceId && move.source.get('source') !== 'lunna') continue;
       const [order] = matches;
-      if (matches.length !== 1 || targets.has(order.id)) conflict();
-      const linked = order.get('rotaExataRouteId');
-      if (linked && linked !== move.source.id) conflict();
-      if (['entregue', 'falha'].includes(order.get('logisticsStatus'))) {
-        throw new EarningsError(409, 'staff_stop_execution_exists');
-      }
-      targets.set(order.id, move.targetId);
-      changeMembership(move.source.id, move.number, false);
-      if (move.active) changeMembership(move.targetId, move.number, true);
-      // A draft has no dispatched driver yet. Keep the service link for later dispatch.
-      queueWrite(order.ref, ref => tx.update(ref, {
-        rotaExataRouteId: move.active ? move.targetId : null,
-        rotaExataRouteCode: move.active ? move.code : null,
-        logisticsStatus: move.active ? 'em_rota' : move.serviceId ? 'programado' : null,
-        updatedAt: FieldValue.serverTimestamp(),
-      }));
+      if (matches.length !== 1) conflict();
+      transferOrder(move, order);
     }
   }
   for (const [id, ids] of routeNumbers) {
