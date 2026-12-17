@@ -230,7 +230,10 @@ function routeEditor(request:Requester,surface:StaffEditorSurface|null,ids:Map<s
       return result;
     } catch(error) {
       if (error instanceof EarningsRequestError && error.status===409) {
-        if (input.planningAllocations?.length) planEpoch++;
+        if (input.planningAllocations?.length) {
+          planEpoch++;
+          if (error.code==='staff_planning_order_changed') throw error;
+        }
         const transferring=!!input.transferIntents?.length;
         const messages:Record<string,string>={
           staff_stop_execution_exists:transferring

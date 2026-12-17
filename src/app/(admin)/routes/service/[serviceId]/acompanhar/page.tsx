@@ -5069,7 +5069,7 @@ export default function ServiceAcompanharPage() {
 
       batchResult.existingRoutes.forEach((result, index) => {
         const update = routeUpdates[index];
-        applySavedRouteResult(update.routeKey, result, confirmedPlan.existingPlans[index].metrics);
+        applySavedRouteResult(update.routeKey, result, result.metrics ?? confirmedPlan.existingPlans[index].metrics);
       });
       batchResult.createdRoutes.forEach((result, index) => {
         const created = preparedNewRoutes[index];

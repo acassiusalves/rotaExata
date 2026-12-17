@@ -126,6 +126,36 @@ export function usePlanningQueue(
     if (latest) setProjection(previous => previous?.anchor === anchor ? {anchor,entries:latest} : previous);
   }
 
+  function discardChangedOrders(stopIds: Set<string>) {
+    const affected = Object.entries(drafts).filter(([,draft]) =>
+      draft.allocations.some(allocation => stopIds.has(allocation.stopId)));
+    if (!affected.length) return;
+
+    setDrafts(previous => {
+      const next = {...previous};
+      for (const [key] of affected) {
+        const draft = next[key];
+        if (!draft) continue;
+        const remaining = draft.allocations.filter(allocation => !stopIds.has(allocation.stopId));
+        if (remaining.length) next[key] = {...draft,allocations:remaining};
+        else delete next[key];
+      }
+      return next;
+    });
+    setPendingEdits(previous => {
+      const next = {...previous};
+      for (const [key,{baseStops}] of affected) {
+        const current = previous[key];
+        if (!current) continue;
+        const remaining = current.filter(stop => !stopIds.has(stop.id));
+        const unchanged = remaining.length === baseStops.length && remaining.every((stop,index) =>
+          getStopIdentityKey(stop) === getStopIdentityKey(baseStops[index]));
+        next[key] = unchanged ? null : remaining;
+      }
+      return next;
+    });
+  }
+
   async function saveDraft(input: PlanInput, save: Editor['plan']) {
     if (!input.planningAllocations?.length) return {result:await save(input),input};
 
@@ -147,6 +177,23 @@ export function usePlanningQueue(
       if (error instanceof RouteStructureConflictError ||
         error instanceof EarningsRequestError && error.status >= 400 && error.status < 500) {
         unconfirmed.current = undefined;
+      }
+      if (error instanceof EarningsRequestError && error.status === 409 && error.code === 'staff_planning_order_changed') {
+        const reported = new Set(error.issues
+          .filter(issue => issue.code === error.code).map(issue => issue.stopId));
+        const affected = (submitted.planningAllocations ?? []).filter(allocation => reported.has(allocation.stopId));
+        const numbers = affected.flatMap(({targetRouteId,stopId}) => {
+          const order = submitted.existingPlans.find(plan => plan.routeId === targetRouteId)
+            ?.plannedStops.find(stop => stop.id === stopId)?.orderNumber;
+          return order ? [order] : [];
+        });
+        discardChangedOrders(new Set(affected.map(allocation => allocation.stopId)));
+        await refresh();
+        const changed = numbers.length > 1 ? 'Os dados dos pedidos ' + numbers.join(', ') + ' mudaram.'
+          : numbers.length === 1 ? 'Os dados do pedido ' + numbers[0] + ' mudaram.' : 'Os dados do pedido mudaram.';
+        const action = numbers.length > 1 ? 'Retire esses pedidos do planejamento no Lunna e envie-os novamente.'
+          : 'Retire o pedido do planejamento no Lunna e envie-o novamente.';
+        throw new RoutePlanBlockedError(changed + ' ' + action);
       }
       if (error instanceof RouteStructureConflictError) await refresh();
       throw error;

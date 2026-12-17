@@ -810,6 +810,7 @@ export default function RouteAcompanharPage() {
   const [isEditStopDialogOpen, setIsEditStopDialogOpen] = React.useState(false);
   const [stopToEdit, setStopToEdit] = React.useState<{ stop: PlaceValue; routeKey: string; index: number; planning?: StaffPlanningStop } | null>(null);
   const [editService, setEditService] = React.useState(createEmptyServiceForm());
+  const editAddressLookup = React.useRef(0);
   const [showEditMap, setShowEditMap] = React.useState(false);
   const [editMapType, setEditMapType] = React.useState<'hybrid' | 'roadmap'>('hybrid');
 
@@ -2270,6 +2271,7 @@ export default function RouteAcompanharPage() {
   const handleEditServiceChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { id, value } = e.target;
     const addressEdited = ['rua', 'numero', 'bairro', 'cidade', 'cep'].includes(id);
+    if (addressEdited || id === 'locationLink') editAddressLookup.current++;
     setEditService(prev => ({
       ...prev, [id]: value,
       ...(addressEdited && value !== prev[id as keyof typeof prev] ? { lat: null, lng: null } : {}),
@@ -4064,6 +4066,7 @@ export default function RouteAcompanharPage() {
 
     // Populate edit form with current stop data
     if (planningQueue.blockMutation(routeKey)) return;
+    const lookup = ++editAddressLookup.current;
     setStopToEdit({ stop: targetStop, routeKey, index, planning });
 
     // Endereço estruturado vem do cadastro do cliente (Luna). Pontos legados —
@@ -4096,8 +4099,8 @@ export default function RouteAcompanharPage() {
 
     // Reverse geocode só quando o ponto não tem endereço estruturado
     if (!hasStructuredAddress && targetStop.lat && targetStop.lng) {
-      const addressDetails = await reverseGeocode(targetStop.lat, targetStop.lng);
-      if (addressDetails) {
+      const addressDetails = await reverseGeocode(targetStop.lat, targetStop.lng).catch(() => null);
+      if (addressDetails && lookup === editAddressLookup.current) {
         setEditService(prev => ({
           ...prev,
           rua: addressDetails.rua || prev.rua,
@@ -4690,7 +4693,7 @@ export default function RouteAcompanharPage() {
 
       batchResult.existingRoutes.forEach((result, index) => {
         const update = routeUpdates[index];
-        applySavedRouteResult(update.routeKey, result, confirmedPlan.existingPlans[index].metrics);
+        applySavedRouteResult(update.routeKey, result, result.metrics ?? confirmedPlan.existingPlans[index].metrics);
       });
       batchResult.createdRoutes.forEach((result, index) => {
         const created = preparedNewRoutes[index];
@@ -5650,6 +5653,7 @@ export default function RouteAcompanharPage() {
       <Dialog open={isEditStopDialogOpen} onOpenChange={(open) => {
         if (planningQueue.savingAddress) return;
         if (!open) {
+          editAddressLookup.current++;
           setStopToEdit(null);
           setEditService(createEmptyServiceForm());
         }
