@@ -49,6 +49,8 @@ async function drag(page, source, target) {
   } finally {
     await page.mouse.up();
   }
+  // The pointer sensor suppresses document clicks for 50 ms after a drop.
+  await page.waitForTimeout(70);
 }
 
 const queuedPoint = (page, item) => page.getByRole('button',{name:'Arrastar pedido '+item.stop.orderNumber,exact:true});
@@ -191,6 +193,7 @@ for (const view of ['route','service']) {
       await expect(queued).toBeVisible();
       await expect(stop(page,item.stop.customerName)).toHaveCount(0);
       await drag(page,queued,stop(page,second.customerName));
+      await expect(stop(page,item.stop.customerName)).toBeVisible();
       const result = applyPlanning(page);
       await page.getByRole('button',{name:'Aplicar Todas as Edições',exact:true}).click();
       const applied = await result;
