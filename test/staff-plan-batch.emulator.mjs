@@ -10,8 +10,147 @@ import { applyStaffEditorCommand } from '../src/lib/server/staff/editor-commands
 import { staffRouteRevision } from '../src/lib/server/staff/route-commands.ts';
 import { readStaffEditor } from '../src/lib/server/staff/editor-read.ts';
 import { staffPlanPayload } from '../src/lib/staff/editor-payload.ts';
+import { serializeDriverRoute } from '../src/lib/driver/runtime-contract.ts';
+import { stopAddressVersion } from '../src/lib/stop-address.ts';
 
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8181');
+
+test('publishes a Lunna planning point only on Apply and preserves route progress and GPS',async()=>{
+  const app=initializeApp({projectId:'demo-rotaexata-driver'},'staff-plan-lunna-queue');
+  const db=getFirestore(app);
+  const route=db.collection('routes').doc();
+  const service=db.collection('services').doc();
+  const order=db.collection('orders').doc();
+  const queue=db.collection('lunnaPlanningStops').doc(order.id);
+  const notice=db.collection('routeChangeNotifications').doc(route.id);
+  const actor={userId:'10000000-0000-4000-8000-000000000001',name:'Operador teste'};
+  const orderData={number:'P-017',client:{id:'c17',name:'Ana'},
+    shipping:{street:'Rua A',city:'Goiânia',deliveryPeriod:'Tarde'},billing:{finalValue:105.25},
+    items:[{subtotal:105.25,quantity:1,code:'SKU-1'},{quantity:2,code:'SKU-2',subtotal:0}],
+    complement:{notes:'Portão azul'},logisticsStatus:'pendente'};
+  const client=db.doc('clientes/c17');
+  const clientData={nome:'Ana Cadastro',codigo:17,rua:'Rua B',numero:'42',cidade:'Goiânia',estado:'GO'};
+  const location={lat:-16.71,lng:-49.21};
+  const point={id:'lunna-'+order.id,placeId:'new',address:'Rua B, 42',lat:-16.6,lng:-49.2,
+    orderNumber:orderData.number,expectedValue:105.25,deliveryStatus:'pending'};
+  const first={id:'S1',placeId:'first',address:'Rua Um',lat:-16.61,lng:-49.21,
+    deliveryStatus:'completed',photoUrl:'https://example.test/proof'};
+  const last={id:'S3',placeId:'last',address:'Rua Três',lat:-16.62,lng:-49.22,deliveryStatus:'pending'};
+  const marker={version:1,stopId:point.id,requestedRouteId:route.id,serviceId:service.id};
+  const allocation={orderId:order.id,stopId:point.id,targetRouteId:route.id,expectedDriverId:'planning-driver',
+    expectedAddress:stopAddressVersion(point)};
+  const request={commandId:randomUUID(),existingPlans:[{
+    routeId:route.id,expectedStatus:'in_progress',
+    baseStops:[{id:first.id,lat:first.lat,lng:first.lng},{id:last.id,lat:last.lat,lng:last.lng}],
+    plannedStops:[{id:first.id},{id:point.id,orderNumber:point.orderNumber},{id:last.id}],
+  }],planningAllocations:[allocation]};
+  const competing={...request,commandId:randomUUID()};
+  let noticeId;
+  try {
+    await Promise.all([
+      client.create(clientData),
+      route.create({code:'LNS-FIX-A',serviceCode:'LNS-FIX',serviceId:service.id,source:'lunna',
+        driverId:'planning-driver',status:'in_progress',stops:[first,last],currentStopIndex:1}),
+      service.create({code:'LNS-FIX',source:'lunna',status:'in_progress',allStops:[first,last],stats:{totalDeliveries:2}}),
+      order.create({...orderData,rotaExataPlanning:marker}),
+      queue.create({...marker,orderId:order.id,stop:point,queuedAt:Timestamp.now(),queuedBy:actor.userId,
+        orderFingerprint:'7d08f5c7cc29b1cb90e60e16fca6bd3abfbec294ead3d40ba6d77b5807b67402'}),
+    ]);
+    const driverStops=async()=>serializeDriverRoute(route.id,(await route.get()).data()).stops;
+    assert.deepEqual((await driverStops()).map(stop=>stop.id),['S1','S3']);
+    assert.equal((await notice.get()).exists,false);
+    assert.equal((await order.get()).get('rotaExataRouteId'),undefined);
+
+    const oldPool={commandId:randomUUID(),poolMove:{kind:'allocate',routeId:route.id,stopKey:'order:p-017'},
+      existingPlans:request.existingPlans};
+    await assert.rejects(applyStaffPlanBatch(db,actor,oldPool),{status:409});
+    await assert.rejects(applyStaffPlanBatch(db,actor,request,{route:()=>true,service:()=>false}),{status:403});
+    await assert.rejects(applyStaffPlanBatch(db,actor,{...request,planningAllocations:[
+      {...allocation,expectedDriverId:'another-driver'},
+    ]}),{status:409,code:'staff_planning_stale'});
+
+    await client.update({telefone:'62999999999'});
+    await assert.rejects(applyStaffPlanBatch(db,actor,request),{status:409,code:'staff_planning_order_changed'});
+    await client.set(clientData);
+    await queue.update({'stop.address':'Rua corrigida em outra aba'});
+    await assert.rejects(applyStaffPlanBatch(db,actor,request),{status:409,code:'staff_planning_stale'});
+    await queue.update({'stop.address':point.address});
+    await route.update({stops:[first,{...last,deliveryStatus:'arrived'}]});
+    await assert.rejects(applyStaffPlanBatch(db,actor,request),{status:409,code:'staff_planning_position_changed'});
+    await route.update({stops:[first,last],currentLocation:location,lastUpdated:Timestamp.now()});
+    assert.deepEqual((await driverStops()).map(stop=>stop.id),['S1','S3']);
+    assert.equal((await queue.get()).exists,true);
+    assert.equal((await notice.get()).exists,false);
+
+    const attempts=await Promise.allSettled([applyStaffPlanBatch(db,actor,request),applyStaffPlanBatch(db,actor,competing)]);
+    assert.equal(attempts.filter(attempt=>attempt.status==='fulfilled').length,1);
+    const action=attempts[0].status==='fulfilled' ? request:competing;
+    const winner=attempts.find(attempt=>attempt.status==='fulfilled');
+    const rejected=attempts.find(attempt=>attempt.status==='rejected');
+    assert.equal(rejected.reason.code,'staff_planning_stale');
+    const result=winner.value;
+    noticeId=result.existingRoutes[0].noticeId;
+    const [saved,publishedOrder,publishedService,publishedNotice,pending]=await Promise.all([
+      route.get(),order.get(),service.get(),notice.get(),queue.get(),
+    ]);
+    assert.deepEqual((await driverStops()).map(stop=>stop.id),['S1',point.id,'S3']);
+    assert.equal(saved.get('stops')[0].photoUrl,first.photoUrl);
+    assert.equal(saved.get('stops')[1].lunnaOrderId,order.id);
+    assert.equal(saved.get('stops')[1].address,point.address);
+    assert.equal(saved.get('currentStopIndex'),1);
+    assert.deepEqual(saved.get('currentLocation'),location);
+    assert.equal(publishedOrder.get('logisticsStatus'),'em_rota');
+    assert.equal(publishedOrder.get('rotaExataRouteId'),route.id);
+    assert.equal(publishedOrder.get('rotaExataServiceId'),service.id);
+    assert.equal(publishedOrder.get('rotaExataPlanning'),undefined);
+    assert.equal(publishedService.get('stats.totalDeliveries'),3);
+    assert.equal(publishedService.get('allStops').filter(stop=>stop.orderNumber===point.orderNumber).length,1);
+    assert.equal(pending.exists,false);
+    assert.equal(publishedNotice.get('staffNoticeId'),noticeId);
+    assert.equal((await applyStaffPlanBatch(db,actor,action)).replayed,true);
+    await assert.rejects(applyStaffPlanBatch(db,actor,{...request,commandId:randomUUID()}),{status:409});
+    assert.equal((await notice.get()).updateTime.isEqual(publishedNotice.updateTime),true);
+  } finally {
+    await Promise.all([
+      route.delete(),service.delete(),order.delete(),queue.delete(),notice.delete(),client.delete(),
+      ...[request,competing].flatMap(({commandId})=>[
+        db.doc('rotaStaffCommands/'+commandId).delete(),db.doc('activity_log/staff-'+commandId).delete(),
+      ]),
+      ...(noticeId ? [db.doc('rotaStaffRouteNotices/'+noticeId).delete()] : []),
+    ]);
+    await deleteApp(app);
+  }
+});
+
+test('a planning point in a standalone route cannot be published through an ordinary plan',async()=>{
+  const app=initializeApp({projectId:'demo-rotaexata-driver'},'staff-plan-standalone-queue');
+  const db=getFirestore(app);
+  const route=db.collection('routes').doc();
+  const order=db.collection('orders').doc();
+  const queue=db.collection('lunnaPlanningStops').doc(order.id);
+  const stop={id:'lunna-'+'d'.repeat(64),placeId:'one',address:'Rua de teste',lat:-16.6,lng:-49.2,
+    orderNumber:'P-030',deliveryStatus:'pending'};
+  const marker={version:1,stopId:stop.id,requestedRouteId:route.id,serviceId:null};
+  const actor={userId:'10000000-0000-4000-8000-000000000001',name:'Operador teste'};
+  const commandId=randomUUID();
+  try {
+    await Promise.all([
+      route.create({code:'ROTA-AVULSA',source:'rota-exata',status:'dispatched',driverId:'driver-qa',stops:[]}),
+      order.create({number:stop.orderNumber,logisticsStatus:'pendente',rotaExataPlanning:marker}),
+      queue.create({...marker,orderId:order.id,stop,queuedAt:Timestamp.now(),queuedBy:actor.userId,
+        orderFingerprint:'1'.repeat(64)}),
+    ]);
+    const attempt=applyStaffPlanBatch(db,actor,{commandId,existingPlans:[{routeId:route.id,
+      baseStops:[],plannedStops:[{id:stop.id,orderNumber:stop.orderNumber,lat:stop.lat,lng:stop.lng,address:stop.address}]}]});
+    await assert.rejects(attempt,{status:409,code:'staff_planning_stale'});
+    assert.equal((await queue.get()).exists,true);
+    assert.deepEqual((await route.get()).get('stops'),[]);
+  } finally {
+    await Promise.all([route.delete(),order.delete(),queue.delete(),db.doc('rotaStaffCommands/'+commandId).delete(),
+      db.doc('activity_log/staff-'+commandId).delete(),db.doc('routeChangeNotifications/'+route.id).delete()]);
+    await deleteApp(app);
+  }
+});
 
 test('staff plan rebase preserves driver proofs, applies retry once and rejects a now-finalized route',async()=>{
   const app=initializeApp({projectId:'demo-rotaexata-driver'},'staff-plan-tests');

@@ -15,6 +15,7 @@ import { availableRouteStops,getStopIdentityKey,poolStopKeys,removeStopWithSameI
 import { EarningsError } from '../earnings/transport.ts';
 import { servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
 import { prepareStopTransfers } from './route-transfers.ts';
+import { prepareLunnaPlanning } from './lunna-planning.ts';
 
 type Operator=BoardWriteActor & {name:string;sourceUid?:string;scopeId?:string};
 type QueueWrite=(ref:DocumentReference,write:(ref:DocumentReference)=>void)=>void;
@@ -284,7 +285,13 @@ async function canonicalPlan(db:Firestore,tx:Transaction,batch:StaffPlanBatch,by
   }
 
   const pool=batch.poolMove ? await preparePoolMove(db,tx,batch,routeDocs[0],services.get(routeDocs[0].get('serviceId')),queueWrite,visibility):undefined;
+  const planningRoutes=await prepareLunnaPlanning(db,tx,batch,routeDocs,services,queueWrite,visibility);
   const existingPlans=batch.existingPlans.map((plan,index)=>{
+    const planning=planningRoutes.get(plan.routeId);
+    if (planning) return {
+      ...plan,plannedStops:planning.stops,metadata:planning.metadata,
+      metrics:plan.metrics ?? {encodedPolyline:'',distanceMeters:0,duration:'0s'},
+    };
     const linked=services.get(routeDocs[index].get('serviceId'));
     const latest=places(routeDocs[index],'stops');
     const knownNumbers=new Set(latest.map(stop=>stop.orderNumber));

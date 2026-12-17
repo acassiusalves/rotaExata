@@ -30,7 +30,7 @@ export function staffPlanPayload(commandId:string,input:RoutePlanBatchInput & {d
         id:typeof id==='number' ? String(id):id,placeId,pointCode,orderNumber,address,lat,lng,
       })),
       plannedStops:plan.plannedStops.map(stop=>editorStop({...stop,id:stop.id!=null ? String(stop.id):undefined})),
-      metadata:plan.metadata ? metadata(plan.metadata):undefined,
+      metadata:plan.metadata && Object.keys(plan.metadata).length ? metadata(plan.metadata):undefined,
       unassignedStops:Array.isArray(plan.metadata?.unassignedStops) ? plan.metadata!.unassignedStops.map(editorStop):undefined,
     })),
     newRoutes:input.newRoutes?.map(route=>({
@@ -38,6 +38,7 @@ export function staffPlanPayload(commandId:string,input:RoutePlanBatchInput & {d
       data:{...metadata(route.data),routeKey:route.data.routeKey,encodedPolyline:route.data.encodedPolyline,
         distanceMeters:route.data.distanceMeters,duration:route.data.duration},
     })),
-    poolMove:input.poolMove,transferIntents:input.transferIntents,serviceLink:input.serviceLink,draftDispatch:input.draftDispatch,unlink:input.unlink,
+    poolMove:input.poolMove,planningAllocations:input.planningAllocations,transferIntents:input.transferIntents,
+    serviceLink:input.serviceLink,draftDispatch:input.draftDispatch,unlink:input.unlink,
   });
 }

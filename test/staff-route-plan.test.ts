@@ -32,3 +32,20 @@ test('a pool move requires the status and exclusively edits its own route',()=>{
     assert.equal(staffPlanBatchSchema.safeParse({...move,existingPlans:[{...move.existingPlans[0],...plan}]}).success,false);
   }
 });
+
+test('a queued Lunna point requires a matching route plan and an explicit allocation intent',()=>{
+  const plan={...base.existingPlans[0],expectedStatus:'in_progress',metadata:undefined,
+    plannedStops:[{id:'s1'},{id:'lunna-point',orderNumber:'P-017'}]};
+  const allocation={orderId:'order-17',stopId:'lunna-point',targetRouteId:'route-one',
+    expectedDriverId:'d1',expectedAddress:'[]'};
+  const request={commandId:base.commandId,existingPlans:[plan],planningAllocations:[allocation]};
+  assert.equal(staffPlanBatchSchema.safeParse(request).success,true);
+  const variants=[
+    {...request,planningAllocations:[allocation,allocation]},
+    {...request,planningAllocations:[{...allocation,targetRouteId:'other-route'}]},
+    {...request,existingPlans:[{...plan,plannedStops:[{id:'s1'}]}]},
+    {...request,existingPlans:[{...plan,metadata:{driverId:'d2'}}]},
+    {...request,poolMove:{kind:'allocate',routeId:plan.routeId,stopKey:'order:p-017'}},
+  ];
+  for (const variant of variants) assert.equal(staffPlanBatchSchema.safeParse(variant).success,false);
+});
