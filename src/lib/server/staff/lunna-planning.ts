@@ -1,7 +1,8 @@
-import { FieldValue, Timestamp, type DocumentData, type DocumentReference,
+import { FieldValue, Timestamp, type CollectionReference, type DocumentData, type DocumentReference,
   type DocumentSnapshot, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { factsHash } from '../../../../functions/src/earnings-source-adapter.ts';
+import { isValidOrigin } from '../../default-origin.ts';
 import { getStopIdentityKey, stopHasExecution } from '../../route-stop-utils.ts';
 import { stopAddressVersion } from '../../stop-address.ts';
 import { routeDocumentId, staffPlannedPlaceSchema } from '../../staff/route-contract.ts';
@@ -109,7 +110,7 @@ function planRoute(route: DocumentSnapshot, plan: StaffPlanBatch['existingPlans'
   let protectedLength = currentStopIndex;
   const source = route.get('source');
   latest.forEach((stop, index) => {
-    const origin = (stop as PlaceValue & { lunnaOrderId?: string }).lunnaOrderId ? 'lunna' : source;
+    const origin = stop.lunnaOrderId ? 'lunna' : source;
     const [execution] = servicePlanningStops([stop], origin);
     if (stopHasExecution(execution) || execution.deliveryStatus === 'en_route') {
       protectedLength = Math.max(protectedLength, index + 1);
@@ -122,7 +123,7 @@ function planRoute(route: DocumentSnapshot, plan: StaffPlanBatch['existingPlans'
 }
 
 async function requirePlanningIntents(
-  queue: FirebaseFirestore.CollectionReference, tx: Transaction, batch: StaffPlanBatch, routes: DocumentSnapshot[],
+  queue: CollectionReference, tx: Transaction, batch: StaffPlanBatch, routes: DocumentSnapshot[],
 ) {
   const explicit = new Map(batch.planningAllocations?.map(item => [item.stopId, item.targetRouteId]));
   const published = new Map(routes.map(route => [route.id, new Set(storedPlaces(route, 'stops')
@@ -180,7 +181,7 @@ export async function prepareLunnaPlanning(
         stopAddressVersion(entry.stop) !== intent.expectedAddress) {
       deny('staff_planning_stale');
     }
-    if ((!entry.stop.lat && !entry.stop.lng) || !entry.stop.address.trim()) deny('staff_planning_address_required');
+    if (!isValidOrigin(entry.stop) || !entry.stop.address.trim()) deny('staff_planning_address_required');
     const allocation = { entry, order: orderDocs[index], queue: queueDocs[index] };
     validateOrder(allocation, clients.get(allocation.order.get('client.id')));
     if (containsOrder([...storedPlaces(route, 'stops'), ...storedPlaces(route, 'unassignedStops')], entry.stop)) {
@@ -191,7 +192,7 @@ export async function prepareLunnaPlanning(
     grouped.set(route.id, group);
     if (service) {
       const additions = byService.get(service.id) ?? [];
-      additions.push({ ...entry.stop, lunnaOrderId: entry.orderId } as PlaceValue);
+      additions.push({ ...entry.stop, lunnaOrderId: entry.orderId });
       byService.set(service.id, additions);
     }
   }

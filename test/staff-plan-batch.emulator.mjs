@@ -75,6 +75,11 @@ test('publishes a Lunna planning point only on Apply and preserves route progres
     await queue.update({'stop.address':'Rua corrigida em outra aba'});
     await assert.rejects(applyStaffPlanBatch(db,actor,request),{status:409,code:'staff_planning_stale'});
     await queue.update({'stop.address':point.address});
+    await queue.update({'stop.lat':0});
+    await assert.rejects(applyStaffPlanBatch(db,actor,{...request,planningAllocations:[
+      {...allocation,expectedAddress:stopAddressVersion({...point,lat:0})},
+    ]}),{status:409,code:'staff_planning_address_required'});
+    await queue.update({'stop.lat':point.lat});
     await route.update({stops:[first,{...last,deliveryStatus:'arrived'}]});
     await assert.rejects(applyStaffPlanBatch(db,actor,request),{status:409,code:'staff_planning_position_changed'});
     await route.update({stops:[first,last],currentLocation:location,lastUpdated:Timestamp.now()});
