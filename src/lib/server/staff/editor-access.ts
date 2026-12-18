@@ -4,6 +4,7 @@ import { staffSourceDb } from './source';
 import { staffEditorPath,staffPathAllowed,type StaffEditorSurface } from '../../staff/access';
 import { EarningsError } from '../earnings/transport';
 import type { PoolVisibility } from './pool-state';
+import type { PlanningVisibility } from './lunna-planning';
 
 export async function requireStaffEditor(request:Request,surface:StaffEditorSurface,trackBoard=false) {
   const actor=await (trackBoard ? requireStaffBoardActor : requireStaffActor)(request,'session');
@@ -41,6 +42,17 @@ export function planningEditorVisibility(actor:StaffActor,surface:StaffEditorSur
       surface.view==='route-follow' && surface.anchor===doc.id ||
       surface.view==='service-follow' && surface.anchor===doc.get('serviceId')
     ),
+  };
+}
+
+export function planningApplyVisibility(actor:StaffActor,surface:StaffEditorSurface):PlanningVisibility {
+  const source=planningEditorVisibility(actor,surface);
+  return {
+    service:source.service,
+    sourceRoute:source.route,
+    route:surface.view==='route-follow'
+      ? doc=>staffPathAllowed(actor,'/routes/'+doc.id+'/acompanhar')
+      : source.route,
   };
 }
 

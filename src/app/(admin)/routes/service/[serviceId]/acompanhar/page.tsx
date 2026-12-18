@@ -94,7 +94,6 @@ import {
   DragStartEvent,
   DragOverlay,
   defaultDropAnimationSideEffects,
-  useDraggable,
 } from '@dnd-kit/core';
 import type { DropAnimation } from '@dnd-kit/core';
 import {
@@ -102,7 +101,7 @@ import {
 } from '@dnd-kit/sortable';
 import { RouteStopTransferDialog, type TransferSelection } from '@/components/routes/route-stop-transfer';
 import { RouteTimeline } from '@/components/routes/route-timeline';
-import { LunnaPlanningStops } from '@/components/routes/lunna-planning-stops';
+import { UnassignedStopsBar } from '@/components/routes/unassigned-stops-bar';
 import { usePlanningQueue } from '@/components/staff/use-planning-queue';
 import type { StaffPlanningStop } from '@/lib/staff/editor-contract';
 import { useToast } from '@/hooks/use-toast';
@@ -347,134 +346,6 @@ const kMeansCluster = (stops: PlaceValue[], k: number, maxIterations = 20) => {
   }
 
   return clusters.filter(c => c.length > 0);
-};
-
-const UnassignedStopItem: React.FC<{
-  stop: PlaceValue;
-  index: number;
-  onOpenInfo: (stopId: string) => void;
-}> = ({ stop, index, onOpenInfo }) => {
-  const hasValidCoords = stop.lat && stop.lng && stop.lat !== 0 && stop.lng !== 0;
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
-    id: `unassigned-${stop.id ?? stop.placeId ?? index}`,
-    data: { routeKey: 'unassigned', index, stop },
-    disabled: !hasValidCoords,
-  });
-
-  const style = {
-    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
-    opacity: isDragging ? 0.5 : 1,
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...(hasValidCoords ? listeners : {})}
-      {...(hasValidCoords ? attributes : {})}
-      className={`text-left text-sm p-2 rounded-md border border-dashed ${
-        hasValidCoords
-          ? 'hover:bg-muted border-gray-300 cursor-grab active:cursor-grabbing'
-          : 'border-amber-300 bg-amber-50 dark:bg-amber-950/20 cursor-not-allowed opacity-70'
-      }`}
-      title={hasValidCoords ? 'Arraste para uma rota' : 'Edite o endereço primeiro (clique em Editar na tabela abaixo)'}
-      onClick={(e) => {
-        if (!isDragging && hasValidCoords) {
-          onOpenInfo(String(stop.id));
-        }
-      }}
-    >
-      <div className="flex items-center gap-2">
-        <div className={`h-2 w-2 rounded-full ${hasValidCoords ? 'bg-black' : 'bg-amber-500'}`} />
-        <span className="flex-1 truncate">{stop.customerName || stop.address}</span>
-        {!hasValidCoords && <span className="text-xs text-amber-600 flex-shrink-0">sem coordenadas</span>}
-      </div>
-    </div>
-  );
-};
-
-const UnassignedStopCircle: React.FC<{
-  stop: PlaceValue;
-  index: number;
-  onOpenInfo: (stopId: string) => void;
-}> = ({ stop, index, onOpenInfo }) => {
-  const hasValidCoords = stop.lat && stop.lng && stop.lat !== 0 && stop.lng !== 0;
-
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
-    id: `unassigned-${stop.id ?? stop.placeId ?? index}`,
-    data: { routeKey: 'unassigned', index, stop },
-    disabled: !hasValidCoords,
-  });
-
-  const style = {
-    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
-    opacity: isDragging ? 0.5 : 1,
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...(hasValidCoords ? listeners : {})}
-      {...(hasValidCoords ? attributes : {})}
-      className={`flex items-center justify-center ${
-        hasValidCoords ? 'cursor-grab active:cursor-grabbing' : 'cursor-not-allowed opacity-70'
-      }`}
-      title={hasValidCoords ? `${stop.customerName || stop.address?.split(',')[0] || 'Ponto'} - Arraste para uma rota` : 'Sem coordenadas válidas'}
-      onClick={(e) => {
-        if (!isDragging && hasValidCoords) {
-          onOpenInfo(String(stop.id));
-        }
-      }}
-    >
-      {/* Círculo numerado - tamanho igual aos da timeline */}
-      <div className={`
-        relative flex h-6 w-6 items-center justify-center rounded-full
-        ${hasValidCoords
-          ? 'bg-black dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-200'
-          : 'bg-amber-500'
-        }
-      `}>
-        <span className={`text-xs font-semibold ${hasValidCoords ? 'text-white dark:text-black' : 'text-white'}`}>
-          {index + 1}
-        </span>
-
-        {/* Indicador de alerta se não tiver coordenadas */}
-        {!hasValidCoords && (
-          <div className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500 border border-white" />
-        )}
-      </div>
-    </div>
-  );
-};
-
-const UnassignedStopsTimeline: React.FC<{
-  stops: PlaceValue[];
-  onOpenInfo: (stopId: string) => void;
-}> = ({ stops, onOpenInfo }) => {
-  if (stops.length === 0) return null;
-
-  return (
-    <div className="w-full border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 p-4">
-      <div className="flex items-center gap-2 mb-3">
-        <PackagePlus className="h-4 w-4 text-muted-foreground" />
-        <h4 className="text-sm font-medium text-muted-foreground">
-          Serviços não alocados ({stops.length})
-        </h4>
-      </div>
-
-      <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600">
-        {stops.map((stop, index) => (
-          <UnassignedStopCircle
-            key={`unassigned-${stop.id ?? stop.placeId ?? index}`}
-            stop={stop}
-            index={index}
-            onOpenInfo={onOpenInfo}
-          />
-        ))}
-      </div>
-    </div>
-  );
 };
 
 const EditableRouteName: React.FC<{
@@ -1122,6 +993,7 @@ export default function ServiceAcompanharPage() {
 
           const routeInfo: RouteInfo = {
             code: routeDoc.code,
+            serviceId: routeDoc.serviceId,
             status: routeDoc.status,
             name: routeDoc.name,
             stops: routeDoc.stops || [],
@@ -3192,10 +3064,12 @@ export default function ServiceAcompanharPage() {
     if (typeof planningStopId === 'string') {
       const target = overRouteKey ? getRoute(overRouteKey) : null;
       const id = overRouteKey ? getFirestoreRouteId(overRouteKey) : null;
+      const additional = additionalRoutes.find(route => route.id === id);
       const driverId = id && persistedDrivers.current.has(id) ? persistedDrivers.current.get(id)
-        : assignedDrivers[overRouteKey] ?? additionalRoutes.find(route => route.id === id)?.driverId;
+        : assignedDrivers[overRouteKey] ?? additional?.driverId;
       planningQueue.stage(planningStopId, target && id ? {
         key:overRouteKey,id,route:target,driverId,baseStops:getPersistedStops(id,target.stops),
+        serviceId:(additional ? additional.data.serviceId : target.serviceId ?? routeData?.serviceId) ?? null,
       } : undefined,over.data.current?.stop as PlaceValue | undefined);
       return;
     }
@@ -5335,8 +5209,8 @@ export default function ServiceAcompanharPage() {
           }}>
         <Tabs defaultValue="organize" className="w-full">
           <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-8 py-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className='flex items-center gap-4'>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex min-w-0 flex-wrap items-center gap-4">
                  {/* Search Bar */}
                  <div className="relative w-64">
                    <Search className="absolute left-2.5 top-2 h-4 w-4 text-muted-foreground" />
@@ -5370,22 +5244,18 @@ export default function ServiceAcompanharPage() {
                    <Bug className="h-4 w-4" />
                  </Button>
 
-                 {/* Timeline horizontal de pontos não alocados */}
-                 {unassignedStops.length > 0 && (
-                   <div className="flex items-center gap-2 pl-4 border-l border-slate-300 dark:border-slate-600">
-                     <span className="text-xs font-medium text-muted-foreground">Não Alocados</span>
-                     <div className="flex items-center gap-2">
-                       {unassignedStops.map((stop, index) => (
-                         <UnassignedStopCircle
-                           key={`unassigned-${stop.id ?? stop.placeId ?? index}`}
-                           stop={stop}
-                           index={index}
-                           onOpenInfo={(id) => mapApiRef.current?.openStopInfo(id)}
-                         />
-                       ))}
-                     </div>
-                   </div>
-                 )}
+                 <UnassignedStopsBar
+                   stops={unassignedStops}
+                   entries={planningQueue.available}
+                   loadError={planningQueue.loadError}
+                   staleOrders={planningQueue.staleOrders}
+                   destination={id => {
+                     const item = routesForTable.find(route => getExistingRouteId(route.key) === id);
+                     return item?.data.code || item?.name || id;
+                   }}
+                   onOpenInfo={id => mapApiRef.current?.openStopInfo(id)}
+                   onEdit={entry => void handleEditStop(entry.stopId, entry)}
+                 />
               </div>
               <div className='flex items-center gap-2'>
                 {Object.values(pendingEdits).some(v => v !== null) && (
@@ -5454,12 +5324,6 @@ export default function ServiceAcompanharPage() {
           <div className="p-8">
             <TabsContent value="organize" className="m-0">
               <div className="bg-white dark:bg-slate-900 rounded-lg shadow-sm overflow-hidden">
-                  <LunnaPlanningStops entries={planningQueue.available} loadError={planningQueue.loadError} staleOrders={planningQueue.staleOrders}
-                    destination={(id) => {
-                      const item = routesForTable.find(route => getExistingRouteId(route.key) === id);
-                      return item?.data.code || item?.name || id;
-                    }}
-                    onEdit={entry => void handleEditStop(entry.stopId, entry)} />
                    {isLoading ? (
                     <div className="flex h-48 items-center justify-center">
                       <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -5655,7 +5519,7 @@ export default function ServiceAcompanharPage() {
                                     {stopsWithIssues.length} endereço(s) precisam de correção
                                 </p>
                                 <p className="text-sm text-amber-600 dark:text-amber-400">
-                                    Edite os endereços abaixo para geocodificá-los. Após corrigir, arraste-os do popover para uma rota.
+                                    Edite os endereços abaixo para geocodificá-los. Após corrigir, arraste os pontos da barra de Não alocados para a rota.
                                 </p>
                             </div>
                         </div>
@@ -5668,7 +5532,7 @@ export default function ServiceAcompanharPage() {
                                     {stopsValid.length} pedido(s) não alocado(s)
                                 </p>
                                 <p className="text-sm text-blue-600 dark:text-blue-400">
-                                    Arraste-os do popover para uma rota.
+                                    Arraste os pontos numerados da barra de Não alocados para a rota.
                                 </p>
                             </div>
                         </div>
@@ -5681,7 +5545,7 @@ export default function ServiceAcompanharPage() {
                                     + {stopsValid.length} pedido(s) prontos para alocar
                                 </p>
                                 <p className="text-sm text-blue-600 dark:text-blue-400">
-                                    Arraste-os do popover para uma rota.
+                                    Arraste os pontos numerados da barra de Não alocados para a rota.
                                 </p>
                             </div>
                         </div>

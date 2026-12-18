@@ -20,6 +20,7 @@ type RouteDraft = { baseStops: PlaceValue[]; allocations: PlanningAllocation[] }
 type Destination = {
   key: string;
   id: string;
+  serviceId: string | null;
   route: RouteInfo;
   driverId?: string | null;
   baseStops: PlaceValue[];
@@ -54,7 +55,8 @@ export function usePlanningQueue(
   const staleOrders = projection?.anchor === anchor && !loadError ? Object.entries(drafts).flatMap(([key,draft]) =>
     draft.allocations.flatMap(allocation => {
       const current = entries.find(entry => entry.stopId === allocation.stopId);
-      if (current?.addressVersion === allocation.expectedAddress) return [];
+      if (current?.addressVersion === allocation.expectedAddress &&
+          current.requestedRouteId === (allocation.requestedRouteId ?? allocation.targetRouteId)) return [];
       return [pendingEdits[key]?.find(stop => stop.id === allocation.stopId)?.orderNumber ?? allocation.orderId];
     })) : [];
 
@@ -67,8 +69,13 @@ export function usePlanningQueue(
   function stage(stopId: string, target: Destination | undefined, before: PlaceValue | undefined) {
     const entry = available.find(row => row.stopId === stopId);
     if (!entry) return;
-    if (!target || target.id !== entry.requestedRouteId) {
-      toast({variant:'destructive',title:'Solte o pedido na rota escolhida no Lunna.'});
+    if (!target) {
+      toast({variant:'destructive',title:'Solte o pedido na linha do tempo de uma rota.'});
+      return;
+    }
+    if (target.serviceId !== entry.serviceId) {
+      toast({variant:'destructive',title:entry.serviceId
+        ? 'Escolha uma rota do mesmo serviço.' : 'Escolha uma rota avulsa.'});
       return;
     }
     const hasTransfer = Object.entries(pendingEdits).some(([key,stops])=>stops?.some(stop=>
@@ -106,6 +113,7 @@ export function usePlanningQueue(
       baseStops:existing?.baseStops ?? [...target.baseStops],
       allocations:[...(existing?.allocations ?? []),{
         orderId:entry.orderId,stopId,targetRouteId:target.id,
+        ...(entry.requestedRouteId !== target.id ? {requestedRouteId:entry.requestedRouteId} : {}),
         expectedDriverId:existing?.allocations[0].expectedDriverId ?? target.driverId,
         expectedAddress:entry.addressVersion,
       }],

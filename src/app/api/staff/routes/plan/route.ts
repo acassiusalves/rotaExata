@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { assertEditorResources,editorCanReadRoute,editorCanReadService,editorRouteTarget,planningEditorVisibility,requireStaffEditor } from '@/lib/server/staff/editor-access';
+import { assertEditorResources,editorCanReadRoute,editorCanReadService,editorRouteTarget,planningApplyVisibility,requireStaffEditor } from '@/lib/server/staff/editor-access';
 import { staffEditorSurfaceSchema } from '@/lib/staff/access';
 import { applyStaffPlanBatch,isStaffPlanReplay } from '@/lib/server/staff/route-plan';
 import { PlanningOrderChangedError } from '@/lib/server/staff/lunna-planning';
@@ -21,7 +21,7 @@ export async function POST(request:Request) {
       creating:!!body.newRoutes?.length,draftId:body.draftDispatch?.routeId,
       replayedDraft:()=>isStaffPlanReplay(db,actor,body),
     });
-    const result=await applyStaffPlanBatch(db,actor,body,body.planningAllocations ? planningEditorVisibility(actor,surface):{
+    const result=await applyStaffPlanBatch(db,actor,body,body.planningAllocations ? planningApplyVisibility(actor,surface):{
       service:id=>editorCanReadService(actor,surface,id),
       route:document=>editorCanReadRoute(actor,surface,editorRouteTarget(document)),
     });

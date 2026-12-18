@@ -15,7 +15,7 @@ import { availableRouteStops,getStopIdentityKey,poolStopKeys,removeStopWithSameI
 import { EarningsError } from '../earnings/transport.ts';
 import { servicePlanningStops,servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
 import { prepareStopTransfers } from './route-transfers.ts';
-import { prepareLunnaPlanning } from './lunna-planning.ts';
+import { prepareLunnaPlanning,readPlanningSources,type PlanningVisibility } from './lunna-planning.ts';
 
 type Operator=BoardWriteActor & {name:string;sourceUid?:string;scopeId?:string};
 type QueueWrite=(ref:DocumentReference,write:(ref:DocumentReference)=>void)=>void;
@@ -213,7 +213,7 @@ async function preparePoolMove(
   };
 }
 
-async function canonicalPlan(db:Firestore,tx:Transaction,batch:StaffPlanBatch,by:string,queueWrite:QueueWrite,visibility?:PoolVisibility) {
+async function canonicalPlan(db:Firestore,tx:Transaction,batch:StaffPlanBatch,by:string,queueWrite:QueueWrite,visibility?:PlanningVisibility) {
   const routeIds=batch.existingPlans.map(plan=>plan.routeId);
   const serviceId=batch.serviceLink?.serviceId;
   const routeDocs=routeIds.length ? await tx.getAll(...routeIds.map(id=>db.collection('routes').doc(id))):[];
@@ -598,13 +598,14 @@ async function syncEditedServiceAddress(
   queueWrite(service.ref,ref=>tx.update(ref,{allStops,updatedAt:FieldValue.serverTimestamp()}));
 }
 
-async function replayPlan(db:Firestore,tx:Transaction,prior:Receipt,batch:StaffPlanBatch,visibility?:PoolVisibility) {
+async function replayPlan(db:Firestore,tx:Transaction,prior:Receipt,batch:StaffPlanBatch,visibility?:PlanningVisibility) {
   const {poolMove,planningAllocations}=batch;
   const ids=[...prior.existingRoutes.map(route=>route.routeId),...prior.createdRoutes];
   const docs=ids.length ? await tx.getAll(...ids.map(id=>db.collection('routes').doc(id))):[];
   const docsById=new Map(docs.map(doc=>[doc.id,doc]));
   const planningTargets=new Set(planningAllocations?.map(allocation=>allocation.targetRouteId));
   if (planningAllocations && visibility) {
+    await readPlanningSources(db,tx,planningAllocations,docs,visibility);
     for (const doc of docs.filter(document=>planningTargets.has(document.id))) {
       const serviceId=doc.get('serviceId');
       if (!doc.exists || !visibility.route(doc) || (serviceId && !visibility.service(serviceId))) {
@@ -648,7 +649,7 @@ async function replayPlan(db:Firestore,tx:Transaction,prior:Receipt,batch:StaffP
   };
 }
 
-export async function applyStaffPlanBatch(db:Firestore,actor:Operator,value:unknown,visibility?:PoolVisibility):Promise<SavedRoutePlanBatch & {replayed:boolean}> {
+export async function applyStaffPlanBatch(db:Firestore,actor:Operator,value:unknown,visibility?:PlanningVisibility):Promise<SavedRoutePlanBatch & {replayed:boolean}> {
   const batch=staffPlanBatchSchema.parse(value);
   const fingerprint=factsHash({actor:actor.userId,batch});
   const receipt=db.collection('rotaStaffCommands').doc(batch.commandId);

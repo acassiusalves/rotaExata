@@ -6,7 +6,7 @@ import { isValidOrigin } from '../../default-origin.ts';
 import { getStopIdentityKey, stopHasExecution } from '../../route-stop-utils.ts';
 import { stopAddressVersion } from '../../stop-address.ts';
 import { routeDocumentId, staffPlannedPlaceSchema } from '../../staff/route-contract.ts';
-import { lunnaPlanningOrderIdSchema, type StaffPlanBatch } from '../../staff/route-plan-contract.ts';
+import { lunnaPlanningOrderIdSchema, type PlanningAllocation, type StaffPlanBatch } from '../../staff/route-plan-contract.ts';
 import type { PlaceValue } from '../../types';
 import { EarningsError } from '../earnings/transport.ts';
 import { servicePlanningStops, storedPlaces, type PoolVisibility } from './pool-state.ts';
@@ -53,6 +53,7 @@ export function planningOrderFingerprint(order: DocumentData, clientData: Docume
 type QueuedWrite = (ref: DocumentReference, write: (ref: DocumentReference) => void) => void;
 type Allocation = { entry: NonNullable<ReturnType<typeof planningEntry>>; order: DocumentSnapshot; queue: DocumentSnapshot };
 type PlanningRoute = { stops: PlaceValue[]; metadata: { lunnaOrderIds: string[]; currentStopIndex: number } };
+export type PlanningVisibility = PoolVisibility & { sourceRoute?: PoolVisibility['route'] };
 
 export class PlanningOrderChangedError extends EarningsError {
   readonly stopId: string;
@@ -65,6 +66,28 @@ export class PlanningOrderChangedError extends EarningsError {
 
 function deny(code: string): never {
   throw new EarningsError(code === 'staff_access_denied' ? 403 : 409, code);
+}
+
+const requestedRouteId = (intent: PlanningAllocation) => intent.requestedRouteId ?? intent.targetRouteId;
+
+export async function readPlanningSources(
+  db: Firestore, tx: Transaction, intents: PlanningAllocation[], routeDocs: DocumentSnapshot[],
+  visibility?: PlanningVisibility,
+) {
+  const routes = new Map(routeDocs.map(route => [route.id, route]));
+  const ids = [...new Set(intents.map(requestedRouteId))];
+  const missing = ids.filter(id => !routes.has(id));
+  if (missing.length) {
+    const snapshots = await tx.getAll(...missing.map(id => db.collection('routes').doc(id)));
+    for (const snap of snapshots) routes.set(snap.id, snap);
+  }
+  const canRead = visibility?.sourceRoute ?? visibility?.route;
+  for (const id of ids) {
+    const source = routes.get(id)!;
+    if (!source.exists) deny('staff_planning_stale');
+    if (canRead && !canRead(source)) deny('staff_access_denied');
+  }
+  return routes;
 }
 
 function validateOrder(allocation: Allocation, client: DocumentData | undefined) {
@@ -156,7 +179,7 @@ async function requirePlanningIntents(
 
 export async function prepareLunnaPlanning(
   db: Firestore, tx: Transaction, batch: StaffPlanBatch, routeDocs: DocumentSnapshot[],
-  services: Map<string, DocumentSnapshot>, queueWrite: QueuedWrite, visibility?: PoolVisibility,
+  services: Map<string, DocumentSnapshot>, queueWrite: QueuedWrite, visibility?: PlanningVisibility,
 ) {
   const plans = new Map<string, PlanningRoute>();
   const queue = db.collection(LUNNA_PLANNING_STOPS);
@@ -166,6 +189,14 @@ export async function prepareLunnaPlanning(
   const orders = db.collection('orders');
   const routes = new Map(routeDocs.map(route => [route.id, route]));
   const queueDocs = await tx.getAll(...intents.map(intent => queue.doc(intent.orderId)));
+  const entries = intents.map((intent, index) => {
+    const entry = planningEntry(queueDocs[index]);
+    if (!entry || entry.stopId !== intent.stopId || entry.requestedRouteId !== requestedRouteId(intent)) {
+      deny('staff_planning_stale');
+    }
+    return entry;
+  });
+  const sources = await readPlanningSources(db, tx, intents, routeDocs, visibility);
   const orderDocs = await tx.getAll(...intents.map(intent => orders.doc(intent.orderId)));
   const clientIds = new Set<string>();
   for (const doc of orderDocs) {
@@ -186,8 +217,9 @@ export async function prepareLunnaPlanning(
     const serviceId = route.get('serviceId') || null;
     const service = services.get(serviceId);
     if (visibility && (!visibility.route(route) || (serviceId && !visibility.service(serviceId)))) deny('staff_access_denied');
-    const entry = planningEntry(queueDocs[index]);
-    if (!entry || entry.stopId !== intent.stopId || entry.requestedRouteId !== route.id || entry.serviceId !== serviceId ||
+    const entry = entries[index];
+    const source = sources.get(entry.requestedRouteId)!;
+    if (entry.serviceId !== serviceId || (source.get('serviceId') || null) !== entry.serviceId ||
         !['dispatched', 'in_progress'].includes(route.get('status')) || route.get('driverId') !== intent.expectedDriverId ||
         (serviceId && (!service || service.get('source') !== 'lunna' || service.get('status') === 'completed')) ||
         stopAddressVersion(entry.stop) !== intent.expectedAddress) {
@@ -196,7 +228,8 @@ export async function prepareLunnaPlanning(
     if (!isValidOrigin(entry.stop) || !entry.stop.address.trim()) deny('staff_planning_address_required');
     const allocation = { entry, order: orderDocs[index], queue: queueDocs[index] };
     validateOrder(allocation, clients.get(allocation.order.get('client.id')));
-    if (containsOrder([...storedPlaces(route, 'stops'), ...storedPlaces(route, 'unassignedStops')], entry.stop)) {
+    const related = source.id === route.id ? [route] : [source, route];
+    if (related.some(doc => containsOrder([...storedPlaces(doc, 'stops'), ...storedPlaces(doc, 'unassignedStops')], entry.stop))) {
       deny('staff_planning_stale');
     }
     const group = grouped.get(route.id) ?? [];

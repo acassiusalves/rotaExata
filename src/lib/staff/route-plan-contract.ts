@@ -42,6 +42,7 @@ export const lunnaPlanningOrderIdSchema=z.string().min(1).max(256)
   .refine(id=>id!=='.' && id!=='..' && !/[\/\u0000-\u001f\u007f]/.test(id));
 const planningAllocation=z.object({
   orderId:lunnaPlanningOrderIdSchema,stopId:routeDocumentId,targetRouteId:routeDocumentId,
+  requestedRouteId:routeDocumentId.optional(),
   expectedDriverId:routeDocumentId,expectedAddress:stopAddressVersionSchema,
 }).strict();
 export type PlanningAllocation=z.infer<typeof planningAllocation>;

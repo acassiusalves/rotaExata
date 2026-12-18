@@ -16,6 +16,70 @@ import { planningOrderFingerprint } from '../src/lib/server/staff/lunna-planning
 
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8181');
 
+test('applies a pending point to another route in the service and updates its Lunna link',async()=>{
+  const app=initializeApp({projectId:'demo-rotaexata-driver'},'staff-plan-lunna-new-destination');
+  const db=getFirestore(app);
+  const source=db.collection('routes').doc();
+  const target=db.collection('routes').doc();
+  const otherService=db.collection('services').doc();
+  const service=db.collection('services').doc();
+  const order=db.collection('orders').doc();
+  const queue=db.collection('lunnaPlanningStops').doc(order.id);
+  const actor={userId:'10000000-0000-4000-8000-000000000001',name:'Operador teste'};
+  const orderData={number:'P-018',billing:{finalValue:50},items:[],logisticsStatus:'pendente'};
+  const point={id:'lunna-'+order.id,placeId:'point18',address:'Rua Teste',lat:-16.6,lng:-49.2,orderNumber:orderData.number,deliveryStatus:'pending'};
+  const marker={version:1,stopId:point.id,requestedRouteId:source.id,serviceId:service.id};
+  const command={commandId:randomUUID(),existingPlans:[{
+    routeId:target.id,expectedStatus:'dispatched',baseStops:[],plannedStops:[{id:point.id,orderNumber:point.orderNumber}],
+  }],planningAllocations:[{orderId:order.id,stopId:point.id,targetRouteId:target.id,requestedRouteId:source.id,
+    expectedDriverId:'driver-new',expectedAddress:stopAddressVersion(point)}]};
+  const allowed={route:route=>route.id===target.id,sourceRoute:route=>route.id===source.id,service:id=>id===service.id};
+  let noticeId;
+  try {
+    await Promise.all([
+      source.create({code:'LNS-FIX-A',serviceId:service.id,driverId:'driver-old',status:'in_progress',stops:[]}),
+      target.create({code:'LNS-FIX-B',serviceId:service.id,driverId:'driver-new',status:'dispatched',stops:[]}),
+      service.create({code:'LNS-FIX',source:'lunna',status:'in_progress',allStops:[],stats:{totalDeliveries:0}}),
+      otherService.create({code:'LNS-OTHER',source:'lunna',status:'in_progress',allStops:[]}),
+      order.create({...orderData,rotaExataPlanning:marker}),
+      queue.create({...marker,orderId:order.id,stop:point,queuedAt:Timestamp.now(),queuedBy:actor.userId,
+        orderFingerprint:planningOrderFingerprint(orderData,undefined)}),
+    ]);
+    await assert.rejects(applyStaffPlanBatch(db,actor,command,{...allowed,sourceRoute:()=>false}),{status:403});
+    await assert.rejects(applyStaffPlanBatch(db,actor,command,{...allowed,route:()=>false}),{status:403});
+    await target.update({serviceId:otherService.id});
+    await assert.rejects(applyStaffPlanBatch(db,actor,command),{status:409,code:'staff_planning_stale'});
+    await target.update({serviceId:service.id});
+    assert.equal((await queue.get()).exists,true);
+    assert.equal((await order.get()).get('rotaExataRouteId'),undefined);
+    assert.deepEqual((await target.get()).get('stops'),[]);
+
+    const applied=await applyStaffPlanBatch(db,actor,command,allowed);
+    noticeId=applied.existingRoutes[0].noticeId;
+    const [oldRoute,selectedRoute,savedOrder,savedService,pending,savedNotice]=await Promise.all([
+      source.get(),target.get(),order.get(),service.get(),queue.get(),db.doc('routeChangeNotifications/'+target.id).get(),
+    ]);
+    assert.deepEqual(serializeDriverRoute(source.id,oldRoute.data()).stops,[]);
+    assert.deepEqual(serializeDriverRoute(target.id,selectedRoute.data()).stops.map(stop=>stop.id),[point.id]);
+    assert.equal(savedOrder.get('rotaExataRouteId'),target.id);
+    assert.equal(savedOrder.get('rotaExataRouteCode'),'LNS-FIX-B');
+    assert.equal(savedOrder.get('rotaExataServiceId'),service.id);
+    assert.equal(savedOrder.get('rotaExataPlanning'),undefined);
+    assert.equal(savedOrder.get('logisticsStatus'),'em_rota');
+    assert.equal(savedService.get('stats.totalDeliveries'),1);
+    assert.equal(pending.exists,false);
+    assert.equal(savedNotice.get('driverId'),'driver-new');
+    assert.equal((await applyStaffPlanBatch(db,actor,command,allowed)).replayed,true);
+    await assert.rejects(applyStaffPlanBatch(db,actor,command,{...allowed,sourceRoute:()=>false}),{status:403});
+  }finally{
+    await Promise.all([source,target,service,otherService,order,queue,db.doc('rotaStaffCommands/'+command.commandId),
+      db.doc('activity_log/staff-'+command.commandId),db.doc('routeChangeNotifications/'+target.id),
+      ...(noticeId?[db.doc('rotaStaffRouteNotices/'+noticeId)]:[]),
+    ].map(ref=>ref.delete()));
+    await deleteApp(app);
+  }
+});
+
 test('publishes a Lunna planning point only on Apply and preserves route progress and GPS',async()=>{
   const app=initializeApp({projectId:'demo-rotaexata-driver'},'staff-plan-lunna-queue');
   const db=getFirestore(app);

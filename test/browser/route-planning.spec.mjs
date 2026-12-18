@@ -167,8 +167,16 @@ for (const view of ['route','service']) {
       const mutations = writes(page);
       const queued = queuedPoint(page,item);
       await expect(queued).toBeVisible();
-      await expect(page.getByRole('group',{name:'Não alocados'})).toContainText(item.stop.address);
-      await expect(page.getByRole('group',{name:'Não alocados'})).toContainText('LNS-TESTE-A');
+      const unassigned = page.getByRole('group',{name:'Não alocados',exact:true});
+      await expect(unassigned).toHaveCount(1);
+      await expect(unassigned.getByTitle(planning.pool.customerName+' - Arraste para uma rota',{exact:true})).toHaveText('1');
+      await expect(queuedPoint(unassigned,item)).toHaveText('2');
+      await queued.click();
+      const details = page.getByRole('dialog',{name:'Pedido '+item.stop.orderNumber});
+      await expect(details).toContainText(item.stop.address);
+      await expect(details).toContainText('LNS-TESTE-A');
+      await page.keyboard.press('Escape');
+      await expect(details).toHaveCount(0);
       await drag(page,queued,stop(page,second.customerName));
       await expect(stop(page,item.stop.customerName)).toBeVisible();
       await expect(queued).toHaveCount(0);
@@ -206,6 +214,45 @@ for (const view of ['route','service']) {
   });
 }
 
+test('applies a numbered Lunna point to the route chosen in the panel', async ({ page, planning }) => {
+  const item = await seedLunnaPlanningStop(planning,'21');
+  const { active,closed,driverId,first,second,db } = planning;
+  const alternateDriver = 'web-planning-other-driver';
+  const driver = db.doc('users/'+alternateDriver);
+  const last = {id:'alternate-last',placeId:'alternate-last',customerName:'Última parada da outra rota',
+    address:'Rua da segunda rota',lat:-16.69,lng:-49.24};
+  await Promise.all([
+    active.update({driverId}),
+    closed.update({status:'dispatched',driverId:alternateDriver,stops:[last]}),
+    driver.set({active:true,role:'driver',name:'Outro motorista'}),
+  ]);
+  try {
+    await page.goto(pages.route);
+    const queued = queuedPoint(page.getByRole('group',{name:'Não alocados',exact:true}),item);
+    const destination = stop(page,last.customerName).first();
+    await drag(page,queued,destination);
+    await expect(stop(page,item.stop.customerName)).toBeVisible();
+    expect((await item.order.get()).get('rotaExataRouteId')).toBeUndefined();
+    expect((await active.get()).get('stops')).toEqual([first,second]);
+    expect((await closed.get()).get('stops')).toEqual([last]);
+
+    const result = applyPlanning(page);
+    await page.getByRole('button',{name:'Aplicar Todas as Edições',exact:true}).click();
+    const response = await result;
+    expect(response.status(),await response.text()).toBe(200);
+    expect(response.request().postDataJSON().body.planningAllocations[0]).toMatchObject({
+      requestedRouteId:active.id,targetRouteId:closed.id,expectedDriverId:alternateDriver,
+    });
+    expect((await active.get()).get('stops')).toEqual([first,second]);
+    expect((await closed.get()).get('stops').map(row=>row.id)).toEqual([item.stop.id,last.id]);
+    expect((await item.order.get()).data()).toMatchObject({rotaExataRouteId:closed.id,
+      rotaExataRouteCode:'LNS-TESTE-B',rotaExataServiceId:planning.service.id,logisticsStatus:'em_rota'});
+    expect((await item.queued.get()).exists).toBe(false);
+  } finally {
+    await Promise.all([item.queued.delete(),item.order.delete(),driver.delete()]);
+  }
+});
+
 test('another tab can edit a queued address while a draft holds its original version', async ({ page, context, planning }) => {
   const item = await seedLunnaPlanningStop(planning,'13');
   await planning.active.update({driverId:planning.driverId});
@@ -217,6 +264,7 @@ test('another tab can edit a queued address while a draft holds its original ver
     const other = await context.newPage();
     await other.goto(pages.service);
     await expect(queuedPoint(other,item)).toBeVisible();
+    await queuedPoint(other,item).click();
     await editQueuedPoint(other,item).click();
     const dialog = other.getByRole('dialog',{name:'Editar endereço'});
     await dialog.getByLabel('Complemento').fill('Entrada lateral');
@@ -240,6 +288,7 @@ test('another tab can edit a queued address while a draft holds its original ver
     await expect(stop(page,item.stop.customerName)).toBeVisible();
     await page.getByRole('button',{name:'Cancelar Todas',exact:true}).click();
     await expect(queuedPoint(page,item)).toBeVisible();
+    await queuedPoint(page,item).click();
     await editQueuedPoint(page,item).click();
     await expect(page.getByRole('dialog').getByLabel('Complemento')).toHaveValue('Entrada lateral');
   } finally { await item.queued.delete(); }
