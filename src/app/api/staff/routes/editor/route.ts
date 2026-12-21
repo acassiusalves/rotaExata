@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { assertEditorResources,editorCanReadRoute,editorCanReadService,editorRouteTarget,planningEditorVisibility,requireStaffEditor } from '@/lib/server/staff/editor-access';
+import { assertEditorResources,editorCanReadRoute,editorCanReadService,editorMatchesScope,editorRouteTarget,planningEditorVisibility,requireStaffEditor } from '@/lib/server/staff/editor-access';
 import { staffCursorInput } from '@/lib/server/staff/query-page';
 import { readPlanningStops,readStaffEditor } from '@/lib/server/staff/editor-read';
 import { planningCursor } from '@/lib/server/staff/planning-cursor';
@@ -26,7 +26,7 @@ export async function POST(request:Request) {
       route:document=>editorCanReadRoute(actor,surface,editorRouteTarget(document)),
     };
     if (body.kind==='planning-stops') {
-      if (!('anchor' in surface) || surface.view!==`${body.scope}-follow` || surface.anchor!==body.id) {
+      if (!editorMatchesScope(surface,body.scope,body.id)) {
         throw new EarningsError(403,'staff_access_denied');
       }
       if (body.scope==='route') await assertEditorResources(db,actor,surface,{routeIds:[body.id]});

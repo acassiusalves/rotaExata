@@ -39,7 +39,6 @@ import {
   Download,
   Bug,
   Trash2,
-  AlertCircle,
 } from 'lucide-react';
 import { RouteMap, RouteMapHandle } from '@/components/maps/RouteMap';
 import { GoogleMap, Marker } from '@react-google-maps/api';
@@ -100,7 +99,7 @@ import {
 } from '@dnd-kit/sortable';
 import { RouteStopTransferDialog, type TransferSelection } from '@/components/routes/route-stop-transfer';
 import { RouteTimeline } from '@/components/routes/route-timeline';
-import { UnassignedStopsBar } from '@/components/routes/unassigned-stops-bar';
+import { unassignedStopRows, UnassignedStopsBar, UnassignedStopsTable } from '@/components/routes/unassigned-stops-bar';
 import { usePlanningQueue } from '@/components/staff/use-planning-queue';
 import type { StaffPlanningStop } from '@/lib/staff/editor-contract';
 import { useToast } from '@/hooks/use-toast';
@@ -656,6 +655,7 @@ export default function RouteAcompanharPage() {
   livePendingEdits.current = pendingEdits;
   const [isApplyingEdits, setIsApplyingEdits] = React.useState(false);
   const planningQueue = usePlanningQueue('route', routeId, editor, pendingEdits, setPendingEdits);
+  const unassignedRows = unassignedStopRows(unassignedStops, planningQueue.available);
 
   const [transferData, setTransferData] = React.useState<TransferSelection | null>(null);
 
@@ -4860,8 +4860,7 @@ export default function RouteAcompanharPage() {
                  </Button>
 
                  <UnassignedStopsBar
-                   stops={unassignedStops}
-                   entries={planningQueue.available}
+                   rows={unassignedRows}
                    loadError={planningQueue.loadError}
                    staleOrders={planningQueue.staleOrders}
                    destination={id => {
@@ -5120,87 +5119,7 @@ export default function RouteAcompanharPage() {
                         </div>
                      )
                   )}
-                  {/* Seção de stops não alocados */}
-                  {!isLoading && unassignedStops.length > 0 && (() => {
-                    const stopsWithIssues = unassignedStops.filter(s => !s.lat || !s.lng || s.lat === 0 || s.lng === 0);
-                    const stopsValid = unassignedStops.filter(s => s.lat && s.lng && s.lat !== 0 && s.lng !== 0);
-                    return (
-                    <div className="space-y-4 p-4 mt-4 border-t">
-                        {stopsWithIssues.length > 0 && (
-                        <div className="flex items-center gap-2 p-4 bg-amber-50 dark:bg-amber-950/30 rounded-lg border border-amber-200 dark:border-amber-800">
-                            <AlertCircle className="h-5 w-5 text-amber-600 flex-shrink-0" />
-                            <div>
-                                <p className="font-medium text-amber-800 dark:text-amber-200">
-                                    {stopsWithIssues.length} endereço(s) precisam de correção
-                                </p>
-                                <p className="text-sm text-amber-600 dark:text-amber-400">
-                                    Edite os endereços abaixo para geocodificá-los. Após corrigir, arraste os pontos da barra de Não alocados para a rota.
-                                </p>
-                            </div>
-                        </div>
-                        )}
-                        {stopsValid.length > 0 && stopsWithIssues.length === 0 && (
-                        <div className="flex items-center gap-2 p-4 bg-blue-50 dark:bg-blue-950/30 rounded-lg border border-blue-200 dark:border-blue-800">
-                            <PackagePlus className="h-5 w-5 text-blue-600 flex-shrink-0" />
-                            <div>
-                                <p className="font-medium text-blue-800 dark:text-blue-200">
-                                    {stopsValid.length} pedido(s) não alocado(s)
-                                </p>
-                                <p className="text-sm text-blue-600 dark:text-blue-400">
-                                    Arraste os pontos numerados da barra de Não alocados para a rota.
-                                </p>
-                            </div>
-                        </div>
-                        )}
-                        {stopsValid.length > 0 && stopsWithIssues.length > 0 && (
-                        <div className="flex items-center gap-2 p-4 bg-blue-50 dark:bg-blue-950/30 rounded-lg border border-blue-200 dark:border-blue-800">
-                            <PackagePlus className="h-5 w-5 text-blue-600 flex-shrink-0" />
-                            <div>
-                                <p className="font-medium text-blue-800 dark:text-blue-200">
-                                    + {stopsValid.length} pedido(s) prontos para alocar
-                                </p>
-                                <p className="text-sm text-blue-600 dark:text-blue-400">
-                                    Arraste os pontos numerados da barra de Não alocados para a rota.
-                                </p>
-                            </div>
-                        </div>
-                        )}
-                        <Table>
-                            <TableHeader>
-                                <TableRow>
-                                    <TableHead className="w-[50px]">#</TableHead>
-                                    <TableHead>Cliente</TableHead>
-                                    <TableHead>Endereço</TableHead>
-                                    <TableHead>Pedido</TableHead>
-                                    <TableHead className="w-[100px]">Ações</TableHead>
-                                </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                                {unassignedStops.map((stop, index) => (
-                                    <TableRow key={stop.id || index}>
-                                        <TableCell className="font-medium">{index + 1}</TableCell>
-                                        <TableCell>{stop.customerName || 'N/A'}</TableCell>
-                                        <TableCell className="max-w-[300px] truncate" title={stop.address || stop.addressString}>
-                                            {stop.address || stop.addressString || 'Endereço não informado'}
-                                        </TableCell>
-                                        <TableCell>{stop.orderNumber || 'N/A'}</TableCell>
-                                        <TableCell>
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={() => handleEditStop(String(stop.id ?? stop.placeId))}
-                                            >
-                                                <Pencil className="h-3 w-3 mr-1" />
-                                                Editar
-                                            </Button>
-                                        </TableCell>
-                                    </TableRow>
-                                ))}
-                            </TableBody>
-                        </Table>
-                    </div>
-                    );
-                  })()}
+                  {!isLoading && <UnassignedStopsTable rows={unassignedRows} onEdit={handleEditStop} />}
                 </div>
             </TabsContent>
 
