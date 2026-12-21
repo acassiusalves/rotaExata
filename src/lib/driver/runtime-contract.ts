@@ -4,10 +4,12 @@ type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue => value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : {};
 const pick = (data: RecordValue, keys: string[]) => Object.fromEntries(keys.filter(key => data[key] !== undefined).map(key => [key,data[key]]));
 
-export type DriverRoute = Omit<RouteInfo,'status'|'completedAt'|'startedAt'> & {
+export type DriverStop = Omit<PlaceValue,'lunnaOrderId'> & { isLunnaOrder: boolean };
+export type DriverRoute = Omit<RouteInfo,'status'|'completedAt'|'startedAt'|'stops'> & {
   id: string; status: 'dispatched'|'in_progress'|'completed'|'completed_auto';
   plannedDate?: string | null; completedAt?: string | null; startedAt?: string | null;
   name: string; origin: PlaceValue; driverInfo?: { name?: string;vehicle?: unknown;plate?: string };
+  stops: DriverStop[];
 };
 export type DriverDeliveryValidation = { enabled: boolean; maxDistance: number };
 export type DriverNotice = { notification: RouteChangeNotification; fingerprint: string };
@@ -59,7 +61,11 @@ export function serializeDriverRoute(id: string,data: RecordValue,revision?:(val
     ...pick(data,['code','status','distanceMeters','duration','encodedPolyline','pendingChanges','currentStopIndex','source','serviceId','serviceCode']),
     id,name: typeof data.name==='string' ? data.name : 'Rota',
     ...(active.length!==stops.length ? {encodedPolyline:''}:{}),
-    stops: active.map(stop=>({...serializePlace(stop),...(revision ? {driverRevision:revision(stop)}:{})})),
+    stops: active.map(stop => ({
+      ...serializePlace(stop),
+      isLunnaOrder: data.source === 'lunna' || typeof object(stop).lunnaOrderId === 'string',
+      ...(revision ? {driverRevision:revision(stop)}:{}),
+    })),
     origin:serializePlace(data.origin),
     driverInfo:pick(object(data.driverInfo),['name','vehicle','plate']),
     plannedDate:driverTimestamp(data.plannedDate), completedAt:driverTimestamp(data.completedAt ?? data.autoCompletedAt),startedAt:driverTimestamp(data.startedAt),

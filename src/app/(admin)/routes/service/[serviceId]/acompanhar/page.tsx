@@ -39,7 +39,6 @@ import {
   Download,
   Bug,
   Trash2,
-  AlertCircle,
 } from 'lucide-react';
 import { RouteMap, RouteMapHandle } from '@/components/maps/RouteMap';
 import { GoogleMap, Marker } from '@react-google-maps/api';
@@ -94,7 +93,6 @@ import {
   DragStartEvent,
   DragOverlay,
   defaultDropAnimationSideEffects,
-  useDraggable,
 } from '@dnd-kit/core';
 import type { DropAnimation } from '@dnd-kit/core';
 import {
@@ -102,6 +100,9 @@ import {
 } from '@dnd-kit/sortable';
 import { RouteStopTransferDialog, type TransferSelection } from '@/components/routes/route-stop-transfer';
 import { RouteTimeline } from '@/components/routes/route-timeline';
+import { unassignedStopRows, UnassignedStopsBar, UnassignedStopsTable } from '@/components/routes/unassigned-stops-bar';
+import { usePlanningQueue } from '@/components/staff/use-planning-queue';
+import type { StaffPlanningStop } from '@/lib/staff/editor-contract';
 import { useToast } from '@/hooks/use-toast';
 import { commitRoutePoolMove } from '@/components/staff/route-pool-move';
 import { useFollowRouteSnapshots } from '@/components/staff/use-follow-route-snapshots';
@@ -346,134 +347,6 @@ const kMeansCluster = (stops: PlaceValue[], k: number, maxIterations = 20) => {
   return clusters.filter(c => c.length > 0);
 };
 
-const UnassignedStopItem: React.FC<{
-  stop: PlaceValue;
-  index: number;
-  onOpenInfo: (stopId: string) => void;
-}> = ({ stop, index, onOpenInfo }) => {
-  const hasValidCoords = stop.lat && stop.lng && stop.lat !== 0 && stop.lng !== 0;
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
-    id: `unassigned-${stop.id ?? stop.placeId ?? index}`,
-    data: { routeKey: 'unassigned', index, stop },
-    disabled: !hasValidCoords,
-  });
-
-  const style = {
-    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
-    opacity: isDragging ? 0.5 : 1,
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...(hasValidCoords ? listeners : {})}
-      {...(hasValidCoords ? attributes : {})}
-      className={`text-left text-sm p-2 rounded-md border border-dashed ${
-        hasValidCoords
-          ? 'hover:bg-muted border-gray-300 cursor-grab active:cursor-grabbing'
-          : 'border-amber-300 bg-amber-50 dark:bg-amber-950/20 cursor-not-allowed opacity-70'
-      }`}
-      title={hasValidCoords ? 'Arraste para uma rota' : 'Edite o endereço primeiro (clique em Editar na tabela abaixo)'}
-      onClick={(e) => {
-        if (!isDragging && hasValidCoords) {
-          onOpenInfo(String(stop.id));
-        }
-      }}
-    >
-      <div className="flex items-center gap-2">
-        <div className={`h-2 w-2 rounded-full ${hasValidCoords ? 'bg-black' : 'bg-amber-500'}`} />
-        <span className="flex-1 truncate">{stop.customerName || stop.address}</span>
-        {!hasValidCoords && <span className="text-xs text-amber-600 flex-shrink-0">sem coordenadas</span>}
-      </div>
-    </div>
-  );
-};
-
-const UnassignedStopCircle: React.FC<{
-  stop: PlaceValue;
-  index: number;
-  onOpenInfo: (stopId: string) => void;
-}> = ({ stop, index, onOpenInfo }) => {
-  const hasValidCoords = stop.lat && stop.lng && stop.lat !== 0 && stop.lng !== 0;
-
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
-    id: `unassigned-${stop.id ?? stop.placeId ?? index}`,
-    data: { routeKey: 'unassigned', index, stop },
-    disabled: !hasValidCoords,
-  });
-
-  const style = {
-    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
-    opacity: isDragging ? 0.5 : 1,
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...(hasValidCoords ? listeners : {})}
-      {...(hasValidCoords ? attributes : {})}
-      className={`flex items-center justify-center ${
-        hasValidCoords ? 'cursor-grab active:cursor-grabbing' : 'cursor-not-allowed opacity-70'
-      }`}
-      title={hasValidCoords ? `${stop.customerName || stop.address?.split(',')[0] || 'Ponto'} - Arraste para uma rota` : 'Sem coordenadas válidas'}
-      onClick={(e) => {
-        if (!isDragging && hasValidCoords) {
-          onOpenInfo(String(stop.id));
-        }
-      }}
-    >
-      {/* Círculo numerado - tamanho igual aos da timeline */}
-      <div className={`
-        relative flex h-6 w-6 items-center justify-center rounded-full
-        ${hasValidCoords
-          ? 'bg-black dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-200'
-          : 'bg-amber-500'
-        }
-      `}>
-        <span className={`text-xs font-semibold ${hasValidCoords ? 'text-white dark:text-black' : 'text-white'}`}>
-          {index + 1}
-        </span>
-
-        {/* Indicador de alerta se não tiver coordenadas */}
-        {!hasValidCoords && (
-          <div className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500 border border-white" />
-        )}
-      </div>
-    </div>
-  );
-};
-
-const UnassignedStopsTimeline: React.FC<{
-  stops: PlaceValue[];
-  onOpenInfo: (stopId: string) => void;
-}> = ({ stops, onOpenInfo }) => {
-  if (stops.length === 0) return null;
-
-  return (
-    <div className="w-full border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 p-4">
-      <div className="flex items-center gap-2 mb-3">
-        <PackagePlus className="h-4 w-4 text-muted-foreground" />
-        <h4 className="text-sm font-medium text-muted-foreground">
-          Serviços não alocados ({stops.length})
-        </h4>
-      </div>
-
-      <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600">
-        {stops.map((stop, index) => (
-          <UnassignedStopCircle
-            key={`unassigned-${stop.id ?? stop.placeId ?? index}`}
-            stop={stop}
-            index={index}
-            onOpenInfo={onOpenInfo}
-          />
-        ))}
-      </div>
-    </div>
-  );
-};
-
 const EditableRouteName: React.FC<{
   name: string;
   onChange: (newName: string) => void;
@@ -561,7 +434,8 @@ const EditableRouteName: React.FC<{
 };
 
 export default function ServiceAcompanharPage() {
-  const { readDocument:getDoc, readList:getDocs, watch:onSnapshot, update:updateDoc, remove:deleteDoc, createRoute:createEditorRoute, createServicePair, unlinkStop, requestLocation:requestDriverLocation, batch:createEditorBatch, call:callEditor, sequence:optimizeDeliveryRoutes, computeRoute, defaultOrigin:carregarOrigemPadrao, plan:saveRoutePlanBatchAtomically, saveExisting:saveExistingRoutePlansAtomically, user, draftKey, sendNotice, movePoolStop, editPoolStop, resolveServiceMapsLink, native } = useRouteEditor();
+  const editor = useRouteEditor();
+  const { readDocument:getDoc, readList:getDocs, watch:onSnapshot, update:updateDoc, remove:deleteDoc, createRoute:createEditorRoute, createServicePair, unlinkStop, requestLocation:requestDriverLocation, batch:createEditorBatch, call:callEditor, sequence:optimizeDeliveryRoutes, computeRoute, defaultOrigin:carregarOrigemPadrao, plan:saveRoutePlanBatchAtomically, saveExisting:saveExistingRoutePlansAtomically, user, draftKey, sendNotice, movePoolStop, editPoolStop, resolveServiceMapsLink, native } = editor;
   const router = useRouter();
   const params = useParams();
   const serviceId = params.serviceId as string;
@@ -600,6 +474,7 @@ export default function ServiceAcompanharPage() {
   const [routeA, setRouteA] = React.useState<RouteInfo | null>(null);
   const [routeB, setRouteB] = React.useState<RouteInfo | null>(null);
   const persistedStopsRef = React.useRef<Record<string, PlaceValue[]>>({});
+  const persistedDrivers = React.useRef(new Map<string, string | undefined>());
   const rememberPersistedStops = React.useCallback((id: string, stops: PlaceValue[]) => {
     persistedStopsRef.current[id] = stops;
   }, []);
@@ -787,6 +662,8 @@ export default function ServiceAcompanharPage() {
   const livePendingEdits = React.useRef(pendingEdits);
   livePendingEdits.current = pendingEdits;
   const [isApplyingEdits, setIsApplyingEdits] = React.useState(false);
+  const planningQueue = usePlanningQueue('service', serviceId, editor, pendingEdits, setPendingEdits);
+  const unassignedRows = unassignedStopRows(unassignedStops, planningQueue.available);
 
   const [transferData, setTransferData] = React.useState<TransferSelection | null>(null);
 
@@ -810,7 +687,7 @@ export default function ServiceAcompanharPage() {
 
   // State for Edit Stop Dialog
   const [isEditStopDialogOpen, setIsEditStopDialogOpen] = React.useState(false);
-  const [stopToEdit, setStopToEdit] = React.useState<{ stop: PlaceValue; routeKey: string; index: number } | null>(null);
+  const [stopToEdit, setStopToEdit] = React.useState<{ stop: PlaceValue; routeKey: string; index: number; planning?: StaffPlanningStop } | null>(null);
   const [editService, setEditService] = React.useState(createEmptyServiceForm());
   const [showEditMap, setShowEditMap] = React.useState(false);
   const [isSavingEdit, setIsSavingEdit] = React.useState(false);
@@ -838,7 +715,7 @@ export default function ServiceAcompanharPage() {
   const collisionDetectionStrategy = React.useCallback<CollisionDetection>((args) => {
     const pointerIntersections = pointerWithin(args);
 
-    if (pointerIntersections.length > 0) {
+    if (pointerIntersections.length > 0 || args.pointerCoordinates && args.active.data.current?.planningStopId) {
       return pointerIntersections;
     }
 
@@ -1116,6 +993,7 @@ export default function ServiceAcompanharPage() {
 
           const routeInfo: RouteInfo = {
             code: routeDoc.code,
+            serviceId: routeDoc.serviceId,
             status: routeDoc.status,
             name: routeDoc.name,
             stops: routeDoc.stops || [],
@@ -2531,7 +2409,7 @@ export default function ServiceAcompanharPage() {
   };
 
   const handleSaveEditedService = async () => {
-    if (!stopToEdit || savingEdit.current || isLookingUpEditAddress) return;
+    if (!stopToEdit || savingEdit.current || isLookingUpEditAddress || planningQueue.blockMutation(stopToEdit.routeKey)) return;
 
     const previous = stopToEdit.stop;
     const { lat, lng } = editService;
@@ -2606,6 +2484,16 @@ export default function ServiceAcompanharPage() {
         complemento: editService.complemento,
         notes: editService.notes,
       };
+
+      if (stopToEdit.planning) {
+        if (await planningQueue.saveAddress(stopToEdit.planning, updatedStop)) {
+          resetEditAddress();
+          setIsEditStopDialogOpen(false);
+          setStopToEdit(null);
+          setEditService(createEmptyServiceForm());
+        }
+        return;
+      }
 
       // Update the stop in the appropriate route or unassigned list
       if (stopToEdit.routeKey === 'unassigned') {
@@ -2837,6 +2725,7 @@ export default function ServiceAcompanharPage() {
     }
 
     const routeKey = selectedRouteForNewService;
+    if (planningQueue.blockMutation(routeKey)) return;
     const targetRoute = routeKey === 'unassigned' ? null : getRoute(routeKey);
     const firestoreRouteId = targetRoute ? getFirestoreRouteId(routeKey) : null;
     const attemptKey = JSON.stringify([manualAdditionScope, routeKey, firestoreRouteId, manualService]);
@@ -3138,7 +3027,7 @@ export default function ServiceAcompanharPage() {
 
     // Find the stop being dragged
     const routeKey = active.data.current?.routeKey as string;
-    const index = active.data.current?.index as number;
+    const index = (active.data.current?.index ?? 0) as number;
 
     setActiveRouteKey(routeKey);
     setActiveIndex(index);
@@ -3170,6 +3059,20 @@ export default function ServiceAcompanharPage() {
 
     const activeRouteKey = active.data.current?.routeKey as string | 'unassigned';
     const overRouteKey = over.data.current?.routeKey as string;
+    if (isApplyingEdits) return;
+    const planningStopId: unknown = active.data.current?.planningStopId;
+    if (typeof planningStopId === 'string') {
+      const target = overRouteKey ? getRoute(overRouteKey) : null;
+      const id = overRouteKey ? getFirestoreRouteId(overRouteKey) : null;
+      const additional = additionalRoutes.find(route => route.id === id);
+      const driverId = id && persistedDrivers.current.has(id) ? persistedDrivers.current.get(id)
+        : assignedDrivers[overRouteKey] ?? additional?.driverId;
+      planningQueue.stage(planningStopId, target && id ? {
+        key:overRouteKey,id,route:target,driverId,baseStops:getPersistedStops(id,target.stops),
+        serviceId:(additional ? additional.data.serviceId : target.serviceId ?? routeData?.serviceId) ?? null,
+      } : undefined,over.data.current?.stop as PlaceValue | undefined);
+      return;
+    }
     if (isClosedPlanningRoute(getRoute(activeRouteKey)?.status) ||
         isClosedPlanningRoute(getRoute(overRouteKey)?.status)) return;
 
@@ -3182,6 +3085,7 @@ export default function ServiceAcompanharPage() {
 
     // Case: Moving from unassigned to a route
     if (activeRouteKey === 'unassigned' && overRouteKey && overRouteKey !== 'unassigned') {
+      if (planningQueue.blockMutation(overRouteKey)) return;
       console.log('🔄 [handleDragEnd] Movendo de não alocados para rota:', overRouteKey);
       if (!routeData) {
         console.error('❌ [handleDragEnd] routeData não encontrado!');
@@ -3347,8 +3251,6 @@ export default function ServiceAcompanharPage() {
         return;
       }
 
-      const newIndex = over.data.current?.index as number;
-
       // Check if there's already a pending edit, if so use that, otherwise use current route
       const currentPending = pendingEdits[activeRouteKey];
       const stopsToReorder = currentPending !== null && currentPending !== undefined
@@ -3359,6 +3261,8 @@ export default function ServiceAcompanharPage() {
           }));
 
       const draggedStop = active.data.current?.stop as PlaceValue | undefined;
+      const anchor = over.data.current?.stop as PlaceValue | undefined;
+      const newIndex = anchor ? findStopIndexByIdentity(stopsToReorder, anchor) : stopsToReorder.length - 1;
       const oldIndex = findStopIndexByIdentity(stopsToReorder, draggedStop);
       addDebugLog('DRAG_SAME_ROUTE', 'Reordering stops', { oldIndex, newIndex, totalStops: currentRoute.stops.length });
 
@@ -3400,6 +3304,7 @@ export default function ServiceAcompanharPage() {
     }
     // Case 2: Moving between different routes - save as pending edit
     else {
+      if (planningQueue.blockMutation(activeRouteKey) || planningQueue.blockMutation(overRouteKey)) return;
       addDebugLog('DRAG_BETWEEN_ROUTES', 'Moving between different routes', {
         sourceRouteKey: activeRouteKey,
         targetRouteKey: overRouteKey
@@ -3593,6 +3498,7 @@ export default function ServiceAcompanharPage() {
       ...dynamicRoutes.filter(route => !route.firestoreId).map(route => route.data.stops),
     ],
     getBase: getPersistedStops, remember: rememberPersistedStops, conflicts: snapshotConflicts.current,
+    rememberDriver: (id, driverId) => persistedDrivers.current.set(id, driverId),
     onConflict: () => toast({
       variant: 'destructive', title: 'A rota mudou durante a edição',
       description: 'Suas edições estão pendentes. Confira as alterações antes de aplicar.',
@@ -3601,6 +3507,7 @@ export default function ServiceAcompanharPage() {
 
   const applySavedRouteResult = (routeKey: string, result: SavedRoutePlan, metrics?: RouteMetrics) => {
     rememberPersistedStops(result.routeId, result.stops);
+    persistedDrivers.current.set(result.routeId, result.driverId ?? undefined);
     setRoute(routeKey, (previous) => previous ? {
       ...previous,
       stops: result.stops,
@@ -3707,6 +3614,7 @@ export default function ServiceAcompanharPage() {
 
   // Function to delete a dynamic route
   const handleDeleteDynamicRoute = async (routeKey: string) => {
+    if (planningQueue.blockMutation(routeKey)) return;
     const dynamicRoute = dynamicRoutes.find(r => r.key === routeKey);
     if (!dynamicRoute) {
       toast({
@@ -3835,10 +3743,12 @@ export default function ServiceAcompanharPage() {
   };
   
   const handleAssignDriver = (routeKey: string, driverId: string) => {
+    if (planningQueue.blockMutation(routeKey)) return;
     setAssignedDrivers(prev => ({...prev, [routeKey]: driverId}));
   };
   
   const handleDispatchRoute = async (routeKey: string) => {
+    if (planningQueue.blockMutation(routeKey)) return;
     if (!routeData) return;
 
     // Encontrar a rota: pode ser A, B ou rota dinâmica (C, D, E...)
@@ -4083,6 +3993,7 @@ export default function ServiceAcompanharPage() {
   };
 
   const handleUpdateExistingRoute = async (routeKey: string) => {
+    if (planningQueue.blockMutation(routeKey)) return;
     if (!routeData) return;
 
     const routeToUpdate = getRoute(routeKey);
@@ -4262,7 +4173,7 @@ export default function ServiceAcompanharPage() {
       return;
     }
 
-    if (!targetRoute || !routeKey) return;
+    if (!targetRoute || !routeKey || planningQueue.blockMutation(routeKey)) return;
 
     // Find the stop to move to unassigned
     const stopToMove = targetRoute.stops.find(s => String(s.id ?? s.placeId) === stopId);
@@ -4356,15 +4267,15 @@ export default function ServiceAcompanharPage() {
     }
   };
 
-  const handleEditStop = async (stopId: string) => {
+  const handleEditStop = async (stopId: string, planning?: StaffPlanningStop) => {
     if (savingEdit.current) return;
     // Find which route contains this stop
-    let targetStop: PlaceValue | null = null;
+    let targetStop: PlaceValue | null = planning?.stop ?? null;
     let routeKey: string = 'unassigned';
     let index = -1;
 
     // Check route A
-    if (routeA) {
+    if (!targetStop && routeA) {
       const foundIndex = routeA.stops.findIndex(s => String(s.id ?? s.placeId) === stopId);
       if (foundIndex !== -1) {
         targetStop = routeA.stops[foundIndex];
@@ -4418,6 +4329,8 @@ export default function ServiceAcompanharPage() {
     resetEditAddress();
     const request = editRequest.current;
     const address = stopAddressFields(targetStop);
+    const canUsePin = !planning || isValidOrigin(targetStop);
+    if (!canUsePin) editAddressMode.current = 'address';
     if (native && routeKey !== 'unassigned' && getFirestoreRouteId(routeKey)) {
       const stop = targetStop;
       serviceAddressAtOpen.current = getDoc(editorService(serviceId)).then(snapshot => {
@@ -4427,7 +4340,8 @@ export default function ServiceAcompanharPage() {
         return { version: members[0] ? stopAddressVersion(members[0]) : null };
       }).catch(() => null);
     }
-    setStopToEdit({ stop: targetStop, routeKey, index });
+    if (planningQueue.blockMutation(routeKey)) return;
+    setStopToEdit({ stop: targetStop, routeKey, index, planning });
     setEditService({
       ...createEmptyServiceForm(),
       rua: address.rua,
@@ -4442,8 +4356,8 @@ export default function ServiceAcompanharPage() {
       timeWindowEnd: targetStop.timeWindowEnd || '',
       complemento: targetStop.complemento || '',
       notes: targetStop.notes || '',
-      lat: targetStop.lat ?? null,
-      lng: targetStop.lng ?? null,
+      lat: canUsePin ? targetStop.lat ?? null : null,
+      lng: canUsePin ? targetStop.lng ?? null : null,
     });
     setIsEditStopDialogOpen(true);
 
@@ -4547,6 +4461,7 @@ export default function ServiceAcompanharPage() {
   };
 
   const handleRemoveFromRouteTimeline = async (stop: PlaceValue, _index: number, routeKey: string) => {
+    if (planningQueue.blockMutation(routeKey)) return;
     if (!routeData) return;
 
     const targetRoute = getRoute(routeKey);
@@ -4626,6 +4541,7 @@ export default function ServiceAcompanharPage() {
   };
 
   const handleDeleteStopFromTimeline = async (stop: PlaceValue, _index: number, routeKey: string) => {
+    if (planningQueue.blockMutation(routeKey)) return;
     if (!routeData) return;
 
     const targetRoute = getRoute(routeKey);
@@ -4949,7 +4865,7 @@ export default function ServiceAcompanharPage() {
       } : null;
       return {
         routeId: update.routeId,
-        baseStops: getPersistedStops(update.routeId, getRoute(update.routeKey)?.stops || []),
+        baseStops: planningQueue.drafts[update.routeKey]?.baseStops ?? getPersistedStops(update.routeId, getRoute(update.routeKey)?.stops || []),
         plannedStops: update.cleanedStops,
         metrics: resolveRoutePlanMetrics(update.cleanedStops, computedMetrics),
       };
@@ -5002,6 +4918,7 @@ export default function ServiceAcompanharPage() {
             plannedStops: newRoute.cleanedStops,
           })),
           transferIntents,
+          ...(planningQueue.allocations.length ? { planningAllocations: planningQueue.allocations } : {}),
           ...(routeData.isService && routeData.serviceId && preparedNewRoutes.length > 0 ? {
             serviceLink: {
               serviceId: routeData.serviceId,
@@ -5010,7 +4927,7 @@ export default function ServiceAcompanharPage() {
           } : {}),
         };
       },
-      save: saveRoutePlanBatchAtomically,
+      save: (input) => planningQueue.saveDraft(input, saveRoutePlanBatchAtomically),
       onConflict: (error) => {
         console.error('❌ Erro ao salvar edições no Firestore:', error);
         addDebugLog('FIRESTORE_ERROR', 'Firestore operation FAILED', { error });
@@ -5022,14 +4939,15 @@ export default function ServiceAcompanharPage() {
     });
     if (saveOutcome.status === 'conflict') return;
 
-      const batchResult = saveOutcome.result;
+      const {result:batchResult,input:confirmedPlan} = saveOutcome.result;
 
       batchResult.existingRoutes.forEach((result, index) => {
         const update = routeUpdates[index];
-        applySavedRouteResult(update.routeKey, result, existingPlans[index].metrics);
+        applySavedRouteResult(update.routeKey, result, result.metrics ?? confirmedPlan.existingPlans[index].metrics);
       });
       batchResult.createdRoutes.forEach((result, index) => {
         const created = preparedNewRoutes[index];
+        const savedData = confirmedPlan.newRoutes?.[index]?.data;
         rememberPersistedStops(result.routeId, result.stops);
         if (created.routeKey === 'A' || created.routeKey === 'B') {
           setServiceRouteIds(previous => ({ ...previous, [created.routeKey]: result.routeId }));
@@ -5037,9 +4955,9 @@ export default function ServiceAcompanharPage() {
             ...previous,
             stops: result.stops,
             status: 'draft',
-            encodedPolyline: created.routeInfo?.encodedPolyline || '',
-            distanceMeters: created.routeInfo?.distanceMeters || 0,
-            duration: created.routeInfo?.duration || '0s',
+            encodedPolyline: savedData?.encodedPolyline as string ?? '',
+            distanceMeters: savedData?.distanceMeters as number ?? 0,
+            duration: savedData?.duration as string ?? '0s',
           } : null);
         } else {
           setDynamicRoutes(previous => previous.map(route => (
@@ -5051,9 +4969,9 @@ export default function ServiceAcompanharPage() {
                     ...route.data,
                     stops: result.stops,
                     status: 'draft',
-                    encodedPolyline: created.routeInfo?.encodedPolyline || '',
-                    distanceMeters: created.routeInfo?.distanceMeters || 0,
-                    duration: created.routeInfo?.duration || '0s',
+                    encodedPolyline: savedData?.encodedPolyline as string ?? '',
+                    distanceMeters: savedData?.distanceMeters as number ?? 0,
+                    duration: savedData?.duration as string ?? '0s',
                   },
                 }
               : route
@@ -5093,13 +5011,15 @@ export default function ServiceAcompanharPage() {
       }
       toast({
         variant: 'destructive',
-        title: 'Erro ao salvar',
-        description: 'As alterações não foram salvas. Tente novamente.',
+        title: planningQueue.hasUnconfirmedApply() ? 'Gravação pendente de confirmação' : 'Erro ao salvar',
+        description: planningQueue.hasUnconfirmedApply() ? 'Clique em Aplicar Todas as Edições para confirmar a tentativa.'
+          : 'As alterações não foram salvas. Tente novamente.',
       });
       return;
     }
 
     // Clear ALL pending edits
+    planningQueue.clear(true);
     setPendingEdits(prev => {
       const newEdits = { ...prev };
       allRoutesWithPending.forEach(key => { newEdits[key] = null; });
@@ -5279,11 +5199,18 @@ export default function ServiceAcompanharPage() {
         </div>
 
         <div className="h-full overflow-y-auto bg-slate-50 dark:bg-slate-950">
-        <DndContext sensors={sensors} collisionDetection={collisionDetectionStrategy} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+        <DndContext sensors={sensors} collisionDetection={collisionDetectionStrategy}
+          autoScroll={activeRouteKey === 'planning' ? {threshold:{x:0.05,y:0.05}} : undefined}
+          onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={() => {
+            setActiveId(null);
+            setActiveStop(null);
+            setActiveRouteKey(null);
+            setActiveIndex(null);
+          }}>
         <Tabs defaultValue="organize" className="w-full">
           <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-8 py-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className='flex items-center gap-4'>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex min-w-0 flex-wrap items-center gap-4">
                  {/* Search Bar */}
                  <div className="relative w-64">
                    <Search className="absolute left-2.5 top-2 h-4 w-4 text-muted-foreground" />
@@ -5317,22 +5244,17 @@ export default function ServiceAcompanharPage() {
                    <Bug className="h-4 w-4" />
                  </Button>
 
-                 {/* Timeline horizontal de pontos não alocados */}
-                 {unassignedStops.length > 0 && (
-                   <div className="flex items-center gap-2 pl-4 border-l border-slate-300 dark:border-slate-600">
-                     <span className="text-xs font-medium text-muted-foreground">Não Alocados</span>
-                     <div className="flex items-center gap-2">
-                       {unassignedStops.map((stop, index) => (
-                         <UnassignedStopCircle
-                           key={`unassigned-${stop.id ?? stop.placeId ?? index}`}
-                           stop={stop}
-                           index={index}
-                           onOpenInfo={(id) => mapApiRef.current?.openStopInfo(id)}
-                         />
-                       ))}
-                     </div>
-                   </div>
-                 )}
+                 <UnassignedStopsBar
+                   rows={unassignedRows}
+                   loadError={planningQueue.loadError}
+                   staleOrders={planningQueue.staleOrders}
+                   destination={id => {
+                     const item = routesForTable.find(route => getExistingRouteId(route.key) === id);
+                     return item?.data.code || item?.name || id;
+                   }}
+                   onOpenInfo={id => mapApiRef.current?.openStopInfo(id)}
+                   onEdit={entry => void handleEditStop(entry.stopId, entry)}
+                 />
               </div>
               <div className='flex items-center gap-2'>
                 {Object.values(pendingEdits).some(v => v !== null) && (
@@ -5346,6 +5268,7 @@ export default function ServiceAcompanharPage() {
                         const reset: Record<string, PlaceValue[] | null> = {};
                         Object.keys(pendingEdits).forEach(k => { reset[k] = null; });
                         setPendingEdits(reset);
+                        planningQueue.clear();
                         toast({ title: 'Todas as edições foram canceladas' });
                       }}
                       className="border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700/50"
@@ -5470,7 +5393,7 @@ export default function ServiceAcompanharPage() {
                                     <TableCell className="py-4 px-4 font-medium text-slate-900 dark:text-slate-100">
                                         <div className="flex items-center gap-2">
                                           <List className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-                                          {isAdditionalRoute || readOnly ? (
+                                          {isAdditionalRoute || readOnly || planningQueue.drafts[routeItem.key] ? (
                                             <span>{routeItem.name}</span>
                                           ) : (
                                             <EditableRouteName
@@ -5514,6 +5437,7 @@ export default function ServiceAcompanharPage() {
                                         routeKey={routeItem.key}
                                         stops={displayedStops}
                                         originalStops={routeHasPendingEdit ? routeItem.data.stops : undefined}
+                                        showDraftOrder={Boolean(planningQueue.drafts[routeItem.key])}
                                         color={routeItem.data.color}
                                         readOnly={readOnly}
                                         dragDelay={DRAG_DELAY}
@@ -5522,7 +5446,9 @@ export default function ServiceAcompanharPage() {
                                             if (id) mapApiRef.current?.openStopInfo(id);
                                         }}
                                         onTransferStop={transferSource && transferRoutes.some(route => route.id !== transferSource.id)
-                                          ? stop => setTransferData({ stop, sourceRouteId: transferSource.id })
+                                          ? stop => {
+                                              if (!planningQueue.blockMutation(routeItem.key)) setTransferData({ stop, sourceRouteId: transferSource.id });
+                                            }
                                           : undefined}
                                         onRemoveFromRoute={isAdditionalRoute ? undefined :
                                           (stop, index) => handleRemoveFromRouteTimeline(stop, index, routeItem.key)}
@@ -5578,87 +5504,7 @@ export default function ServiceAcompanharPage() {
                         </div>
                      )
                   )}
-                  {/* Seção de stops não alocados */}
-                  {!isLoading && unassignedStops.length > 0 && (() => {
-                    const stopsWithIssues = unassignedStops.filter(s => !s.lat || !s.lng || s.lat === 0 || s.lng === 0);
-                    const stopsValid = unassignedStops.filter(s => s.lat && s.lng && s.lat !== 0 && s.lng !== 0);
-                    return (
-                    <div className="space-y-4 p-4 mt-4 border-t">
-                        {stopsWithIssues.length > 0 && (
-                        <div className="flex items-center gap-2 p-4 bg-amber-50 dark:bg-amber-950/30 rounded-lg border border-amber-200 dark:border-amber-800">
-                            <AlertCircle className="h-5 w-5 text-amber-600 flex-shrink-0" />
-                            <div>
-                                <p className="font-medium text-amber-800 dark:text-amber-200">
-                                    {stopsWithIssues.length} endereço(s) precisam de correção
-                                </p>
-                                <p className="text-sm text-amber-600 dark:text-amber-400">
-                                    Edite os endereços abaixo para geocodificá-los. Após corrigir, arraste-os do popover para uma rota.
-                                </p>
-                            </div>
-                        </div>
-                        )}
-                        {stopsValid.length > 0 && stopsWithIssues.length === 0 && (
-                        <div className="flex items-center gap-2 p-4 bg-blue-50 dark:bg-blue-950/30 rounded-lg border border-blue-200 dark:border-blue-800">
-                            <PackagePlus className="h-5 w-5 text-blue-600 flex-shrink-0" />
-                            <div>
-                                <p className="font-medium text-blue-800 dark:text-blue-200">
-                                    {stopsValid.length} pedido(s) não alocado(s)
-                                </p>
-                                <p className="text-sm text-blue-600 dark:text-blue-400">
-                                    Arraste-os do popover para uma rota.
-                                </p>
-                            </div>
-                        </div>
-                        )}
-                        {stopsValid.length > 0 && stopsWithIssues.length > 0 && (
-                        <div className="flex items-center gap-2 p-4 bg-blue-50 dark:bg-blue-950/30 rounded-lg border border-blue-200 dark:border-blue-800">
-                            <PackagePlus className="h-5 w-5 text-blue-600 flex-shrink-0" />
-                            <div>
-                                <p className="font-medium text-blue-800 dark:text-blue-200">
-                                    + {stopsValid.length} pedido(s) prontos para alocar
-                                </p>
-                                <p className="text-sm text-blue-600 dark:text-blue-400">
-                                    Arraste-os do popover para uma rota.
-                                </p>
-                            </div>
-                        </div>
-                        )}
-                        <Table>
-                            <TableHeader>
-                                <TableRow>
-                                    <TableHead className="w-[50px]">#</TableHead>
-                                    <TableHead>Cliente</TableHead>
-                                    <TableHead>Endereço</TableHead>
-                                    <TableHead>Pedido</TableHead>
-                                    <TableHead className="w-[100px]">Ações</TableHead>
-                                </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                                {unassignedStops.map((stop, index) => (
-                                    <TableRow key={stop.id || index}>
-                                        <TableCell className="font-medium">{index + 1}</TableCell>
-                                        <TableCell>{stop.customerName || 'N/A'}</TableCell>
-                                        <TableCell className="max-w-[300px] truncate" title={stop.address || stop.addressString}>
-                                            {stop.address || stop.addressString || 'Endereço não informado'}
-                                        </TableCell>
-                                        <TableCell>{stop.orderNumber || 'N/A'}</TableCell>
-                                        <TableCell>
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={() => handleEditStop(String(stop.id ?? stop.placeId))}
-                                            >
-                                                <Pencil className="h-3 w-3 mr-1" />
-                                                Editar
-                                            </Button>
-                                        </TableCell>
-                                    </TableRow>
-                                ))}
-                            </TableBody>
-                        </Table>
-                    </div>
-                    );
-                  })()}
+                  {!isLoading && <UnassignedStopsTable rows={unassignedRows} onEdit={handleEditStop} />}
                 </div>
             </TabsContent>
 
@@ -5799,7 +5645,7 @@ export default function ServiceAcompanharPage() {
           >
             {activeId && activeStop && activeIndex !== null ? (
               <div
-                className={`flex h-6 w-6 cursor-grabbing items-center justify-center rounded-md border text-xs font-semibold shadow-lg ${
+                className={`flex h-6 min-w-6 cursor-grabbing items-center justify-center rounded-md border px-1 text-xs font-semibold shadow-lg ${
                   (activeStop as any).isManuallyAdded
                     ? 'border-green-300 bg-green-100 text-green-700'
                     : (activeStop as any)._wasMoved
@@ -5807,7 +5653,7 @@ export default function ServiceAcompanharPage() {
                     : 'border-gray-300 bg-gray-100 text-gray-700'
                 }`}
               >
-                {((activeStop as any)._originalIndex ?? activeIndex) + 1}
+                {activeRouteKey === 'planning' ? activeStop.orderNumber : ((activeStop as any)._originalIndex ?? activeIndex) + 1}
               </div>
             ) : null}
           </DragOverlay>
@@ -5979,16 +5825,16 @@ export default function ServiceAcompanharPage() {
       }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Editar Serviço</DialogTitle>
+            <DialogTitle>{stopToEdit?.planning ? 'Editar endereço' : 'Editar Serviço'}</DialogTitle>
             <DialogDescription>
-              Atualize os detalhes do serviço. O endereço será validado.
+              {stopToEdit?.planning ? 'Pedido ' + stopToEdit.stop.orderNumber : 'Atualize os detalhes do serviço. O endereço será validado.'}
             </DialogDescription>
           </DialogHeader>
           <fieldset disabled={isSavingEdit} className="grid gap-4 py-4 max-h-[70vh] overflow-y-auto pr-6">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                   <Label htmlFor="customerName">Nome do Cliente</Label>
-                  <Input id="customerName" value={editService.customerName} onChange={handleEditServiceChange} placeholder="Nome do Cliente" />
+                  <Input id="customerName" value={editService.customerName} onChange={handleEditServiceChange} placeholder="Nome do Cliente" readOnly={Boolean(stopToEdit?.planning)} />
               </div>
               <div className="space-y-2">
                   <Label htmlFor="orderNumber">Nº Pedido</Label>
@@ -6000,7 +5846,7 @@ export default function ServiceAcompanharPage() {
             <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                     <Label htmlFor="phone">Telefone</Label>
-                    <Input id="phone" value={editService.phone} onChange={handleEditServiceChange} placeholder="(00) 90000-0000" />
+                    <Input id="phone" value={editService.phone} onChange={handleEditServiceChange} placeholder="(00) 90000-0000" readOnly={Boolean(stopToEdit?.planning)} />
                 </div>
                 <div className="space-y-2">
                     <Label htmlFor="cep">CEP</Label>
@@ -6121,16 +5967,16 @@ export default function ServiceAcompanharPage() {
              <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                     <Label htmlFor="timeWindowStart">Início da Janela</Label>
-                    <Input id="timeWindowStart" type="time" value={editService.timeWindowStart} onChange={handleEditServiceChange} />
+                    <Input id="timeWindowStart" type="time" value={editService.timeWindowStart} onChange={handleEditServiceChange} readOnly={Boolean(stopToEdit?.planning)} />
                 </div>
                 <div className="space-y-2">
                     <Label htmlFor="timeWindowEnd">Fim da Janela</Label>
-                    <Input id="timeWindowEnd" type="time" value={editService.timeWindowEnd} onChange={handleEditServiceChange} />
+                    <Input id="timeWindowEnd" type="time" value={editService.timeWindowEnd} onChange={handleEditServiceChange} readOnly={Boolean(stopToEdit?.planning)} />
                 </div>
             </div>
             <div className="space-y-2">
                 <Label htmlFor="notes">Observações</Label>
-                <Textarea id="notes" value={editService.notes} onChange={handleEditServiceChange} placeholder="Detalhes sobre a entrega, ponto de referência..." />
+                <Textarea id="notes" value={editService.notes} onChange={handleEditServiceChange} placeholder="Detalhes sobre a entrega, ponto de referência..." readOnly={Boolean(stopToEdit?.planning)} />
             </div>
           </fieldset>
           <DialogFooter>

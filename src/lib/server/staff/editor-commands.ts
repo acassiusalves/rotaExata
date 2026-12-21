@@ -11,6 +11,8 @@ import { EarningsError } from '../earnings/transport.ts';
 import { staffRouteRevision } from './route-commands.ts';
 import { recordBoardWrite,type BoardWriteActor } from './route-board-write.ts';
 import { servicePoolState,type PoolVisibility } from './pool-state.ts';
+import { LUNNA_PLANNING_STOPS,planningEntry } from './lunna-planning.ts';
+import { projectPlanningStop } from './editor-read.ts';
 
 type EditorActor=BoardWriteActor & {sourceUid?:string;name:string};
 export const staffManualStopPrefix='staff-manual-';
@@ -37,8 +39,51 @@ export function assertDistinctStaffArrangedStops(routes:{stops:Partial<PlaceValu
 
 const activeStatuses=['draft','pending','dispatched','in_progress'];
 
+async function editPlanningStop(db:Firestore,actor:EditorActor,
+  command:Extract<StaffEditorCommand,{kind:'edit_planning_stop'}>,visibility:PoolVisibility|undefined) {
+  const queued=db.collection(LUNNA_PLANNING_STOPS).doc(command.orderId);
+  const target=db.collection('routes').doc(command.routeId);
+  const receipt=db.collection('rotaStaffCommands').doc(command.commandId);
+  const fingerprint=factsHash({actor:actor.userId,command});
+  const stamp=FieldValue.serverTimestamp;
+  return db.runTransaction(async tx=>{
+    const [previous,route,snapshot]=await tx.getAll(receipt,target,queued);
+    if (!route.exists || !visibility?.route(route)) throw new EarningsError(403,'staff_access_denied');
+    if (previous.exists && previous.get('fingerprint')!==fingerprint) throw new EarningsError(409,'staff_command_conflict');
+    const entry=planningEntry(snapshot);
+    if (!entry || entry.stopId!==command.stopId || entry.requestedRouteId!==route.id ||
+      (route.get('serviceId') ?? null)!==entry.serviceId) throw new EarningsError(409,'staff_planning_stale');
+    if (entry.serviceId && !visibility.service(entry.serviceId)) throw new EarningsError(403,'staff_access_denied');
+    if (previous.exists) return {ok:true,replayed:true,planningStop:projectPlanningStop(entry)};
+    if (!['dispatched','in_progress'].includes(route.get('status'))) throw new EarningsError(409,'staff_route_closed');
+    if (entry.serviceId) {
+      const service=await tx.get(db.collection('services').doc(entry.serviceId));
+      if (!service.exists || service.get('status')==='completed' || service.get('source')!=='lunna') {
+        throw new EarningsError(409,'staff_service_closed');
+      }
+    }
+    if (command.expectedAddress!==stopAddressVersion(entry.stop)) throw new EarningsError(409,'staff_planning_stale');
+
+    const stop={...entry.stop,...command.address};
+    clearEmptyMunicipalityFields(stop,command.address);
+    if (stopAddressVersion(stop,false)!==stopAddressVersion(entry.stop,false)) {
+      delete stop.addressSeverity;
+      delete stop.validationIssues;
+      delete stop.hasValidationIssues;
+    }
+    tx.update(queued,{stop});
+    tx.create(receipt,{fingerprint,actorId:actor.userId,entityId:queued.id,kind:command.kind,createdAt:stamp()});
+    tx.create(db.collection('activity_log').doc('staff-'+command.commandId),{
+      timestamp:stamp(),userId:actor.sourceUid ?? actor.userId,canonicalUserId:actor.userId,userName:actor.name,
+      eventType:'planning_stop_updated',entityType:'lunna_planning_stop',entityId:queued.id,routeId:route.id,action:command.kind,
+    });
+    return {ok:true,replayed:false,planningStop:projectPlanningStop({...entry,stop})};
+  });
+}
+
 export async function applyStaffEditorCommand(db:Firestore,actor:EditorActor,value:unknown,visibility?:PoolVisibility) {
   const command:StaffEditorCommand=staffEditorCommandSchema.parse(value);
+  if (command.kind==='edit_planning_stop') return editPlanningStop(db,actor,command,visibility);
   const editingService=command.kind==='edit-service-pool-stop';
   const collection=editingService ? 'services' : 'routes';
   const entityId=editingService ? command.serviceId : command.routeId;

@@ -198,6 +198,7 @@ function SortableStop({
 interface RouteTimelineProps {
   stops: PlaceValue[];
   originalStops?: PlaceValue[]; // Original order to show original numbers
+  showDraftOrder?: boolean;
   color?: string;
   routeKey: string;
   onStopClick?: (stop: PlaceValue, index: number) => void;
@@ -246,6 +247,7 @@ function EmptyRouteDropZone({ routeKey, color }: { routeKey: string; color: stri
 export function RouteTimeline({
   stops,
   originalStops,
+  showDraftOrder,
   color = '#888888',
   routeKey,
   onStopClick,
@@ -275,6 +277,8 @@ export function RouteTimeline({
   return (
     <div
       ref={setDropRef}
+      role="group"
+      aria-label="Linha do tempo da rota"
       className={`w-full min-h-[40px] px-2 py-1 rounded transition-colors ${
         isOver ? 'bg-primary/10' : ''
       }`}
@@ -292,9 +296,9 @@ export function RouteTimeline({
           {/* Stops */}
           {stops.map((stop, index) => {
           // Use _originalIndex if available (stored in stop), otherwise find in originalStops
-          let originalIndex: number | undefined = (stop as any)._originalIndex;
+          let originalIndex: number | undefined = showDraftOrder ? undefined : (stop as any)._originalIndex;
 
-          if (originalIndex === undefined && originalStops) {
+          if (!showDraftOrder && originalIndex === undefined && originalStops) {
             const foundIndex = originalStops.findIndex(
               s => String(s.id ?? s.placeId) === String(stop.id ?? stop.placeId)
             );

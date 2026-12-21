@@ -39,6 +39,7 @@ test('closed route commands respect CAS, dispatch availability and idempotence i
     assert.equal((await applyStaffRouteCommand(db,actor,route.id,assigned)).replayed,true);
     await assert.rejects(applyStaffRouteCommand(db,actor,route.id,{...assigned,driverId:'another'}),{status:409});
     await assert.rejects(applyStaffRouteCommand(db,actor,route.id,command('rename',revision,{name:'Novo nome'})),{status:409});
+    await route.update({stops:[{id:'published',orderNumber:'P1234',lunnaOrderId:'original-order'}]});
     const next=staffRouteRevision((await route.get()).updateTime);
     const copy=command('duplicate',next);
     const result=await applyStaffRouteCommand(db,actor,route.id,copy);
@@ -48,6 +49,8 @@ test('closed route commands respect CAS, dispatch availability and idempotence i
     assert.equal(repeated.replayed,true);
     assert.equal(await routes.doc(result.routeId).get().then(s=>s.get('name')),'Fixture local (Cópia)');
     assert.equal((await routes.doc(result.routeId).get()).get('driverId'),driver.id);
+    assert.equal((await routes.doc(result.routeId).get()).get('stops')[0].orderNumber,'P1234');
+    assert.equal((await routes.doc(result.routeId).get()).get('stops')[0].lunnaOrderId,undefined);
     await route.update({serviceId:service.id});
     await assert.rejects(applyStaffRouteCommand(db,actor,route.id,command('delete',staffRouteRevision((await route.get()).updateTime))),{status:409});
     await service.create({status:'dispatched',createdAt:Timestamp.now(),code:'LN-FIXTURE',stats:{totalDeliveries:3}});

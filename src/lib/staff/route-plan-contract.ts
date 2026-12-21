@@ -38,11 +38,20 @@ const newRoute=z.object({
   }).strict(),
   plannedStops:z.array(plannedStop).min(1).max(400),
 }).strict();
+export const lunnaPlanningOrderIdSchema=z.string().min(1).max(256)
+  .refine(id=>id!=='.' && id!=='..' && !/[\/\u0000-\u001f\u007f]/.test(id));
+const planningAllocation=z.object({
+  orderId:lunnaPlanningOrderIdSchema,stopId:routeDocumentId,targetRouteId:routeDocumentId,
+  requestedRouteId:routeDocumentId.optional(),
+  expectedDriverId:routeDocumentId,expectedAddress:stopAddressVersionSchema,
+}).strict();
+export type PlanningAllocation=z.infer<typeof planningAllocation>;
 
 export const staffPlanBatchSchema=z.object({
   commandId:z.string().uuid(),existingPlans:z.array(existing).max(40),newRoutes:z.array(newRoute).max(40).optional(),
   transferIntents:z.array(z.object({sourceRouteId:routeDocumentId,targetRouteId:routeDocumentId,stopKey:z.string().max(400)}).strict()).optional(),
   poolMove:z.object({kind:z.enum(['allocate','return']),routeId:routeDocumentId,stopKey:z.string().min(1).max(400)}).strict().optional(),
+  planningAllocations:z.array(planningAllocation).min(1).max(200).optional(),
   unlink:z.object({
     routeId:routeDocumentId.optional(),routeRevision:routeRevisionSchema.optional(),
     serviceId:routeDocumentId.optional(),serviceRevision:routeRevisionSchema.optional(),
@@ -73,6 +82,20 @@ export const staffPlanBatchSchema=z.object({
   if (new Set(transfers.map(move=>JSON.stringify([move.sourceRouteId,move.stopKey]))).size!==transfers.length ||
       new Set(transfers.map(move=>JSON.stringify([move.targetRouteId,move.stopKey]))).size!==transfers.length) {
     issue('duplicate_stop_transfer');
+  }
+  if (batch.planningAllocations) {
+    const allocations=batch.planningAllocations;
+    const targets=new Set(allocations.map(item=>item.targetRouteId));
+    const plannedRoutes=new Map(batch.existingPlans.map(plan=>[plan.routeId,plan]));
+    if (new Set(allocations.map(item=>item.orderId)).size!==allocations.length ||
+        new Set(allocations.map(item=>item.stopId)).size!==allocations.length ||
+        batch.poolMove || batch.unlink ||
+        transfers.some(move=>targets.has(move.sourceRouteId) || targets.has(move.targetRouteId)) ||
+        allocations.some(item=>{
+          const plan=plannedRoutes.get(item.targetRouteId);
+          return !plan || plan.metadata || plan.addressEdit || plan.manualAddition || plan.unassignedStops ||
+            plan.plannedStops.filter(stop=>stop.id===item.stopId).length!==1;
+        })) issue('invalid_planning_allocation');
   }
   if (batch.poolMove) {
     const [plan]=batch.existingPlans;

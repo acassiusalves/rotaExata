@@ -13,8 +13,8 @@ export function storedPlaces(document: DocumentSnapshot | undefined, field: stri
 }
 
 export function servicePlanningStops(stops: PlaceValue[], source: unknown): PlaceValue[] {
-  if (source !== 'lunna') return stops;
   return stops.map(stop => {
+    if (source !== 'lunna' && !stop.lunnaOrderId) return stop;
     const { orderNumber, items, deliveredItemIds, ...otherFields } = stop;
     if (stop.deliveryStatus !== 'pending' || stop.unlinkedAt || !orderNumber ||
         !Array.isArray(deliveredItemIds) || !deliveredItemIds.length ||
@@ -37,7 +37,7 @@ export function servicePoolState(
   const planningMembers = servicePlanningStops(members, service?.get('source'));
   const targetPool = storedPlaces(target, 'unassignedStops');
   const mirrors = siblings.map(doc => ({
-    doc, stops: storedPlaces(doc, 'stops'), pool: storedPlaces(doc, 'unassignedStops'),
+    doc, stops: storedPlaces(doc, 'stops'), pool: servicePlanningStops(storedPlaces(doc, 'unassignedStops'), undefined),
   }));
   const remainingMembers = new Set(members.filter(stop => !stop.unlinkedAt).flatMap(poolStopKeys));
   const unlinkedKeys: unknown = service?.get('unlinkedPoolStopKeys');
@@ -45,7 +45,7 @@ export function servicePoolState(
   const excluded = excludedPoolStopKeys([...planningMembers, ...mirrors.flatMap(row => row.pool)], removed);
   const readableMembers = !service || !visibility || visibility.service(service.id) ? planningMembers : [];
   const candidates = [
-    ...readableMembers, ...targetPool,
+    ...readableMembers, ...servicePlanningStops(targetPool, undefined),
     ...mirrors.filter(({ doc }) => doc.id !== target?.id && (!visibility || visibility.route(doc))).flatMap(row => row.pool),
   ];
   return { targetPool, members, planningMembers, candidates, mirrors, excluded };

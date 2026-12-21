@@ -37,7 +37,7 @@ export const staffPlannedPlaceSchema=z.object({
   address:z.string().trim().max(1500),
   lat:z.number().finite().min(-90).max(90),
   lng:z.number().finite().min(-180).max(180),
-  customerName:shortText,phone:shortText,notes:z.string().max(4000).optional(),orderNumber:shortText,
+  customerName:shortText,phone:shortText,notes:z.string().max(20000).optional(),orderNumber:z.string().max(2000).optional(),
   timeWindowStart:shortText,timeWindowEnd:shortText,hasTimePreference:z.boolean().optional(),
   addressString:z.string().max(1500).optional(),addressCity:shortText,addressState:shortText,complemento:shortText,street:shortText,neighborhood:shortText,city:shortText,state:shortText,
   zipCode:shortText,rua:shortText,numero:shortText,number:shortText,bairro:shortText,cidade:shortText,uf:shortText,cep:shortText,

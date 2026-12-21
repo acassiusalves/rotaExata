@@ -1,47 +1,52 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 
-import { appPort, source, sourcePort, project, publishableKey, requirePlanningEmulator } from './planning-data.mjs';
+import { appPort, pages, source, sourcePort, project, publishableKey, requirePlanningEmulator } from './planning-data.mjs';
 
 requirePlanningEmulator();
 const userId = '413d4756-2c7e-4a6c-b75c-624147f954c0';
 const sessionId = '0f9476b7-57d2-4829-9c6e-020161e0bb59';
 const scopeId = '250e9645-1a90-4bdc-9b38-19f9294685ec';
-const profile = { id: userId, aud: 'authenticated', role: 'authenticated', email: 'planner@example.test',
-  is_anonymous: false, factors: [], app_metadata: {}, user_metadata: {} };
 const expires = Math.floor(Date.now() / 1000) + 7200;
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-const token = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({
-  sub: userId, session_id: sessionId, iss: source + '/auth/v1', exp: expires, aud: 'authenticated',
-  role: 'authenticated', aal: 'aal1',
-}) + '.planning-fixture';
-const session = { access_token: token, refresh_token: 'planning-fixture', expires_at: expires, expires_in: 7200,
-  token_type: 'bearer', user: profile };
 const secret = 'sb_secret_planning_fixture';
-const identity = {userId,sessionId,scopeId,sourceProject:project,revision:0,policyRevision:0};
-const rpc = {
-  '/rest/v1/rpc/rota_staff_source_context': { ...identity, authority: 'supabase' },
-  '/rest/v1/rpc/rota_staff_resolve_actor': {
-    ...identity, role: 'admin', name: 'Operador de teste', application: 'lunna',
-    policy: { pagePermissions: {}, inactivePages: [] },
-  },
-};
+
+function operator(id, sid, pagePermissions={}) {
+  const profile = { id, aud:'authenticated',role:'authenticated',email:id+'@example.test',
+    is_anonymous:false,factors:[],app_metadata:{},user_metadata:{} };
+  const token = encode({alg:'HS256',typ:'JWT'})+'.'+encode({
+    sub:id,session_id:sid,iss:source+'/auth/v1',exp:expires,aud:'authenticated',role:'authenticated',aal:'aal1',
+  })+'.planning-fixture';
+  const identity={userId:id,sessionId:sid,scopeId,sourceProject:project,revision:0,policyRevision:0};
+  return {id,sid,profile,token,session:{
+    access_token:token,refresh_token:'planning-fixture',expires_at:expires,expires_in:7200,token_type:'bearer',user:profile,
+  },rpc:{
+    '/rest/v1/rpc/rota_staff_source_context':{...identity,authority:'supabase'},
+    '/rest/v1/rpc/rota_staff_resolve_actor':{...identity,role:'admin',name:'Operador de teste',application:'lunna',
+      policy:{pagePermissions,inactivePages:[]}},
+  }};
+}
+const planner=operator(userId,sessionId);
+const limited=operator('5c87cb24-c4d7-4d0a-bf09-95f12a4ed5cc','ac547488-7aa1-4db0-846b-c414772df719',{[pages.completed]:[]});
+const operators=[planner,limited];
 const auth = createServer(async (req,res)=>{
   res.setHeader('Access-Control-Allow-Origin','http://127.0.0.1:' + appPort);
   res.setHeader('Access-Control-Allow-Headers','*');
   res.setHeader('Content-Type','application/json');
   const reply = (status,message) => { res.writeHead(status); res.end(JSON.stringify(message)); };
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
-  if (req.url === '/auth/v1/user' && req.headers.authorization === 'Bearer ' + token) {
-    reply(200,profile); return;
+  if (req.url === '/auth/v1/user') {
+    const actor=operators.find(actor=>req.headers.authorization==='Bearer '+actor.token);
+    if (actor) { reply(200,actor.profile); return; }
   }
   if (req.method === 'POST' && req.url === '/auth/v1/token?grant_type=password' && req.headers.apikey === publishableKey) {
-    reply(200,session); return;
+    reply(200,req.headers['x-planning-limited'] ? limited.session : planner.session); return;
   }
-  if (req.method === 'POST' && rpc[req.url] && req.headers.apikey === secret) {
+  if (req.method === 'POST' && planner.rpc[req.url] && req.headers.apikey === secret) {
     const body = JSON.parse((await Array.fromAsync(req)).join(''));
-    if (body.p_user_id === userId && body.p_session_id === sessionId && body.p_scope_id === scopeId) {
-      reply(200,rpc[req.url]); return;
+    const actor=operators.find(actor=>body.p_user_id===actor.id && body.p_session_id===actor.sid);
+    if (actor && body.p_scope_id===scopeId) {
+      reply(200,actor.rpc[req.url]); return;
     }
   }
   console.error('[auth fixture] unexpected',req.method,req.url);

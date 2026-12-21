@@ -3,6 +3,8 @@ import { requireStaffActor,requireStaffBoardActor,type StaffActor } from './acto
 import { staffSourceDb } from './source';
 import { staffEditorPath,staffPathAllowed,type StaffEditorSurface } from '../../staff/access';
 import { EarningsError } from '../earnings/transport';
+import type { PoolVisibility } from './pool-state';
+import type { PlanningVisibility } from './lunna-planning';
 
 export async function requireStaffEditor(request:Request,surface:StaffEditorSurface,trackBoard=false) {
   const actor=await (trackBoard ? requireStaffBoardActor : requireStaffActor)(request,'session');
@@ -17,19 +19,45 @@ export async function requireStaffEditor(request:Request,surface:StaffEditorSurf
   return {actor,db};
 }
 
+export function editorMatchesScope(surface:StaffEditorSurface,scope:'route'|'service',id:unknown) {
+  if (!('anchor' in surface) || surface.anchor!==id) return false;
+  return scope==='route' ? surface.view==='route-follow'
+    : surface.view==='service-follow' || surface.view==='service-organize';
+}
+
 export function editorCanReadRoute(actor:StaffActor,surface:StaffEditorSurface,
   route:{id:string;status?:unknown;serviceId?:unknown}) {
   const specific='/routes/'+route.id+'/acompanhar';
   if ([actor.policy,actor.rotaPolicy].some(policy=>policy.inactivePages.includes(specific))) return false;
-  if (surface.view==='route-follow' && route.id===surface.anchor) return true;
-  if ((surface.view==='service-follow'||surface.view==='service-organize') && route.serviceId===surface.anchor) return true;
+  if (editorMatchesScope(surface,'route',route.id) || editorMatchesScope(surface,'service',route.serviceId)) return true;
   if ((surface.view==='organize'||surface.view==='organize-follow') && route.status==='draft' && !route.serviceId) return true;
   return staffPathAllowed(actor,specific);
 }
 
 export function editorCanReadService(actor:StaffActor,surface:StaffEditorSurface,id:string) {
-  if ((surface.view==='service-follow'||surface.view==='service-organize') && id===surface.anchor) return true;
+  if (editorMatchesScope(surface,'service',id)) return true;
   return staffPathAllowed(actor,'/routes/service/'+id+'/acompanhar');
+}
+
+export function planningEditorVisibility(actor:StaffActor,surface:StaffEditorSurface):PoolVisibility {
+  return {
+    service:id=>(surface.view==='route-follow' || editorMatchesScope(surface,'service',id)) &&
+      staffPathAllowed(actor,'/routes/service/'+id+'/acompanhar'),
+    route:doc=>staffPathAllowed(actor,'/routes/'+doc.id+'/acompanhar') && (
+      editorMatchesScope(surface,'route',doc.id) || editorMatchesScope(surface,'service',doc.get('serviceId'))
+    ),
+  };
+}
+
+export function planningApplyVisibility(actor:StaffActor,surface:StaffEditorSurface):PlanningVisibility {
+  const source=planningEditorVisibility(actor,surface);
+  return {
+    service:source.service,
+    sourceRoute:source.route,
+    route:surface.view==='route-follow'
+      ? doc=>staffPathAllowed(actor,'/routes/'+doc.id+'/acompanhar')
+      : source.route,
+  };
 }
 
 export async function assertEditorResources(db:Firestore,actor:StaffActor,surface:StaffEditorSurface,refs:{

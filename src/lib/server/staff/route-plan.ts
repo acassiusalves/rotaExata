@@ -13,8 +13,9 @@ import type { PlaceValue } from '../../types';
 import { copyStopAddress,serviceAddressCopies,stopAddressVersion } from '../../stop-address.ts';
 import { availableRouteStops,getStopIdentityKey,poolStopKeys,removeStopWithSameIdentity,stopHasExecution } from '../../route-stop-utils.ts';
 import { EarningsError } from '../earnings/transport.ts';
-import { servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
+import { servicePlanningStops,servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
 import { prepareStopTransfers } from './route-transfers.ts';
+import { prepareLunnaPlanning,readPlanningSources,type PlanningVisibility } from './lunna-planning.ts';
 
 type Operator=BoardWriteActor & {name:string;sourceUid?:string;scopeId?:string};
 type QueueWrite=(ref:DocumentReference,write:(ref:DocumentReference)=>void)=>void;
@@ -154,7 +155,7 @@ async function preparePoolMove(
   const keys=new Set(chosen ? poolStopKeys(chosen):[move.stopKey]);
   const samePoint=(stop:PlaceValue)=>poolStopKeys(stop).some(key=>keys.has(key));
   const otherAssigned=mirrors.some(row=>row.doc.id!==target.id && row.stops.some(samePoint));
-  const allCopies=[...planningMembers,...mirrors.flatMap(row=>[...row.stops,...row.pool])];
+  const allCopies=[...planningMembers,...mirrors.flatMap(row=>[...servicePlanningStops(row.stops,undefined),...row.pool])];
   if (allCopies.some(stop=>samePoint(stop) && stopHasExecution(stop))) {
     throw new EarningsError(409,'staff_stop_execution_exists');
   }
@@ -212,7 +213,7 @@ async function preparePoolMove(
   };
 }
 
-async function canonicalPlan(db:Firestore,tx:Transaction,batch:StaffPlanBatch,by:string,queueWrite:QueueWrite,visibility?:PoolVisibility) {
+async function canonicalPlan(db:Firestore,tx:Transaction,batch:StaffPlanBatch,by:string,queueWrite:QueueWrite,visibility?:PlanningVisibility) {
   const routeIds=batch.existingPlans.map(plan=>plan.routeId);
   const serviceId=batch.serviceLink?.serviceId;
   const routeDocs=routeIds.length ? await tx.getAll(...routeIds.map(id=>db.collection('routes').doc(id))):[];
@@ -284,7 +285,13 @@ async function canonicalPlan(db:Firestore,tx:Transaction,batch:StaffPlanBatch,by
   }
 
   const pool=batch.poolMove ? await preparePoolMove(db,tx,batch,routeDocs[0],services.get(routeDocs[0].get('serviceId')),queueWrite,visibility):undefined;
+  const planningRoutes=await prepareLunnaPlanning(db,tx,batch,routeDocs,services,queueWrite,visibility);
   const existingPlans=batch.existingPlans.map((plan,index)=>{
+    const planning=planningRoutes.get(plan.routeId);
+    if (planning) return {
+      ...plan,plannedStops:planning.stops,metadata:planning.metadata,
+      metrics:plan.metrics ?? {encodedPolyline:'',distanceMeters:0,duration:'0s'},
+    };
     const linked=services.get(routeDocs[index].get('serviceId'));
     const latest=places(routeDocs[index],'stops');
     const knownNumbers=new Set(latest.map(stop=>stop.orderNumber));
@@ -591,9 +598,21 @@ async function syncEditedServiceAddress(
   queueWrite(service.ref,ref=>tx.update(ref,{allStops,updatedAt:FieldValue.serverTimestamp()}));
 }
 
-async function replayPlan(db:Firestore,tx:Transaction,prior:Receipt,poolMove:StaffPlanBatch['poolMove'],visibility?:PoolVisibility) {
+async function replayPlan(db:Firestore,tx:Transaction,prior:Receipt,batch:StaffPlanBatch,visibility?:PlanningVisibility) {
+  const {poolMove,planningAllocations}=batch;
   const ids=[...prior.existingRoutes.map(route=>route.routeId),...prior.createdRoutes];
   const docs=ids.length ? await tx.getAll(...ids.map(id=>db.collection('routes').doc(id))):[];
+  const docsById=new Map(docs.map(doc=>[doc.id,doc]));
+  const planningTargets=new Set(planningAllocations?.map(allocation=>allocation.targetRouteId));
+  if (planningAllocations && visibility) {
+    await readPlanningSources(db,tx,planningAllocations,docs,visibility);
+    for (const doc of docs.filter(document=>planningTargets.has(document.id))) {
+      const serviceId=doc.get('serviceId');
+      if (!doc.exists || !visibility.route(doc) || (serviceId && !visibility.service(serviceId))) {
+        throw new EarningsError(403,'staff_access_denied');
+      }
+    }
+  }
   const stopsById=new Map(docs.map(doc=>[doc.id,places(doc,'stops').filter(stop=>!stop.unlinkedAt)]));
   let unassignedStops:PlaceValue[]|undefined;
   let routeMetrics:RouteMetrics|undefined;
@@ -610,15 +629,27 @@ async function replayPlan(db:Firestore,tx:Transaction,prior:Receipt,poolMove:Sta
     }
   }
   return {
-    existingRoutes:prior.existingRoutes.map(route=>({...route,
-      ...(poolMove && docs[0].exists ? {status:docs[0].get('status'),driverId:docs[0].get('driverId')}:{}),
-      stops:stopsById.get(route.routeId) ?? [],removedStops:[],changes:[]})),
+    existingRoutes:prior.existingRoutes.map(route=>{
+      const current=docsById.get(route.routeId);
+      const result={...route,stops:stopsById.get(route.routeId) ?? [],removedStops:[],changes:[]};
+      if (!current?.exists || (!poolMove && !planningTargets.has(route.routeId))) return result;
+      const status=current.get('status'),driverId=current.get('driverId');
+      if (poolMove) return {...result,status,driverId};
+      const encodedPolyline=current.get('encodedPolyline'),distanceMeters=current.get('distanceMeters'),duration=current.get('duration');
+      const metrics={
+        encodedPolyline:typeof encodedPolyline==='string' ? encodedPolyline:'',
+        distanceMeters:typeof distanceMeters==='number' ? distanceMeters:0,
+        duration:typeof duration==='string' ? duration:'0s',
+      };
+      return {...result,status,driverId,metrics,
+        noticeId:driverId===route.driverId && ['dispatched','in_progress'].includes(status) ? route.noticeId:undefined};
+    }),
     createdRoutes:prior.createdRoutes.map(routeId=>({routeId,stops:stopsById.get(routeId) ?? []})),
     ...(unassignedStops ? {unassignedStops,routeMetrics}:{}),replayed:true,
   };
 }
 
-export async function applyStaffPlanBatch(db:Firestore,actor:Operator,value:unknown,visibility?:PoolVisibility):Promise<SavedRoutePlanBatch & {replayed:boolean}> {
+export async function applyStaffPlanBatch(db:Firestore,actor:Operator,value:unknown,visibility?:PlanningVisibility):Promise<SavedRoutePlanBatch & {replayed:boolean}> {
   const batch=staffPlanBatchSchema.parse(value);
   const fingerprint=factsHash({actor:actor.userId,batch});
   const receipt=db.collection('rotaStaffCommands').doc(batch.commandId);
@@ -628,7 +659,7 @@ export async function applyStaffPlanBatch(db:Firestore,actor:Operator,value:unkn
       if (previous.exists) {
         const row=previous.data() as Receipt;
         if (row.fingerprint!==fingerprint) throw new EarningsError(409,'staff_command_conflict');
-        return await replayPlan(db,tx,row,batch.poolMove,visibility);
+        return await replayPlan(db,tx,row,batch,visibility);
       }
       const by=actor.sourceUid ?? actor.userId;
       const writes:Array<()=>void>=[];

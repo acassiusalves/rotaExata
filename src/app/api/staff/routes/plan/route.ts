@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { assertEditorResources,editorCanReadRoute,editorCanReadService,editorRouteTarget,requireStaffEditor } from '@/lib/server/staff/editor-access';
+import { assertEditorResources,editorCanReadRoute,editorCanReadService,editorRouteTarget,planningApplyVisibility,requireStaffEditor } from '@/lib/server/staff/editor-access';
 import { staffEditorSurfaceSchema } from '@/lib/staff/access';
 import { applyStaffPlanBatch,isStaffPlanReplay } from '@/lib/server/staff/route-plan';
+import { PlanningOrderChangedError } from '@/lib/server/staff/lunna-planning';
 import { projectStaffEvidencePlace,projectStaffPlace } from '@/lib/server/staff/route-projection';
 import { staffPlanBatchSchema } from '@/lib/staff/route-plan-contract';
 import { EarningsError,earningsErrorResponse,readJsonBody } from '@/lib/server/earnings/transport';
@@ -20,7 +21,7 @@ export async function POST(request:Request) {
       creating:!!body.newRoutes?.length,draftId:body.draftDispatch?.routeId,
       replayedDraft:()=>isStaffPlanReplay(db,actor,body),
     });
-    const result=await applyStaffPlanBatch(db,actor,body,{
+    const result=await applyStaffPlanBatch(db,actor,body,body.planningAllocations ? planningApplyVisibility(actor,surface):{
       service:id=>editorCanReadService(actor,surface,id),
       route:document=>editorCanReadRoute(actor,surface,editorRouteTarget(document)),
     });
@@ -31,5 +32,10 @@ export async function POST(request:Request) {
         removedStops:route.removedStops.map(stop=>projectStaffEvidencePlace(route.routeId,stop))})),
       createdRoutes:result.createdRoutes.map(route=>({...route,stops:route.stops.map(stop=>projectStaffEvidencePlace(route.routeId,stop))})),
     });
-  } catch(error) {return earningsErrorResponse(error);}
+  } catch(error) {
+    if (error instanceof PlanningOrderChangedError) {
+      return privateJson({code:error.code,issues:[{code:error.code,stopId:error.stopId}]},error.status);
+    }
+    return earningsErrorResponse(error);
+  }
 }

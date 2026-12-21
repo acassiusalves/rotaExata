@@ -16,3 +16,22 @@ test('editor rejects execution fields in a saved arrangement and unknown mutatio
   assert.equal(staffEditorCommandSchema.safeParse({...write,driverId:'employee'}).success,false);
   assert.equal(staffEditorCommandSchema.safeParse({...write,kind:'deleteOrder'}).success,false);
 });
+
+test('planning queue reads only refer to one route or service',()=>{
+  const query={kind:'planning-stops',scope:'route',id:'route-a'};
+  assert.equal(staffEditorReadSchema.safeParse(query).success,true);
+  assert.equal(staffEditorReadSchema.safeParse({...query,scope:'service'}).success,true);
+  assert.equal(staffEditorReadSchema.safeParse({...query,scope:'orders'}).success,false);
+  assert.equal(staffEditorReadSchema.safeParse({...query,orderId:'order-b'}).success,false);
+});
+
+test('planning address correction requires queue identity and accepts only address fields',()=>{
+  const write={kind:'edit_planning_stop',routeId:'route-a',orderId:'order-a',stopId:'stop-a',
+    commandId:'b35d9a15-1455-4147-9359-70cfb8761cc7',expectedAddress:'["Endereço anterior"]',
+    address:{address:'Rua Teste, 123',placeId:'place-a',lat:-16.6,lng:-49.2,rua:'Rua Teste'}};
+  assert.equal(staffEditorCommandSchema.safeParse(write).success,true);
+  assert.equal(staffEditorCommandSchema.safeParse({...write,expectedAddress:undefined}).success,false);
+  assert.equal(staffEditorCommandSchema.safeParse({...write,address:{...write.address,lat:0}}).success,false);
+  assert.equal(staffEditorCommandSchema.safeParse({...write,address:{...write.address,orderNumber:'P9001'}}).success,false);
+  assert.equal(staffEditorCommandSchema.safeParse({...write,address:{...write.address,deliveryStatus:'completed'}}).success,false);
+});

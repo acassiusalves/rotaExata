@@ -87,6 +87,39 @@ test('report edit is atomic, preserves proof and unrelated fields, and uses only
   } finally {await f.clean();}
 });
 
+test('a correção do relatório usa a identidade do pedido publicado em uma rota avulsa', async () => {
+  const f = fixture();
+  const route = f.ref('routes');
+  const order = f.ref('orders');
+  const sameNumber = f.ref('orders', randomUUID());
+  const stop = { id: 'mixed-route-stop', orderNumber: 'P-' + order.id, lunnaOrderId: order.id, deliveryStatus: 'failed' };
+  const update = async (values) => applyStaffReportCommand(db, actor, {
+    kind: 'edit', routeId: route.id, revision: await revision(route), stop: { id: stop.id, index: 0 },
+    commandId: command(f, 'rotaStaffReportCommands', 'report', [0]), values,
+  });
+  try {
+    await Promise.all([
+      route.create({ source: 'rota-exata', status: 'completed', stops: [stop] }),
+      order.create({ number: stop.orderNumber, rotaExataRouteId: route.id, logisticsStatus: 'falha' }),
+      sameNumber.create({ number: stop.orderNumber, rotaExataRouteId: route.id, logisticsStatus: 'em_rota' }),
+    ]);
+    const completed = await update({ status: 'completed', payments: [], adminEditReason: 'Correção verificada' });
+    assert.equal(completed.orderSyncWarning, false);
+    assert.equal((await order.get()).get('logisticsStatus'), 'entregue');
+    assert.equal((await sameNumber.get()).get('logisticsStatus'), 'em_rota');
+    assert.equal((await route.get()).get('stops')[0].lunnaOrderId, order.id);
+
+    await order.update({ rotaExataRouteId: 'new-route' });
+    const failed = await update({ status: 'failed', failureReason: 'Recusa', adminEditReason: 'Correção verificada' });
+    assert.equal(failed.orderSyncWarning, true);
+    assert.equal((await route.get()).get('stops')[0].deliveryStatus, 'failed');
+    assert.equal((await order.get()).get('logisticsStatus'), 'entregue');
+    assert.equal((await sameNumber.get()).get('logisticsStatus'), 'em_rota');
+  } finally {
+    await f.clean();
+  }
+});
+
 test('planned report pages keep descending ID tie-break cursors, local-date instants and reduced numbers projection',async()=>{
   const f=fixture();
   const planned=Timestamp.fromDate(new Date('2026-09-01T03:05:00.000Z'));

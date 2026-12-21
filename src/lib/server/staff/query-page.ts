@@ -17,16 +17,16 @@ export function readStaffCursor(request:Request) {
 }
 
 export async function staffQueryPage(query:Query,cursor?:string,options:{
-  field?:string;direction?:'asc'|'desc';size?:number;
+  field?:string;direction?:'asc'|'desc';size?:number;documentId?:z.ZodType<string>;
 }={}) {
-  const {field,direction='asc',size=24}=options;
+  const {field,direction='asc',size=24,documentId}=options;
   let ordered=field ? query.orderBy(field,direction).orderBy(FieldPath.documentId(),direction):
     query.orderBy(FieldPath.documentId(),direction);
   if (cursor) {
     let decoded:unknown;
     try {decoded=JSON.parse(Buffer.from(cursor,'base64url').toString());}
     catch {throw new EarningsError(422,'staff_invalid_cursor');}
-    const parsed=cursorSchema.safeParse(decoded);
+    const parsed=(documentId ? cursorSchema.extend({id:documentId}):cursorSchema).safeParse(decoded);
     if (!parsed.success || (parsed.data.sort!==undefined)!==!!field) throw new EarningsError(422,'staff_invalid_cursor');
     const {sort,id}=parsed.data;
     ordered=field ? ordered.startAfter(Array.isArray(sort) ? new Timestamp(...sort):sort,id):ordered.startAfter(id);

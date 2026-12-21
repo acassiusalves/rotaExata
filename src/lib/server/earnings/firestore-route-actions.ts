@@ -6,6 +6,7 @@ import { factsHash, plannedFingerprint, protectCompletion, sourceStopKey, timest
 import { getRouteChangeNotificationFingerprint } from '@/lib/route-change-fingerprint';
 import { finishReadiness, routeActionLogLine } from '@/lib/driver/route-lifecycle';
 import type { RouteAssistAuthority } from '@/lib/server/driver/authority';
+import { readPublishedLunnaOrder } from '@/lib/server/lunna-order-link';
 import { recordBoardWrite } from '@/lib/server/staff/route-board-write';
 import { confirmationReplay,deliveryDistanceProblem,deliveryValidation,stopConfirmationProblem } from '@/lib/driver/stop-policy';
 import { getStopIdentityKey } from '@/lib/route-stop-utils';
@@ -42,6 +43,13 @@ const actions = z.discriminatedUnion('action', [
   z.object({ action: z.literal('confirm'), routeId, targetStop: stopIdentity, patch, requestId:z.string().uuid().optional(),expectedRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(),media:z.object({delivery:z.string().uuid().optional(),attempt:z.string().uuid().optional()}).optional() }).strict(),
   z.object({ action: z.literal('acknowledge'), routeId, fingerprint: z.string().min(1).max(60000) }).strict(),
 ]);
+
+type ConfirmationResponse = { updatedStop: Record<string, unknown>; stopIndex: number; wasPreviouslyFinalized: boolean };
+
+function publicConfirmation({ updatedStop, ...result }: ConfirmationResponse) {
+  const { lunnaOrderId, ...stop } = updatedStop;
+  return { ...result, updatedStop: stop };
+}
 
 export async function performDriverRouteAction(request: Request, uid: string, authority: {canonical?:boolean;bindMedia?:boolean;assist?:RouteAssistAuthority} = {}) {
   if (!adminDb) return Response.json({ code: 'route_unavailable' }, { status: 503 });
@@ -149,7 +157,7 @@ export async function performDriverRouteAction(request: Request, uid: string, au
       const digest=factsHash(input);
       const previous=commandRef ? (await tx.get(commandRef)).data() : undefined;
       if (previous) return confirmationReplay(previous as {digest:string},digest,'','')==='replay'
-        ? {status:200,body:previous.response}:problem('route_request_conflict',409);
+        ? {status:200,body:publicConfirmation(previous.response)}:problem('route_request_conflict',409);
 
       const visited = input.patch.deliveryStatus === 'failed' ? input.patch.wentToLocation : null;
       if (authority.bindMedia) {
@@ -192,10 +200,17 @@ export async function performDriverRouteAction(request: Request, uid: string, au
       } else if (input.patch.photoUrl?.startsWith('http:') || input.patch.attemptPhotoUrl?.startsWith('http:')) {
         return { status:422,body:{code:'route_invalid_media'} };
       }
-      const orderNumber=mutation.previousStop.orderNumber;
-      const orderCandidates=authority.bindMedia && data.source==='lunna' && orderNumber
-        ? await tx.get(db.collection('orders').where('number','==',orderNumber).limit(5)):null;
-      const linkedOrders=orderCandidates?.docs.filter(order=>order.data().rotaExataRouteId===input.routeId) ?? [];
+      const { lunnaOrderId, orderNumber } = mutation.previousStop;
+      let linkedOrder: DocumentSnapshot | null = null;
+      if (lunnaOrderId !== undefined) {
+        if (!authority.bindMedia) return problem('route_stop_changed', 409);
+        linkedOrder = await readPublishedLunnaOrder(db, tx, mutation.previousStop, input.routeId);
+        if (!linkedOrder) return problem('route_stop_changed', 409);
+      } else if (authority.bindMedia && data.source === 'lunna' && orderNumber) {
+        const candidates = await tx.get(db.collection('orders').where('number', '==', orderNumber).limit(5));
+        const linked = candidates.docs.filter(order => order.get('rotaExataRouteId') === input.routeId);
+        if (linked.length === 1) linkedOrder = linked[0];
+      }
       const prior = mutation.previousStop.deliveryStatus;
       const wasPreviouslyFinalized = prior === 'completed' || prior === 'failed';
       const retainedTime=prior===input.patch.deliveryStatus && (mutation.previousStop.wentToLocation ?? null)===visited &&
@@ -223,9 +238,9 @@ export async function performDriverRouteAction(request: Request, uid: string, au
             ...(assist ? {onBehalfOf:uid,assistGrantId:assist.grantId}:{})},
           timestamp:now,
         });
-        if (linkedOrders.length===1) {
+        if (linkedOrder) {
           const logisticsStatus=input.patch.deliveryStatus==='completed'?'entregue':'falha';
-          tx.update(linkedOrders[0].ref,{logisticsStatus,updatedAt:now});
+          tx.update(linkedOrder.ref,{logisticsStatus,updatedAt:now});
         }
         if (wasPreviouslyFinalized) tx.create(db.collection('notifications').doc(),{
           type:'delivery_edited',title:assist ? 'Entrega editada pelo painel':'Entrega editada pelo motorista',
@@ -246,7 +261,7 @@ export async function performDriverRouteAction(request: Request, uid: string, au
         const confirmation = { status: input.patch.deliveryStatus, visited, workedAt:timestampIso(updatedStop.completedAt) };
         tx.set(evidenceRef, { start: { ...evidence.start, confirmations: { ...evidence.start.confirmations, [key]: confirmation } } }, { merge: true });
       }
-      const response={updatedStop,stopIndex:mutation.index,wasPreviouslyFinalized};
+      const response=publicConfirmation({updatedStop,stopIndex:mutation.index,wasPreviouslyFinalized});
       if (commandRef) tx.create(commandRef,{digest,response,createdAt:now});
       recordAssistedWrite?.([[routeSnap, routePatch]], commandRef?.id);
       return { status:200,body:response };

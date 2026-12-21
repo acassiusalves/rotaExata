@@ -31,7 +31,7 @@ function copyStops(stops:unknown) {
   return stops.filter(stop=>stop && typeof stop==='object' && !stop.unlinkedAt).map(stop=>{
     const {pointCode,arrivedAt,completedAt,deliveryStatus,failedAt,photoUrl,attemptPhotoUrl,signatureUrl,
       wentToLocation,failureReason,payments,reconciled,reconciledAt,reconciledBy,reconciledMethod,aiExtractedValue,
-      deliveredItemIds,routeId,previousRouteId,previousRouteCode,movedAt,movedBy,movedByName,movedFromPointCode,...plan}=stop;
+      deliveredItemIds,routeId,lunnaOrderId,previousRouteId,previousRouteCode,movedAt,movedBy,movedByName,movedFromPointCode,...plan}=stop;
     return plan;
   });
 }

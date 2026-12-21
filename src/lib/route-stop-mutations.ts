@@ -3,6 +3,7 @@ export { getRouteChangeNotificationFingerprint } from './route-change-fingerprin
 import type { PlaceValue, RouteChangeNotification } from '@/lib/types';
 import { detectRouteChanges, markModifiedStops, type RouteChange } from './route-change-tracker.ts';
 import { getStopIdentityKey } from './route-stop-utils.ts';
+import type { PlanningAllocation } from './staff/route-plan-contract.ts';
 import {
   clearRouteChangeFlags,
   getPlannedStopSourceKey,
@@ -53,6 +54,7 @@ export type SavedRoutePlan = {
   removedStops: PlaceValue[];
   changes: RouteChange[];
   noticeId?: string;
+  metrics?: RouteMetrics;
   previousStatus: string;
   previousDriverId?: string;
   status: string;
@@ -73,6 +75,7 @@ export type RouteStopTransferIntent = {
 
 export type RoutePlanBatchInput = {
   existingPlans: ExistingRoutePlan[];
+  planningAllocations?: PlanningAllocation[];
   newRoutes?: NewRoutePlan[];
   transferIntents?: RouteStopTransferIntent[];
   serviceLink?: {

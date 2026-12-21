@@ -1,10 +1,12 @@
 import { z } from 'zod';
-import { assertEditorResources,editorCanReadRoute,editorCanReadService,editorRouteTarget,requireStaffEditor } from '@/lib/server/staff/editor-access';
+import { assertEditorResources,editorCanReadRoute,editorCanReadService,editorMatchesScope,editorRouteTarget,planningEditorVisibility,requireStaffEditor } from '@/lib/server/staff/editor-access';
 import { staffCursorInput } from '@/lib/server/staff/query-page';
-import { readStaffEditor } from '@/lib/server/staff/editor-read';
+import { readPlanningStops,readStaffEditor } from '@/lib/server/staff/editor-read';
+import { planningCursor } from '@/lib/server/staff/planning-cursor';
 import { applyStaffEditorCommand } from '@/lib/server/staff/editor-commands';
 import { staffEditorReadSchema,staffEditorCommandSchema } from '@/lib/staff/editor-contract';
 import { staffEditorSurfaceSchema,staffOperationAllowed } from '@/lib/staff/access';
+import type { PoolVisibility } from '@/lib/server/staff/pool-state';
 import { privateJson } from '@/lib/server/earnings/store';
 import { EarningsError,earningsErrorResponse,readJsonBody } from '@/lib/server/earnings/transport';
 
@@ -19,10 +21,21 @@ export async function POST(request:Request) {
     const {actor,db}=await requireStaffEditor(request,surface);
     if (body.kind==='route') await assertEditorResources(db,actor,surface,{routeIds:[body.id]});
     if (body.kind==='service' || body.kind==='service-routes') await assertEditorResources(db,actor,surface,{serviceId:body.id});
-    const result=await readStaffEditor(db,body,parsed.data.cursor,{
+    const visibility:PoolVisibility={
       service:id=>editorCanReadService(actor,surface,id),
       route:document=>editorCanReadRoute(actor,surface,editorRouteTarget(document)),
-    });
+    };
+    if (body.kind==='planning-stops') {
+      if (!editorMatchesScope(surface,body.scope,body.id)) {
+        throw new EarningsError(403,'staff_access_denied');
+      }
+      if (body.scope==='route') await assertEditorResources(db,actor,surface,{routeIds:[body.id]});
+      else await assertEditorResources(db,actor,surface,{serviceId:body.id});
+      const cursor=planningCursor(actor,body);
+      const page=await readPlanningStops(db,body,cursor.open(parsed.data.cursor),planningEditorVisibility(actor,surface));
+      return privateJson({...page,cursor:cursor.seal(page.cursor)});
+    }
+    const result=await readStaffEditor(db,body,parsed.data.cursor,visibility);
     if ((body.kind==='service-routes'||body.kind==='active'||body.kind==='scheduled') && 'records' in result) {
       return privateJson({...result,records:result.records?.filter(route=>route && editorCanReadRoute(actor,surface,route))});
     }
@@ -50,9 +63,11 @@ export async function PATCH(request:Request) {
     } else {
       await assertEditorResources(db,actor,surface,{routeIds:[body.routeId]});
     }
-    return privateJson(await applyStaffEditorCommand(db,actor,body,{
+    const visibility:PoolVisibility={
       service:id=>editorCanReadService(actor,surface,id),
       route:document=>editorCanReadRoute(actor,surface,editorRouteTarget(document)),
-    }));
+    };
+    return privateJson(await applyStaffEditorCommand(db,actor,body,
+      body.kind==='edit_planning_stop' ? planningEditorVisibility(actor,surface):visibility));
   } catch(error) {return earningsErrorResponse(error);}
 }
