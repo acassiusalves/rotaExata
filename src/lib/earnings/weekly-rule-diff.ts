@@ -4,6 +4,17 @@ import type { WeeklyCity, WeeklyRuleDefinition } from './weekly-rule.ts';
 const brl = (cents: number) => (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const km = (meters: number) => (meters / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
 
+// O bônus é gravado como valor da semana cheia e quantidade de dias; as telas mostram o valor por dia trabalhado.
+type BonusRules = Pick<WeeklyRuleDefinition, 'weeklyBonusCents' | 'bonusBaseDays'>;
+export function bonusPerDayText(rules: BonusRules) {
+  const perDay = rules.weeklyBonusCents / rules.bonusBaseDays;
+  return `${Number.isInteger(perDay) ? '' : 'Cerca de '}${brl(Math.round(perDay))} por dia trabalhado, até ${rules.bonusBaseDays} ${rules.bonusBaseDays === 1 ? 'dia' : 'dias'}`;
+}
+export function bonusMath(rules: BonusRules, days: number) {
+  const perDay = rules.weeklyBonusCents / rules.bonusBaseDays;
+  return Number.isInteger(perDay) ? `${days} dia(s) × ${brl(perDay)}` : `${brl(rules.weeklyBonusCents)} ÷ ${rules.bonusBaseDays} × ${days} dia(s)`;
+}
+
 export function weeklyBandLabel(bands: WeeklyRuleDefinition['distanceBands'], index: number) {
   const band = bands[index];
   const previous = index > 0 ? bands[index - 1].maxMeters : null;
@@ -47,6 +58,6 @@ export function weeklyRuleChanges(before: WeeklyRuleDefinition, after: WeeklyRul
   if (before.bonusTargetBasisPoints !== after.bonusTargetBasisPoints) {
     changes.push(`Meta do bônus: ${before.bonusTargetBasisPoints / 100}% → ${after.bonusTargetBasisPoints / 100}%`);
   }
-  if (before.bonusBaseDays !== after.bonusBaseDays) changes.push(`Dias da semana cheia: ${before.bonusBaseDays} → ${after.bonusBaseDays}`);
+  if (before.bonusBaseDays !== after.bonusBaseDays) changes.push(`Dias para o bônus cheio: ${before.bonusBaseDays} → ${after.bonusBaseDays}`);
   return changes;
 }

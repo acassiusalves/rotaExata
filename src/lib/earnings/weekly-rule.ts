@@ -1,7 +1,7 @@
 // Regra do fechamento semanal publicada pela página Regras de ganhos: forma, validação e conversão para o cálculo.
 // Cidades vêm da lista de municípios do IBGE (código, nome oficial e UF); o cálculo compara pelo nome normalizado.
 import { z } from 'zod';
-import { foldText, WEEKLY_POLICY_V1, type WeeklyPolicy } from './weekly.ts';
+import { addDays, foldText, WEEKLY_POLICY_V1, type WeeklyPolicy } from './weekly.ts';
 
 export const MAX_RULE_FEE_CENTS = 100_000; // R$ 1.000 por entrega
 export const MAX_RULE_BONUS_CENTS = 1_000_000; // R$ 10.000 por semana
@@ -93,6 +93,12 @@ export type WeeklyRuleVersion = {
   definition: WeeklyRuleDefinition | null;
 };
 export type WeeklyRulesState = { currentWeek: string; firstWeek: string | null; lastClosedWeek: string | null; versions: WeeklyRuleVersion[] };
+
+// Primeira semana em que uma versão nova pode começar: a seguinte à última com entregador fechado. O financeiro confere a
+// semana depois que ela termina, então uma semana passada ainda aberta também aceita a regra nova.
+export function firstRuleWeek(state: Pick<WeeklyRulesState, 'currentWeek' | 'firstWeek' | 'lastClosedWeek'>): string {
+  return state.lastClosedWeek ? addDays(state.lastClosedWeek, 7) : state.firstWeek ?? state.currentWeek;
+}
 
 // Regra em vigor numa semana, como o servidor manda para a tela.
 export type WeeklyRuleInForce = { version: number; effectiveWeek: string | null; definition: WeeklyRuleDefinition };

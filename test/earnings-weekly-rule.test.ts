@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeWeeklyStatement, statementRules, stopFee, WEEKLY_POLICY_V1 } from '../src/lib/earnings/weekly.ts';
-import { policyFromRule, WEEKLY_RULE_V1, weeklyRuleDefinitionSchema, weeklyRuleProblems, type WeeklyRuleDefinition } from '../src/lib/earnings/weekly-rule.ts';
-import { weeklyBandLabel, weeklyRuleChanges } from '../src/lib/earnings/weekly-rule-diff.ts';
+import { firstRuleWeek, policyFromRule, WEEKLY_RULE_V1, weeklyRuleDefinitionSchema, weeklyRuleProblems, type WeeklyRuleDefinition } from '../src/lib/earnings/weekly-rule.ts';
+import { bonusMath, bonusPerDayText, weeklyBandLabel, weeklyRuleChanges } from '../src/lib/earnings/weekly-rule-diff.ts';
 import { parseIbgeCities, searchCities } from '../src/lib/earnings/ibge-cities.ts';
 import { publishWeeklyRule, readWeeklyRules, weeklyRulesGet, weeklyRulesPost } from '../src/lib/server/earnings/weekly-rules.ts';
 import { EarningsError } from '../src/lib/server/earnings/transport.ts';
@@ -84,6 +84,39 @@ test('a lista de mudanças diz cidade por cidade, faixa por faixa e os valores d
   assert.deepEqual(weeklyRuleChanges(WEEKLY_RULE_V1, clone(WEEKLY_RULE_V1)), []);
   assert.equal(weeklyBandLabel([{ maxMeters: null, cents: 900 }], 0), 'Qualquer distância');
   assert.equal(weeklyBandLabel([{ maxMeters: 7500, cents: 700 }, { maxMeters: null, cents: 900 }], 1), 'Acima de 7,5 km');
+});
+
+// ---- Bônus por dia ----
+const sixDays = { ...clone(WEEKLY_RULE_V1), bonusBaseDays: 6 };
+
+test('bônus de R$ 150,00 em 6 dias paga R$ 25,00 por dia trabalhado, até R$ 150,00', () => {
+  for (const [days, cents] of [[1, 2500], [5, 12500], [6, 15000], [7, 15000]]) {
+    const stops = Array.from({ length: days }, (_, index) => ({
+      stopKey: 'r' + index + '|0', routeId: 'r' + index, routeCode: null, routeDate: '2026-12-' + (14 + index), sequence: 0, orderNumber: 'P' + index,
+      city: 'Goiânia', neighborhood: null, status: 'completed' as const, failureReason: null, wentToLocation: null,
+      cancelled: false, notOrder: false, distanceMeters: 3000, distanceNeedsReview: false,
+    }));
+    const statement = computeWeeklyStatement({ weekStart: '2026-12-14', stops, advances: [], paidBefore: [] }, policyFromRule(2, sixDays));
+    assert.equal(statement.totals.daysWorked, days);
+    assert.equal(statement.totals.bonusCents, cents, days + ' dia(s)');
+  }
+});
+
+test('textos do bônus dizem o valor por dia; divisão que não fecha em centavos mostra a conta', () => {
+  assert.equal(plain(bonusPerDayText(sixDays)), 'R$ 25,00 por dia trabalhado, até 6 dias');
+  assert.equal(plain(bonusMath(sixDays, 5)), '5 dia(s) × R$ 25,00');
+  assert.equal(plain(bonusMath(WEEKLY_RULE_V1, 5)), '5 dia(s) × R$ 30,00');
+  const uneven = { ...sixDays, bonusBaseDays: 7 };
+  assert.equal(plain(bonusPerDayText(uneven)), 'Cerca de R$ 21,43 por dia trabalhado, até 7 dias');
+  assert.equal(plain(bonusMath(uneven, 5)), 'R$ 150,00 ÷ 7 × 5 dia(s)');
+});
+
+test('a regra nova pode começar na primeira semana depois da última fechada, mesmo já passada', () => {
+  const state = { currentWeek: '2026-12-21', firstWeek: '2026-11-23', lastClosedWeek: '2026-12-07' };
+  assert.equal(firstRuleWeek(state), '2026-12-14');
+  assert.equal(firstRuleWeek({ ...state, lastClosedWeek: '2026-12-21' }), '2026-12-28');
+  assert.equal(firstRuleWeek({ ...state, lastClosedWeek: null }), '2026-11-23');
+  assert.equal(firstRuleWeek({ ...state, lastClosedWeek: null, firstWeek: null }), '2026-12-21');
 });
 
 test('municípios do IBGE: só linhas no formato, em ordem, e a busca ignora acento com quem começa pelo texto na frente', () => {

@@ -12,13 +12,13 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { displayCents } from '@/lib/driver-statement';
-import { addDays, stopFee, WEEKLY_POLICY_V1 } from '@/lib/earnings/weekly';
+import { stopFee, WEEKLY_POLICY_V1 } from '@/lib/earnings/weekly';
 import { parseKmToMeters, parseReaisToCents } from '@/lib/earnings/weekly-money';
 import {
-  MAX_RULE_BANDS, MAX_RULE_BONUS_CENTS, MAX_RULE_FEE_CENTS, MAX_RULE_GROUPS, policyFromRule, WEEKLY_RULE_V1, weeklyRuleDefinitionSchema,
+  MAX_RULE_BANDS, MAX_RULE_BONUS_CENTS, MAX_RULE_FEE_CENTS, MAX_RULE_GROUPS, firstRuleWeek, policyFromRule, WEEKLY_RULE_V1, weeklyRuleDefinitionSchema,
   weeklyRuleProblems, type WeeklyCity, type WeeklyRuleDefinition, type WeeklyRulesState, type WeeklyRuleVersion,
 } from '@/lib/earnings/weekly-rule';
-import { weeklyBandLabel, weeklyRuleChanges } from '@/lib/earnings/weekly-rule-diff';
+import { bonusPerDayText, weeklyBandLabel, weeklyRuleChanges } from '@/lib/earnings/weekly-rule-diff';
 import { cn } from '@/lib/utils';
 import { CityPicker } from './city-picker';
 import { earningsMessage } from './earnings-shell';
@@ -29,7 +29,7 @@ import { weeklyDayLabel } from './weekly-statement-view';
 const endpoint = '/api/financeiro/regras/semanal';
 const ruleMessages: Record<string, string> = {
   earnings_weekly_rule_conflict: 'Outra pessoa publicou uma versão enquanto você editava. Recarregue para ver a versão nova antes de publicar.',
-  earnings_invalid_weekly_rule_past_week: 'A versão nova só pode começar na semana atual ou numa semana futura.',
+  earnings_invalid_weekly_rule_past_week: 'Essa semana não aceita regra nova. Escolha a semana atual ou uma posterior.',
   earnings_weekly_rule_closed_conflict: 'Já há entregador fechado nessa semana ou depois dela. Escolha uma semana posterior.',
   earnings_invalid_weekly_rule: 'Confira os campos da regra.',
   earnings_weekly_paused: 'O fechamento semanal está desligado para esta operação.',
@@ -99,9 +99,10 @@ function buildWeeklyRule(draft: Draft): Built {
   return parsed.success ? { rule: parsed.data, errors } : { rule: null, errors: { form: 'Confira os valores da regra.' } };
 }
 
-function minWeekOf(state: WeeklyRulesState) {
-  const afterClosed = state.lastClosedWeek ? addDays(state.lastClosedWeek, 7) : null;
-  return afterClosed && afterClosed > state.currentWeek ? afterClosed : state.currentWeek;
+// Sugestão ao abrir: a semana atual. Começar numa semana passada ainda aberta é escolha de quem publica.
+function suggestedWeek(state: WeeklyRulesState) {
+  const first = firstRuleWeek(state);
+  return first > state.currentWeek ? first : state.currentWeek;
 }
 
 function FieldError({ text }: { text?: string }) {
@@ -202,7 +203,7 @@ export function WeeklyRulesEditor({ request }: { request: WeeklyRequest }) {
 
   const reset = useCallback((next: WeeklyRulesState) => {
     setDraft(draftFrom(next.versions[0]?.definition ?? WEEKLY_RULE_V1));
-    setEffectiveWeek(minWeekOf(next));
+    setEffectiveWeek(suggestedWeek(next));
   }, []);
   const load = useCallback(() => {
     setLoadError(''); setError('');
@@ -214,7 +215,8 @@ export function WeeklyRulesEditor({ request }: { request: WeeklyRequest }) {
   const base = latest?.definition ?? WEEKLY_RULE_V1;
   const inForce = state?.versions.find(item => item.effectiveWeek <= state.currentWeek) ?? null;
   const scheduled = state && latest && latest.effectiveWeek > state.currentWeek ? latest : null;
-  const minWeek = state ? minWeekOf(state) : '';
+  const minWeek = state ? firstRuleWeek(state) : '';
+  const startsInPast = !!state && !!effectiveWeek && effectiveWeek < state.currentWeek;
   const built = useMemo(() => draft ? buildWeeklyRule(draft) : { rule: null, errors: {} }, [draft]);
   const changes = useMemo(() => built.rule ? weeklyRuleChanges(base, built.rule) : [], [built.rule, base]);
   // Rascunho com campo errado ou com alguma diferença da última versão.
@@ -365,7 +367,7 @@ export function WeeklyRulesEditor({ request }: { request: WeeklyRequest }) {
               ['allowance', 'Ajuda de custo por dia', 'R$', undefined, 'Dia com ao menos uma entrega paga.'],
               ['bonus', 'Bônus da semana', 'R$', undefined, 'Pago quando a meta é atingida.'],
               ['target', 'Meta de entregas', undefined, '%', 'Realizadas no total da semana.'],
-              ['baseDays', 'Dias da semana cheia', undefined, 'dias', 'Com menos dias, o bônus é proporcional.'],
+              ['baseDays', 'Dias para o bônus cheio', undefined, 'dias', built.rule ? bonusPerDayText(built.rule) + '.' : 'Com menos dias, o bônus é proporcional.'],
             ] as const).map(([key, label, prefix, suffix, hint]) => <div key={key} className="space-y-1.5">
               <Label htmlFor={'rule-' + key}>{label}</Label>
               <UnitInput id={'rule-' + key} label={label} value={draft[key]} prefix={prefix} suffix={suffix} error={built.errors[key]}
@@ -388,6 +390,8 @@ export function WeeklyRulesEditor({ request }: { request: WeeklyRequest }) {
               {state.lastClosedWeek ? ` A última com entregador fechado é a de ${weeklyDayLabel(state.lastClosedWeek)}.` : ''}</li>
             <li className="flex gap-2"><RefreshCw className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />Semanas abertas a partir desta são recalculadas. Pedido já conferido cuja taxa mudar volta para “A conferir”.</li>
           </ul>
+          {startsInPast && <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+            A semana escolhida já passou e ainda está aberta: o valor de quem trabalhou nela muda. Prévia salva precisa ser salva de novo.</p>}
         </section>
 
         <section className="space-y-3 rounded-lg border bg-card p-5 shadow-sm">
@@ -429,6 +433,7 @@ export function WeeklyRulesEditor({ request }: { request: WeeklyRequest }) {
           <AlertDialogDescription>
             Vale a partir da semana de {effectiveWeek ? weekLabel(effectiveWeek) : ''}. Semanas já fechadas não mudam; semanas abertas a partir desta
             são recalculadas, e pedido conferido cuja taxa mudar volta para “A conferir”.
+            {startsInPast ? ' Isso inclui semana que já passou: o valor de quem trabalhou nela muda.' : ''}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="max-h-60 list-disc space-y-1 overflow-y-auto pl-5 text-sm">{changes.map(change => <li key={change}>{change}</li>)}</ul>
