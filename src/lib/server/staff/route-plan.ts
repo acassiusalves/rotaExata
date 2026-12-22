@@ -14,7 +14,7 @@ import { copyStopAddress,serviceAddressCopies,stopAddressVersion } from '../../s
 import { availableRouteStops,getStopIdentityKey,poolStopKeys,removeStopWithSameIdentity,stopHasExecution } from '../../route-stop-utils.ts';
 import { EarningsError } from '../earnings/transport.ts';
 import { servicePlanningStops,servicePoolState,storedPlaces as places,type PoolVisibility } from './pool-state.ts';
-import { prepareStopTransfers } from './route-transfers.ts';
+import { pendingStopHasExecution,prepareStopTransfers } from './route-transfers.ts';
 import { prepareLunnaPlanning,readPlanningSources,type PlanningVisibility } from './lunna-planning.ts';
 
 type Operator=BoardWriteActor & {name:string;sourceUid?:string;scopeId?:string};
@@ -467,7 +467,8 @@ async function applyUnlink(
   const all=Array.isArray(service?.get('allStops')) ? service!.get('allStops') as PlaceValue[]:[];
   const fromService=all.filter(stop=>!stop.unlinkedAt && getStopIdentityKey(stop)===unlink.stopKey);
   const removed=route ? result.existingRoutes[0].removedStops:fromService;
-  if (removed.length!==1 || fromService.length>1 || getStopIdentityKey(removed[0])!==unlink.stopKey || stopHasExecution(removed[0])) {
+  if (removed.length!==1 || fromService.length>1 || getStopIdentityKey(removed[0])!==unlink.stopKey ||
+      pendingStopHasExecution(removed[0],service?.get('source') ?? route?.get('source'))) {
     throw new EarningsError(409,'staff_route_conflict');
   }
   const stop=removed[0];
@@ -670,7 +671,8 @@ export async function applyStaffPlanBatch(db:Firestore,actor:Operator,value:unkn
       };
       const {plans,pool,routeDocs,services}=await canonicalPlan(db,tx,batch,by,queueWrite,visibility);
       const result=await transactionGateway(db,tx,queueWrite).saveRoutePlanBatchAtomically(plans);
-      const transferTargets=await prepareStopTransfers(db,tx,plans,result,routeDocs,services,queueWrite);
+      const transferTargets=await prepareStopTransfers(db,tx,plans,result,routeDocs,services,queueWrite,
+        !batch.poolMove && !batch.unlink);
       if (batch.existingPlans[0]?.addressEdit) {
         await syncEditedServiceAddress(db,tx,batch.existingPlans[0],result.existingRoutes[0],queueWrite,visibility);
       }

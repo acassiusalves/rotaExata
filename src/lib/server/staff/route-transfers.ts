@@ -7,12 +7,14 @@ import { readPublishedLunnaOrder } from '../lunna-order-link.ts';
 import { servicePlanningStops, storedPlaces } from './pool-state.ts';
 
 type QueueWrite = (ref: DocumentReference, write: (ref: DocumentReference) => void) => void;
-type Transfer = {
+type Release = {
   source: DocumentSnapshot;
-  targetId: string;
   serviceId?: string;
   orderNumber: string;
   lunnaOrderId?: string;
+};
+type Transfer = Release & {
+  targetId: string;
   active: boolean;
   code: string | null;
 };
@@ -21,33 +23,56 @@ function conflict(): never {
   throw new EarningsError(409, 'staff_order_service_conflict');
 }
 
-function checkPending(stop: PlaceValue, source: unknown) {
-  // Only a verified transfer may ignore the Lunna import's exact, full checklist.
-  // Keep the original stop intact for the driver and for the audit.
+// Only the Lunna import's exact, full checklist is ignored.
+// Keep the original stop intact for the driver and for the audit.
+export function pendingStopHasExecution(stop: PlaceValue, source: unknown) {
   const [planning] = servicePlanningStops([stop], stop.lunnaOrderId !== undefined ? 'lunna' : source);
-  if (stopHasExecution(planning) || stop.failureReason || stop.reconciled || stop.reconciledAt) {
-    throw new EarningsError(409, 'staff_stop_execution_exists');
+  return stopHasExecution(planning) || Boolean(stop.failureReason || stop.reconciled || stop.reconciledAt);
+}
+
+function checkPending(stop: PlaceValue, source: unknown) {
+  if (pendingStopHasExecution(stop, source)) throw new EarningsError(409, 'staff_stop_execution_exists');
+}
+
+// Only the order still linked to this route is released. A link to another route is left alone.
+async function readRemovedOrder(db: Firestore, tx: Transaction, { source, serviceId, orderNumber, lunnaOrderId }: Release) {
+  if (lunnaOrderId !== undefined) {
+    const order = await readPublishedLunnaOrder(db, tx, { lunnaOrderId, orderNumber }, source.id);
+    return order && (order.get('rotaExataServiceId') || undefined) === serviceId ? order : null;
   }
+  const orders = await tx.get(db.collection('orders').where('number', '==', orderNumber)
+    .select('number', 'rotaExataServiceId', 'rotaExataRouteId', 'logisticsStatus'));
+  const linked = orders.docs.filter(order => order.get('rotaExataRouteId') === source.id &&
+    (order.get('rotaExataServiceId') || undefined) === serviceId);
+  if (linked.length > 1) conflict();
+  return linked[0] ?? null;
 }
 
 export async function prepareStopTransfers(
   db: Firestore, tx: Transaction, plans: RoutePlanBatchInput, result: SavedRoutePlanBatch,
   routeDocs: DocumentSnapshot[], services: Map<string, DocumentSnapshot>, queueWrite: QueueWrite,
+  releaseRemoved: boolean,
 ) {
   const documents = new Map(routeDocs.map(doc => [doc.id, doc]));
   const created = new Map(plans.newRoutes?.map(route => [route.routeId, route.data]));
   const routes = new Map([...result.existingRoutes, ...result.createdRoutes].map(route => [route.routeId, route]));
   const targets = new Map<string, string>();
   const transfers: Transfer[] = [];
+  const releases: Release[] = [];
 
   for (const route of result.existingRoutes) {
     const source = documents.get(route.routeId)!;
     const service = services.get(source.get('serviceId'));
+    const origin = service?.get('source') ?? source.get('source');
     for (const stop of route.removedStops) {
       const key = getStopIdentityKey(stop);
       const move = plans.transferIntents?.find(item => item.sourceRouteId === route.routeId && item.stopKey === key);
       if (!move) {
-        if (stopHasExecution(stop)) throw new EarningsError(409, 'staff_stop_execution_exists');
+        checkPending(stop, origin);
+        if (releaseRemoved && stop.orderNumber && ['dispatched', 'in_progress'].includes(source.get('status')) &&
+            ![...routes.values()].some(item => item.stops.some(other => getStopIdentityKey(other) === key))) {
+          releases.push({ source, serviceId: service?.id, orderNumber: stop.orderNumber, lunnaOrderId: stop.lunnaOrderId });
+        }
         continue;
       }
       const target = routes.get(move.targetRouteId);
@@ -56,7 +81,6 @@ export async function prepareStopTransfers(
           destination.lunnaOrderId !== stop.lunnaOrderId ||
           (stop.id && String(destination.id) !== String(stop.id))) conflict();
       if (service?.get('status') === 'completed') throw new EarningsError(409, 'staff_service_closed');
-      const origin = service?.get('source') ?? source.get('source');
       checkPending(stop, origin);
       if (!stop.orderNumber) {
         if (stop.lunnaOrderId !== undefined) conflict();
@@ -138,6 +162,20 @@ export async function prepareStopTransfers(
       if (matches.length !== 1) conflict();
       transferOrder(move, order);
     }
+  }
+  // A point taken off an active route goes back to the pool, so its order must leave the route too.
+  for (const removal of releases) {
+    changeMembership(removal.source.id, removal.orderNumber, false, removal.lunnaOrderId !== undefined);
+    const order = await readRemovedOrder(db, tx, removal);
+    if (!order) continue;
+    if (['entregue', 'falha'].includes(order.get('logisticsStatus'))) {
+      throw new EarningsError(409, 'staff_stop_execution_exists');
+    }
+    queueWrite(order.ref, ref => tx.update(ref, {
+      rotaExataRouteId: null, rotaExataRouteCode: null,
+      logisticsStatus: removal.serviceId ? 'programado' : null,
+      updatedAt: FieldValue.serverTimestamp(),
+    }));
   }
   for (const [id, ids] of routeNumbers) {
     queueWrite(documents.get(id)!.ref, ref => tx.update(ref, { lunnaOrderIds: [...ids] }));

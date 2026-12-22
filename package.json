@@ -13,7 +13,7 @@
     "migrate:driver-deliveries": "tsx scripts/update-driver-deliveries.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:rules": "firebase emulators:exec --project demo-rotaexata-driver --only firestore --config firebase.test.json \"node --test test/firestore-driver-rules.test.mjs\"",
-    "test:planning": "node --experimental-strip-types --test test/staff-plan-batch.emulator.mjs",
+    "test:planning": "node --experimental-strip-types --test test/staff-plan-batch.emulator.mjs test/staff-point-release.emulator.mjs",
     "test:browser": "playwright test"
   },
   "dependencies": {
