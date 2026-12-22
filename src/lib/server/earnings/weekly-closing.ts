@@ -10,7 +10,7 @@ import type {
 } from '../../earnings/weekly-contract.ts';
 import type { DistanceAddress, DistanceMeasurement, RouteTrace } from './distance.ts';
 import {
-  applyWeeklyOverrides, routePointFor, stopAddressLine, stopDetailsOf, weeklyMarkKeys, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver,
+  activeCreditKey, applyWeeklyOverrides, routePointFor, stopAddressLine, stopDetailsOf, weeklyMarkKeys, weeklySourceFromRoutes, type WeeklyRouteDoc, type WeeklySourceDriver,
 } from './weekly-source.ts';
 import { EarningsError } from './transport.ts';
 
@@ -279,7 +279,7 @@ export function weekView(loaded: LoadedWeek, previous: FeeRow[] = []): WeeklyWee
         return fees ? [[stop.stopKey, fees]] : [];
       }))),
       credits: Object.fromEntries(driver.stops.flatMap(stop => {
-        const mark = stop.creditKey ? markByKey.get(stop.creditKey) : undefined;
+        const mark = markByKey.get(activeCreditKey(stop, markByKey.get(stop.stopKey)));
         if (!mark || mark.driverId !== driverId) return [];
         const { manualFeeCents, updatedAt, reason } = mark;
         return [[stop.stopKey, { manualFeeCents, updatedAt, reason }]];
@@ -362,15 +362,16 @@ async function setWeeklyFee(deps: WeeklyDeps, loaded: LoadedWeek, command: Extra
   const stop = live.get(source.sourceUid)?.days.flatMap(day => day.stops).find(stop => stop.stopKey === command.stopKey);
   const raw = source.stops.find(item => item.stopKey === command.stopKey);
   if (!stop || !raw) throw new EarningsError(404, 'earnings_weekly_stop_not_found');
-  const key = command.mode === 'replace' ? raw.stopKey : raw.creditKey;
+  const key = command.mode === 'replace' ? raw.stopKey
+    : activeCreditKey(raw, context.marks.find(mark => mark.stopKey === raw.stopKey));
   const current = context.marks.find(mark => mark.stopKey === key);
-  if (!key || weeklyFeeMode(stop) !== command.mode || stop.orderKey !== command.expectedOrder
+  if (weeklyFeeMode(stop) !== command.mode || stop.orderKey !== command.expectedOrder
     || stop.feeCents !== command.expectedFee || (current?.updatedAt ?? null) !== command.expectedUpdatedAt
     || (current && current.driverId !== driverId) || (command.cents === null && current?.manualFeeCents == null)) {
     throw new EarningsError(409, 'earnings_weekly_fee_conflict');
   }
   if (command.cents !== null && (command.mode === 'redelivery' || command.expectedRelated)) {
-    const related = relatedFees(loaded, live, await previousFees(deps, loaded, stop.orderKey))(stop);
+    const related = relatedFees(loaded, live, stop.orderKey ? await previousFees(deps, loaded, stop.orderKey) : [])(stop);
     if (!related || related.version !== command.expectedRelated
       || (command.mode === 'redelivery' && !related.items.some(item => !item.extra))) {
       throw new EarningsError(409, 'earnings_weekly_fee_conflict');

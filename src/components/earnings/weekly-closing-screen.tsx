@@ -23,6 +23,7 @@ import { today, weekLabel, WeekPicker } from '@/components/earnings/week-picker'
 import { WeeklyOrdersTable, reviewStamp } from '@/components/earnings/weekly-orders-table';
 import { percent, stopOnDistanceMap, weeklyDayLabel, WeeklyRules } from '@/components/earnings/weekly-statement-view';
 import { displayCents } from '@/lib/driver-statement';
+import { bonusMath } from '@/lib/earnings/weekly-rule-diff';
 import { parseBrlInput } from '@/lib/earnings/currency-input';
 import { addDays, foldText, mondayOf, statementRules, weeklyFeeMode, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { policyFromRule, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
@@ -630,7 +631,8 @@ export function WeeklyClosingScreen({ request }: { request: WeeklyRequest }) {
           <StatCard title="Ajuda de custo" icon={<CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />} value={displayCents(totals.allowanceCents)}
             hint={`${totals.daysWorked} dia(s) × ${displayCents(rules?.allowancePerDayCents ?? 0)}`} />
           <StatCard title="Bônus" icon={<Award className="size-4 text-muted-foreground" aria-hidden="true" />} value={displayCents(totals.bonusCents)}
-            hint={<><span className={totals.targetMet ? 'font-medium text-emerald-600' : 'font-medium text-red-600'}>{percent(totals.realizedBasisPoints)}</span> realizadas · meta {target}%</>} />
+            hint={<>{rules && totals.bonusCents > 0 && <span className="block">{bonusMath(rules, totals.bonusDays)}</span>}
+              <span className={totals.targetMet ? 'font-medium text-emerald-600' : 'font-medium text-red-600'}>{percent(totals.realizedBasisPoints)}</span> realizadas · meta {target}%</>} />
           <div className="rounded-lg border border-emerald-200 bg-card p-5 shadow-sm dark:border-emerald-900">
             <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">Conferência</p><ListChecks className="size-4 text-emerald-600" aria-hidden="true" /></div>
             <p className="mt-2 text-2xl font-bold tabular-nums">{summary.confirmed} <span className="text-base font-medium text-muted-foreground">de {summary.total}</span></p>

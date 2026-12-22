@@ -9,7 +9,9 @@ export const WEEKLY_ROUTE_STATUSES = ['dispatched', 'in_progress', 'completed', 
 
 export type WeeklyRouteDoc = { id: string; data: Record<string, unknown> };
 export type WeeklySourceStop = Omit<WeeklyStopInput, 'cancelled' | 'notOrder' | 'distanceMeters' | 'distanceNeedsReview' | 'manualFeeCents'> & {
-  creditKey?: string;
+  creditKey: string;
+  // Só em falha com pedido: autorização de frete dada para quem não foi até o local (ver activeCreditKey).
+  noVisitCreditKey?: string;
   addressKey: string | null;
   street: string | null;
   number: string | null;
@@ -39,14 +41,19 @@ export type WeeklySourceDriver = { sourceUid: string; name: string; stops: Weekl
 // A marcação da parada guarda a correção da tabela. O crédito excepcional tem sua própria
 // marcação auditada, sem "|" (presente em toda chave de parada). Ele expira se a rota mudar
 // de entregador, data, pedido ou resultado. Repetir a operação atualiza a mesma linha.
-function creditKey(uid: string, day: string, key: string, order: string, status: WeeklyStopInput['status']) {
-  const identity = JSON.stringify([uid, day, key, order]);
-  return 'credit:' + status + ':' + createHash('sha256').update(identity).digest('hex');
+function creditKey(kind: WeeklyStopInput['status'] | 'no_visit', identity: unknown[]) {
+  return 'credit:' + kind + ':' + createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+// Autorização que vale para a parada agora. A falha com pedido tem duas, conforme a ida ao local (a do app ou a corrigida
+// pelo financeiro): corrigir a visita não faz o valor dado para um caso pagar o outro.
+export function activeCreditKey(stop: WeeklySourceStop, mark: Pick<WeeklyLiveMark, 'wentToLocation'> | undefined): string {
+  return stop.noVisitCreditKey && (mark?.wentToLocation ?? stop.wentToLocation) !== true ? stop.noVisitCreditKey : stop.creditKey;
 }
 
 // Mantém a capacidade original das RPCs mesmo em semanas com muitas tentativas.
 export function weeklyMarkKeys(stops: WeeklySourceStop[], limit: number): [string[], string[]] {
-  const keys = [...new Set(stops.flatMap(stop => stop.creditKey ? [stop.stopKey, stop.creditKey] : [stop.stopKey]))];
+  const keys = [...new Set(stops.flatMap(stop => [stop.stopKey, stop.creditKey, stop.noVisitCreditKey].filter((key): key is string => !!key)))];
   return [keys.slice(0, limit), keys.slice(limit)];
 }
 
@@ -119,10 +126,15 @@ export function weeklySourceFromRoutes(routes: WeeklyRouteDoc[], weekStart: stri
       const fallbackKey = order && orderCounts.get(order) === 1 ? 'order:' + order : 'index:' + index;
       const street = text(stop.rua) ?? text(stop.street);
       const cep = text(stop.cep, 20) ?? text(stop.zipCode, 20);
-      const stopKey = route.id + '|' + (sourceStopKey(stop) ?? fallbackKey);
+      const sourceKey = sourceStopKey(stop);
+      const stopKey = route.id + '|' + (sourceKey ?? fallbackKey);
+      // Sem pedido e sem id, a chave é a posição na rota: cliente e endereço entram na identidade do frete avulso, para ele
+      // não passar para outra parada que venha a ocupar o mesmo lugar.
+      const identity = [driverUid, plannedDay, stopKey, ...(order ? [order] : sourceKey ? [''] : ['', text(stop.customerName, 200), street, cep, stop.lat ?? null, stop.lng ?? null])];
       driver.stops.push({
         stopKey,
-        ...(order ? { creditKey: creditKey(driverUid, plannedDay, stopKey, order, delivery) } : {}),
+        creditKey: creditKey(delivery, identity),
+        ...(order && delivery === 'failed' ? { noVisitCreditKey: creditKey('no_visit', identity) } : {}),
         routeId: route.id,
         routeCode: text(data.code, 40),
         routeDate: plannedDay,
@@ -216,10 +228,10 @@ export function applyWeeklyOverrides(
   const distanceBy = new Map(distances.map(distance => [distance.addressKey, distance]));
   return stops.map(stop => {
     const mark = markBy.get(stop.stopKey);
-    const credit = stop.creditKey ? markBy.get(stop.creditKey) : undefined;
+    const credit = markBy.get(activeCreditKey(stop, mark));
     const distance = stop.addressKey ? distanceBy.get(stop.addressKey) : undefined;
     const {
-      creditKey: _creditKey, addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
+      creditKey: _creditKey, noVisitCreditKey: _noVisitKey, addressKey: _key, street: _street, number: _number, cep: _cep, state: _state,
       customerName: _customer, complement: _complement, driverNotes: _driverNotes,
       lat: _lat, lng: _lng, addressAlert: _alert, addressSeverity: _severity, addressIssues: _issues,
       recordedAt: _recorded, deliveryPhotoUrl: _deliveryPhoto, attemptPhotoUrl: _attemptPhoto, removedFromRouteAt: _removed, cashCents: _cash, ...base

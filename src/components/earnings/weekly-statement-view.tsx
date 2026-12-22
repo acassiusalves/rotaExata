@@ -3,7 +3,7 @@ import { CircleCheck, CircleDashed, CircleX, MapPin, MessageSquare } from 'lucid
 import { displayCents } from '@/lib/driver-statement';
 import { foldText, statementRules, WEEKLY_POLICY_V1, type WeeklyStatement, type WeeklyStopResult } from '@/lib/earnings/weekly';
 import { WEEKLY_RULE_V1, type WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
-import { weeklyBandLabel } from '@/lib/earnings/weekly-rule-diff';
+import { bonusMath, bonusPerDayText, weeklyBandLabel } from '@/lib/earnings/weekly-rule-diff';
 import { cityList, km, percent } from '@/lib/earnings/weekly-format';
 import { weeklyStopSituation, type WeeklyStopDetail, type WeeklyStopSituation } from '@/lib/earnings/weekly-contract';
 
@@ -72,9 +72,9 @@ export function WeeklyRules({ rule = WEEKLY_RULE_V1 }: { rule?: WeeklyRuleDefini
         <li>Entrega em cidade fora da tabela fica sem taxa até o financeiro definir.</li>
         <li>Cada entrega conta no dia planejado da rota, mesmo que o entregador a conclua em outro dia.</li>
         <li>Ajuda de custo de {displayCents(rule.allowancePerDayCents)} por dia com ao menos uma entrega paga, independente do número de rotas. Dia sem entrega feita não tem ajuda.</li>
-        <li>Bônus de {bonus} por semana quando {Math.round(rule.bonusTargetBasisPoints / 100)}% ou mais das entregas são realizadas. Com menos de {rule.bonusBaseDays} dias trabalhados, o bônus é proporcional ({bonus} ÷ {rule.bonusBaseDays} × dias).</li>
+        <li>Bônus de até {bonus} por semana quando {Math.round(rule.bonusTargetBasisPoints / 100)}% ou mais das entregas são realizadas: {bonusPerDayText(rule)}.</li>
         <li>A ida ao local pode gerar frete mesmo com cliente ausente ou recusa. Toda tentativa que falhou conta como falha para o bônus. Canceladas e paradas sem pedido ficam fora da meta.</li>
-        <li>O cálculo automático atribui um frete por pedido. Na mesma semana, a entrega concluída tem prioridade. O financeiro pode corrigir o valor, incluir um adicional por tentativa ou reentrega e lançar frete sem baixa. Adicionais e fretes sem baixa não geram diária nem bônus.</li>
+        <li>O cálculo automático atribui um frete por pedido. Na mesma semana, a entrega concluída tem prioridade. O financeiro pode corrigir o valor, incluir um adicional por tentativa ou reentrega e lançar frete sem baixa, em falha sem ida ao local ou em parada sem número de pedido. Esses lançamentos não geram diária nem bônus.</li>
       </ul>
   </div>;
 }
@@ -129,7 +129,7 @@ export function WeeklyStatementView({ statement, title, frozen, stopActions, sto
         <Row label="Taxas de entrega" hint={`${(t.paid ?? t.realized) - t.pendingFees} entregas com taxa definida`} value={displayCents(t.feesCents)} />
         <Row label="Ajuda de custo" hint={`${t.daysWorked} dia(s) × ${displayCents(policy.allowancePerDayCents)}`} value={displayCents(t.allowanceCents)} />
         <Row label="Bônus de entregas realizadas" value={displayCents(t.bonusCents)} hint={t.targetMet
-          ? `Meta de ${target}% atingida (${percent(t.realizedBasisPoints)}). Proporcional: ${displayCents(policy.weeklyBonusCents)} ÷ ${policy.bonusBaseDays} dias × ${t.bonusDays} dia(s).`
+          ? `Meta de ${target}% atingida (${percent(t.realizedBasisPoints)}). ${bonusMath(policy, t.bonusDays)}.`
           : `Meta de ${target}% não atingida (${percent(t.realizedBasisPoints)}).`} />
         <Row label="Total bruto" value={displayCents(t.grossCents)} strong />
         {statement.advances.map(advance => <Row key={advance.id} label="Adiantamento" hint={weeklyDayLabel(advance.paidOn) + (advance.note ? ' · ' + advance.note : '')} value={'− ' + displayCents(advance.cents)} minus />)}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { computeWeeklyStatement, weeklyFeeMode } from '../src/lib/earnings/weekly.ts';
 import { WEEKLY_RULE_IN_FORCE_V1, WEEKLY_RULE_V1 } from '../src/lib/earnings/weekly-rule.ts';
@@ -132,13 +133,16 @@ test('marcações e distâncias sobrepõem a fonte', () => {
 test('leitura da semana calcula ao vivo e marca o extrato provisório quando falta distância', async () => {
   const calls: { name: string; body: Record<string, unknown> }[] = [];
   const view = await readWeeklyWeek(deps(context(), calls), '2026-11-23');
-  const [first, second, credit] = weeklySourceFromRoutes(routes, '2026-11-23')[0].stops.map(stop => stop.creditKey);
-  assert.match(first!, /^credit:completed:[a-f0-9]{64}$/);
+  const source = weeklySourceFromRoutes(routes, '2026-11-23')[0].stops;
+  const [first, second, credit, loose] = source.map(stop => stop.creditKey);
+  const noVisit = source[2].noVisitCreditKey;
+  assert.match(first, /^credit:completed:[a-f0-9]{64}$/);
   assert.notEqual(first, second);
-  assert.match(credit!, /^credit:failed:[a-f0-9]{64}$/);
+  assert.match(credit, /^credit:failed:[a-f0-9]{64}$/);
+  assert.match(noVisit!, /^credit:no_visit:[a-f0-9]{64}$/);
   assert.deepEqual(calls[0], { name: 'rota_earnings_weekly_context', body: {
     p_week_start: '2026-11-23', p_source_uids: ['uid-rafael'],
-    p_stop_keys: ['route-a|id:s1', first, 'route-a|id:s2', second, 'route-a|id:s3', credit, 'route-a|id:s4'],
+    p_stop_keys: ['route-a|id:s1', first, 'route-a|id:s2', second, 'route-a|id:s3', credit, noVisit, 'route-a|id:s4', loose],
     p_address_keys: ['rua 10|75250000', 'rua go-2|74663520', 'rua t-30|74215060'],
   } });
   const driver = view.drivers[0];
@@ -713,6 +717,104 @@ test('frete recusa marcação incompatível, dados desatualizados, semana fechad
   rig.ctx.closings.push({ id: 'closed', status: 'closed', revision: 1, driverId: DRIVER_ANA, statement, updatedAt: '', closedAt: '' });
   await assert.rejects(rig.send({ mode: 'replace', expectedFee: 2200 }), /earnings_weekly_closed_conflict/);
   assert.equal(rig.calls.filter(call => call.name === 'rota_earnings_weekly_set_mark').length, 0);
+});
+
+// ---- Frete avulso: falha sem ida ao local e parada sem número de pedido ----
+const missedRaw = sharedStop({ deliveryStatus: 'failed', failureReason: 'recusou', wentToLocation: false });
+const looseRaw: RawStop = { id: 'av1', customerName: 'Loja Exemplo', cidade: 'Goiânia', deliveryStatus: 'completed' };
+const looseCommand = { mode: 'no_order', stopKey: 'route-ana|id:av1', expectedOrder: null, reason: 'Coleta na loja' };
+const firstStop = (view: Awaited<ReturnType<typeof readWeeklyWeek>>) => ({ driver: view.drivers[0], stop: view.drivers[0].statement.days[0].stops[0] });
+
+test('falha sem ida ao local: inclui, corrige e retira o frete sem mexer na resposta do entregador', async () => {
+  const rig = feeRig([anaRoute('2026-11-23', missedRaw)]);
+  const before = firstStop(await rig.read()).driver.statement;
+  const added = firstStop(await rig.send({ mode: 'no_visit' }));
+  assert.equal(added.stop.classification, 'manual_failure');
+  assert.equal(added.stop.wentToLocation, false);
+  assert.equal(added.driver.statement.totals.balanceCents, 1200);
+  assert.equal(added.driver.statement.totals.failures, 1);
+  assert.deepEqual(added.driver.statement.paidOrders, []);
+  const body = rig.calls.find(call => call.name === 'rota_earnings_weekly_set_mark')!.body;
+  assert.equal(body.p_went_to_location, null);
+  assert.match(String(body.p_stop_key), /^credit:/);
+  const credit = added.driver.credits!['route-ana|id:p100'];
+  assert.equal(credit.reason, 'Viagem conferida');
+  await assert.rejects(rig.send({ mode: 'no_visit' }), /earnings_weekly_fee_conflict/);
+  const edited = firstStop(await rig.send({ mode: 'no_visit', cents: 800, expectedFee: 1200, expectedUpdatedAt: credit.updatedAt }));
+  assert.equal(edited.stop.feeCents, 800);
+  assert.equal(rig.ctx.marks.length, 1);
+  const cleared = await rig.send({ mode: 'no_visit', cents: null, expectedFee: 800,
+    expectedUpdatedAt: edited.driver.credits!['route-ana|id:p100'].updatedAt });
+  assert.deepEqual(firstStop(cleared).driver.statement, before);
+});
+
+test('autorização com ida e sem ida ao local são separadas: corrigir a visita não paga a outra', async () => {
+  const visit = (wentToLocation: boolean) => manualMark('route-ana|id:p100', { manualFeeCents: null, wentToLocation });
+  // Frete avulso sem ida; depois o financeiro confirma a ida: vale a tabela, não o avulso.
+  const missed = feeRig([anaRoute('2026-11-23', missedRaw)]);
+  await missed.send({ mode: 'no_visit' });
+  missed.ctx.marks.push(visit(true));
+  const confirmed = firstStop(await missed.read());
+  assert.equal(confirmed.stop.classification, 'visited_refused');
+  assert.equal(confirmed.stop.feeCents, 2200);
+  assert.deepEqual(confirmed.driver.credits, {});
+  // Frete da tentativa com ida; depois o financeiro corrige para "não foi": volta a zero.
+  const visited = feeRig([anaRoute('2026-11-23', visitedStop), brunoRoute('2026-11-24', deliveredStop)]);
+  await visited.send();
+  visited.ctx.marks.push(visit(false));
+  const corrected = pickStop(await visited.read(), 'uid-ana');
+  assert.equal(corrected.stop.classification, 'failure');
+  assert.equal(corrected.stop.feeCents, 0);
+  assert.deepEqual(corrected.driver.credits, {});
+});
+
+test('parada sem número: inclui, corrige e retira o frete, mesmo marcada como não é pedido', async () => {
+  for (const marks of [[], [manualMark('route-ana|id:av1', { notOrder: true, manualFeeCents: null, reason: 'ajuste' })]]) {
+    const rig = feeRig([anaRoute('2026-11-23', looseRaw)], pairContext({ marks }));
+    const before = firstStop(await rig.read()).driver.statement;
+    const added = firstStop(await rig.send(looseCommand));
+    assert.equal(added.stop.classification, 'manual_service');
+    assert.equal(added.stop.feeCents, 1200);
+    assert.equal(added.driver.statement.totals.balanceCents, 1200);
+    assert.equal(added.driver.reviews['route-ana|id:av1'].status, 'pending');
+    assert.equal(rig.ctx.marks.length, marks.length + 1);
+    const credit = added.driver.credits!['route-ana|id:av1'];
+    const cleared = await rig.send({ ...looseCommand, cents: null, expectedFee: 1200, expectedUpdatedAt: credit.updatedAt });
+    assert.deepEqual(firstStop(cleared).driver.statement, before);
+  }
+});
+
+test('frete da parada sem número não passa para outra parada que ocupar a mesma posição', async () => {
+  const { id: _id, ...noId } = looseRaw;
+  const docs = [anaRoute('2026-11-23', noId)];
+  const rig = feeRig(docs);
+  const command = { ...looseCommand, stopKey: 'route-ana|index:0' };
+  assert.equal(firstStop(await rig.send(command)).stop.feeCents, 1200);
+  docs[0] = anaRoute('2026-11-23', { ...noId, customerName: 'Outro cliente' });
+  assert.equal(firstStop(await rig.read()).stop.feeCents, 0);
+  docs[0] = anaRoute('2026-11-23', { ...noId, orderNumber: 'P77' });
+  assert.equal(firstStop(await rig.read()).stop.classification, 'delivered');
+});
+
+test('frete avulso recusa modo trocado, valor zero, pedido incoerente e parada cancelada', async () => {
+  const missed = feeRig([anaRoute('2026-11-23', missedRaw)]);
+  for (const mode of ['replace', 'attempt', 'unconfirmed']) await assert.rejects(missed.send({ mode }), /earnings_weekly_fee_conflict/);
+  const loose = feeRig([anaRoute('2026-11-23', looseRaw)]);
+  await assert.rejects(loose.send({ ...looseCommand, expectedRelated: '0'.repeat(64) }), /earnings_weekly_fee_conflict/);
+  for (const change of [{ cents: 0 }, { expectedOrder: 'P1' }, { mode: 'no_visit' }]) assert.throws(() => loose.send({ ...looseCommand, ...change }));
+  const cancelled = feeRig([anaRoute('2026-11-23', looseRaw)], pairContext({
+    marks: [manualMark('route-ana|id:av1', { cancelled: true, manualFeeCents: null })],
+  }));
+  await assert.rejects(cancelled.send(looseCommand), /earnings_weekly_fee_conflict/);
+  for (const rig of [missed, loose, cancelled]) {
+    assert.equal(rig.calls.filter(call => call.name === 'rota_earnings_weekly_set_mark').length, 0);
+  }
+});
+
+test('a chave dos fretes já gravados em produção não muda', () => {
+  const [stop] = weeklySourceFromRoutes([anaRoute('2026-11-23', visitedStop)], '2026-11-23')[0].stops;
+  assert.equal(stop.creditKey, 'credit:failed:' + createHash('sha256')
+    .update(JSON.stringify(['uid-ana', '2026-11-23', 'route-ana|id:p100', 'P100'])).digest('hex'));
 });
 
 // ---- Maps só onde a taxa depende da distância, dentro do tempo da rota ----

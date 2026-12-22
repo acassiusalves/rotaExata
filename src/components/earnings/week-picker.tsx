@@ -35,9 +35,9 @@ export function WeekPicker({ week, disabled, onChange, minWeek, align = 'end', c
   const [open, setOpen] = useState(false);
   const current = mondayOf(today());
   const choose = (value: string) => { onChange(mondayOf(value)); setOpen(false); };
-  // Com semana mínima (escolher quando algo começa), os atalhos olham para a frente.
+  // Com semana mínima (escolher quando algo começa), os atalhos olham para a frente e para a semana passada, se ela ainda valer.
   const presets: [string, string][] = (minWeek
-    ? [['Esta semana', current], ['Próxima semana', addDays(current, 7)], ['Daqui a 2 semanas', addDays(current, 14)]] as [string, string][]
+    ? [['Semana passada', addDays(current, -7)], ['Esta semana', current], ['Próxima semana', addDays(current, 7)], ['Daqui a 2 semanas', addDays(current, 14)]] as [string, string][]
     : [['Esta semana', current], ['Semana passada', addDays(current, -7)], ['Semana retrasada', addDays(current, -14)]] as [string, string][])
     .filter(([, value]) => !minWeek || value >= minWeek);
   return <Popover open={open} onOpenChange={setOpen}>

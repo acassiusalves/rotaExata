@@ -24,9 +24,10 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('set_distance'), weekStart: weekStartSchema, addressKey: addressKeyField, distanceMeters: z.number().int().min(0).max(1000000), reason }).strict(),
   z.object({
     action: z.literal('set_fee'), weekStart: weekStartSchema, sourceUid, stopKey, reason,
-    mode: z.enum(['replace', 'attempt', 'unconfirmed', 'redelivery']),
+    // no_visit: falha sem ida ao local; no_order: parada sem número de pedido (a única sem expectedOrder).
+    mode: z.enum(['replace', 'attempt', 'unconfirmed', 'redelivery', 'no_visit', 'no_order']),
     cents: z.number().int().min(0).max(MAX_MANUAL_FEE_CENTS).nullable(),
-    expectedOrder: z.string().min(1).max(100), expectedFee: z.number().int().nonnegative().nullable(),
+    expectedOrder: z.string().min(1).max(100).nullable(), expectedFee: z.number().int().nonnegative().nullable(),
     expectedUpdatedAt: z.string().max(64).nullable(),
     expectedRelated: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict(),
@@ -61,6 +62,9 @@ export const weeklyCommandSchema = z.discriminatedUnion('action', [
   }
   if (command.action === 'set_fee' && command.mode === 'redelivery' && command.cents !== null && !command.expectedRelated) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['expectedRelated'], message: 'weekly_redelivery_needs_source' });
+  }
+  if (command.action === 'set_fee' && (command.mode === 'no_order') !== (command.expectedOrder === null)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['expectedOrder'], message: 'weekly_fee_order_mismatch' });
   }
   if (command.action === 'set_reviews' && command.status === 'disputed' && !command.note) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'weekly_dispute_needs_note' });
@@ -254,11 +258,20 @@ export function weeklyStopSituation(
     manual_attempt: 'Frete adicional pela tentativa',
     manual_redelivery: 'Frete adicional de reentrega',
     manual_open: 'Frete manual sem baixa',
+    manual_failure: 'Frete avulso, sem ida ao local',
+    manual_service: 'Frete avulso, parada sem pedido',
     open: null,
     cancelled: 'Cancelada, fora da conta',
     not_order: 'Não é pedido, sem taxa',
   };
   return { outcome, label, reason, detail: detail[stop.classification], warn: stop.classification === 'failure' && stop.unknownVisit };
+}
+
+// Motivo do R$ 0,00 na coluna Frete. Nulo quando a coluna Situação já explica (cancelada, frete em outra parada, ida a confirmar).
+export function unpaidReason(stop: Pick<WeeklyStopResult, 'classification' | 'unknownVisit' | 'orderKey'>): string | null {
+  if (stop.classification === 'failure') return stop.unknownVisit ? null : 'Não foi ao local';
+  if (stop.classification === 'not_order') return stop.orderKey ? 'Não é pedido' : 'Sem número de pedido';
+  return null;
 }
 
 // Caixa de detalhes da parada: ida ao local (só falha), efeito na taxa e na meta do bônus.
@@ -296,7 +309,7 @@ export function weeklyStopFacts(
   const goal = stop.classification === 'delivered' && stop.payable ? 'Conta como realizada'
     : stop.classification === 'manual_redelivery' ? 'O adicional de reentrega não altera a meta'
     : stop.classification === 'visited_absent' || stop.classification === 'visited_refused' || stop.classification === 'manual_attempt' ? 'Conta como falha (a taxa é paga pela ida ao local)'
-      : stop.classification === 'failure' ? 'Conta como falha'
+      : stop.classification === 'failure' || stop.classification === 'manual_failure' ? 'Conta como falha'
         : stop.classification === 'paid_elsewhere' ? (stop.status === 'failed' ? 'Conta como falha' : 'Não conta: o pedido já conta na outra parada')
           : 'Não conta';
   return { visit, fee, goal };
@@ -304,7 +317,7 @@ export function weeklyStopFacts(
 
 // Contagem do dia pelo resultado no app: falha com ida ao local é paga, mas conta como falha na meta do bônus.
 export function weeklyOutcomeCounts(stops: Pick<WeeklyStopResult, 'status' | 'classification' | 'wentToLocation'>[]) {
-  const counted = stops.filter(stop => stop.classification !== 'cancelled' && stop.classification !== 'not_order');
+  const counted = stops.filter(stop => !['cancelled', 'not_order', 'manual_service'].includes(stop.classification));
   const failed = counted.filter(stop => stop.status === 'failed');
   return {
     delivered: counted.filter(stop => stop.status === 'completed').length,
