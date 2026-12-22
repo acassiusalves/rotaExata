@@ -1,5 +1,6 @@
 import { test as baseTest, expect } from '@playwright/test';
 import { createHash, randomUUID } from 'node:crypto';
+import { fakeGoogleMaps } from './google-maps.mjs';
 import { base, pages, publishableKey, seedLunnaPlanningStop, seedPlanningData, source } from './planning-data.mjs';
 
 const test = baseTest.extend({
@@ -411,6 +412,33 @@ test('service allocation survives reload and can return through the route page',
   expect(linked.get('rotaExataServiceId')).toBe(planning.service.id);
   expect(linked.get('logisticsStatus')).toBe('programado');
 });
+
+for (const view of ['route','service']) {
+  test('the map balloon returns a point to the pool on '+view, async ({ page, planning }) => {
+    const { active, closed, order, pool, first, second } = planning;
+    await Promise.all([
+      active.update({stops:[first,second,pool],unassignedStops:[]}),
+      closed.update({unassignedStops:[]}),
+      order.update({rotaExataRouteId:active.id,rotaExataRouteCode:'LNS-TESTE-A'}),
+    ]);
+    await page.route('https://maps.googleapis.com/maps/api/js?**',route=>route.fulfill({contentType:'text/javascript',body:fakeGoogleMaps}));
+    await page.goto(pages[view]);
+    const returned = planResponse(page,'return');
+    // The map redraws its markers while the page loads, and that closes the balloon.
+    await expect(async () => {
+      await page.getByRole('button',{name:'Marcador Parada 3: '+pool.customerName,exact:true}).click({timeout:2000});
+      await page.locator('[data-action="remove"][data-stop-id="'+pool.id+'"]').click({timeout:2000});
+    }).toPass();
+    expect((await returned).status()).toBe(200);
+    await expect(available(page,pool.customerName)).toBeVisible();
+    await expect(stop(page,pool.customerName)).toHaveCount(0);
+    const linked = await order.get();
+    expect(linked.get('rotaExataRouteId')).toBeNull();
+    expect(linked.get('logisticsStatus')).toBe('programado');
+    // The point is available to the whole service without being copied to the other routes.
+    expect((await closed.get()).get('unassignedStops')).toEqual([]);
+  });
+}
 
 test('a new Lunna order with the default checklist stays in the service draft after reload', async ({ page, planning }) => {
   const { service, active, order, first, second, old, pool } = planning;

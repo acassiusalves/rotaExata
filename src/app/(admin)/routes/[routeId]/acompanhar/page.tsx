@@ -3815,8 +3815,13 @@ export default function RouteAcompanharPage() {
     if (!stopToMove) return;
 
     let removedStop = stopToMove;
-    const plannedStops = removeStopWithSameIdentity(targetRoute.stops, stopToMove);
+    const plannedStops = removeStopWithSameIdentity(pendingEdits[routeKey] ?? targetRoute.stops, stopToMove);
     const firestoreRouteId = getFirestoreRouteId(routeKey);
+    if (native && firestoreRouteId) {
+      await persistPoolMove('return', routeKey, firestoreRouteId, targetRoute, stopToMove, plannedStops, routeData.origin);
+      return;
+    }
+
     const routeInfo = plannedStops.length > 0
       ? await computeRoute(routeData.origin, plannedStops)
       : null;

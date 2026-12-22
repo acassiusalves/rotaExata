@@ -36,16 +36,17 @@ export function servicePoolState(
   const members = storedPlaces(service, 'allStops');
   const planningMembers = servicePlanningStops(members, service?.get('source'));
   const targetPool = storedPlaces(target, 'unassignedStops');
-  const mirrors = siblings.map(doc => ({
-    doc, stops: storedPlaces(doc, 'stops'), pool: servicePlanningStops(storedPlaces(doc, 'unassignedStops'), undefined),
-  }));
   const remainingMembers = new Set(members.filter(stop => !stop.unlinkedAt).flatMap(poolStopKeys));
+  // An order sent again to the same service is a live member. Its old unlinked copies no longer hide it.
+  const currentPool = (document: DocumentSnapshot | undefined) => servicePlanningStops(storedPlaces(document, 'unassignedStops'), undefined)
+    .filter(stop => !stop.unlinkedAt || !poolStopKeys(stop).some(key => remainingMembers.has(key)));
+  const mirrors = siblings.map(doc => ({ doc, stops: storedPlaces(doc, 'stops'), pool: currentPool(doc) }));
   const unlinkedKeys: unknown = service?.get('unlinkedPoolStopKeys');
   const removed = Array.isArray(unlinkedKeys) ? unlinkedKeys.filter(key => !remainingMembers.has(key)) : [];
   const excluded = excludedPoolStopKeys([...planningMembers, ...mirrors.flatMap(row => row.pool)], removed);
   const readableMembers = !service || !visibility || visibility.service(service.id) ? planningMembers : [];
   const candidates = [
-    ...readableMembers, ...servicePlanningStops(targetPool, undefined),
+    ...readableMembers, ...currentPool(target),
     ...mirrors.filter(({ doc }) => doc.id !== target?.id && (!visibility || visibility.route(doc))).flatMap(row => row.pool),
   ];
   return { targetPool, members, planningMembers, candidates, mirrors, excluded };
