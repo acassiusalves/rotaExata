@@ -4201,6 +4201,11 @@ export default function ServiceAcompanharPage() {
     let removedStop = stopToMove;
     const plannedStops = removeStopWithSameIdentity(draftStops, stopToMove);
     const firestoreRouteId = getFirestoreRouteId(routeKey);
+    if (native && firestoreRouteId) {
+      await persistPoolMove('return', routeKey, firestoreRouteId, targetRoute, stopToMove, plannedStops, routeData.origin);
+      return;
+    }
+
     const routeInfo = plannedStops.length > 0
       ? await computeRoute(routeData.origin, plannedStops)
       : null;
