@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addressKey, computeWeeklyStatement, mondayOf, routeDayFromInstant, stopFee,
+  addressKey, computeWeeklyStatement, mondayOf, routeDayFromInstant, stopFee, weeklyFeeMode,
   type WeeklyAdvance, type WeeklyInput, type WeeklyStatement, type WeeklyStopInput,
 } from '../src/lib/earnings/weekly.ts';
-import { weeklyOutcomeCounts, weeklyStopFacts, weeklyStopSituation } from '../src/lib/earnings/weekly-contract.ts';
+import { unpaidReason, weeklyOutcomeCounts, weeklyStopFacts, weeklyStopSituation } from '../src/lib/earnings/weekly-contract.ts';
 
 // st: ok = entregue; foi = falhou, foi até o local (ausente); recus = falhou, foi até o local (recusou);
 // falha = falhou, não foi até o local; jun = falhou, foi até o local, pedido pago em outra parada; aberta = pendente.
@@ -451,6 +451,112 @@ test('taxa manual em parada que não é paga não tem efeito algum', () => {
   assert.equal(twice.days[1].stops[0].classification, 'paid_elsewhere');
   assert.equal(twice.days[1].stops[0].feeCents, 0);
   assert.equal(twice.totals.feesCents, 700);
+});
+
+// P5271: o cliente recusou e o entregador respondeu no app que não foi até o local.
+const missedStop = (extra: Partial<WeeklyStopInput> = {}) => one({
+  stopKey: 'r1|1', sequence: 1, orderNumber: 'P5271', status: 'failed', failureReason: 'recusou', wentToLocation: false, ...extra,
+});
+
+test('falha sem ida ao local aceita frete avulso sem mudar a visita, a diária nem a meta', () => {
+  const before = week([one({}), missedStop()]);
+  assert.equal(before.days[0].stops[1].feeCents, 0);
+  assert.equal(weeklyFeeMode(before.days[0].stops[1]), 'no_visit');
+  const after = week([one({}), missedStop({ manualCreditCents: 1200 })]);
+  const stop = after.days[0].stops[1];
+  assert.equal(stop.classification, 'manual_failure');
+  assert.equal(stop.feeCents, 1200);
+  assert.equal(stop.feeReason, 'manual');
+  assert.equal(stop.wentToLocation, false);
+  assert.equal(weeklyFeeMode(stop), 'no_visit');
+  assert.deepEqual(after.totals, {
+    ...before.totals, paid: 2, feesCents: before.totals.feesCents + 1200,
+    grossCents: before.totals.grossCents + 1200, balanceCents: before.totals.balanceCents + 1200,
+  });
+  // Sozinho no dia, o frete avulso não cria diária nem toma o pedido de uma entrega futura.
+  const alone = week([missedStop({ manualCreditCents: 1200 })]);
+  assert.equal(alone.totals.allowanceCents, 0);
+  assert.equal(alone.totals.balanceCents, 1200);
+  assert.deepEqual(alone.paidOrders, []);
+});
+
+test('frete avulso da falha soma com o frete da entrega feita depois', () => {
+  const statement = week([
+    missedStop({ manualCreditCents: 500 }),
+    one({ stopKey: 'r2|0', routeId: 'r2', routeDate: '2026-11-24', orderNumber: 'P5271' }),
+  ]);
+  assert.equal(statement.days[0].stops[0].feeCents, 500);
+  assert.equal(statement.days[1].stops[0].classification, 'delivered');
+  assert.equal(statement.days[1].stops[0].feeCents, 700);
+  assert.deepEqual(statement.paidOrders, ['P5271']);
+});
+
+test('falha sem resposta sobre a ida ao local: o frete definido pelo financeiro resolve a pendência', () => {
+  const unknown = week([one({}), missedStop({ wentToLocation: null })]);
+  assert.equal(unknown.provisional, true);
+  assert.equal(weeklyFeeMode(unknown.days[0].stops[1]), 'no_visit');
+  const paid = week([one({}), missedStop({ wentToLocation: null, manualCreditCents: 900 })]);
+  assert.equal(paid.totals.unknownVisits, 0);
+  assert.equal(paid.provisional, false);
+  assert.equal(paid.totals.failures, 1);
+});
+
+test('parada sem número de pedido aceita frete avulso e continua fora da meta e da diária', () => {
+  for (const extra of [{}, { status: 'failed' as const, wentToLocation: false }, { notOrder: true }]) {
+    const loose = (manualCreditCents?: number) => one({ stopKey: 'r1|1', sequence: 1, orderNumber: null, city: null, ...extra, manualCreditCents });
+    const before = week([one({}), loose()]);
+    assert.equal(before.days[0].stops[1].feeCents, 0);
+    assert.equal(weeklyFeeMode(before.days[0].stops[1]), 'no_order');
+    const after = week([one({}), loose(1500)]);
+    const stop = after.days[0].stops[1];
+    assert.equal(stop.classification, 'manual_service');
+    assert.equal(stop.feeCents, 1500);
+    assert.equal(weeklyFeeMode(stop), 'no_order');
+    assert.equal(after.totals.feesCents, before.totals.feesCents + 1500);
+    for (const key of ['realized', 'failures', 'open', 'cancelled', 'allowanceCents', 'bonusCents', 'realizedBasisPoints'] as const) {
+      assert.equal(after.totals[key], before.totals[key], key);
+    }
+    assert.deepEqual(after.paidOrders, before.paidOrders);
+    assert.deepEqual(weeklyOutcomeCounts(after.days[0].stops), weeklyOutcomeCounts(before.days[0].stops));
+    assert.equal(week([loose(1500)]).totals.allowanceCents, 0);
+  }
+});
+
+test('parada cancelada, e pedido com número marcado como não é pedido, seguem sem frete avulso', () => {
+  for (const stop of [
+    missedStop({ cancelled: true, manualCreditCents: 1200 }),
+    one({ orderNumber: null, cancelled: true, manualCreditCents: 1200 }),
+    one({ notOrder: true, manualCreditCents: 1200 }),
+  ]) {
+    const [result] = week([stop]).days[0].stops;
+    assert.equal(result.payable, false);
+    assert.equal(result.feeCents, 0);
+    assert.equal(weeklyFeeMode(result), null);
+  }
+});
+
+test('a linha sem frete diz o motivo do zero; os textos do frete avulso não falam em ida ao local', () => {
+  const [missed, unknown, loose, marked, cancelled, delivered, paidMiss, paidLoose] = week([
+    missedStop({ stopKey: 'a', sequence: 0 }),
+    missedStop({ stopKey: 'b', sequence: 1, orderNumber: 'P2', wentToLocation: null }),
+    one({ stopKey: 'c', sequence: 2, orderNumber: null }),
+    one({ stopKey: 'd', sequence: 3, orderNumber: 'P3', notOrder: true }),
+    missedStop({ stopKey: 'e', sequence: 4, orderNumber: 'P4', cancelled: true }),
+    one({ stopKey: 'f', sequence: 5, orderNumber: 'P5' }),
+    missedStop({ stopKey: 'g', sequence: 6, orderNumber: 'P6', manualCreditCents: 800 }),
+    one({ stopKey: 'h', sequence: 7, orderNumber: null, manualCreditCents: 800 }),
+  ]).days[0].stops;
+  assert.equal(unpaidReason(missed), 'Não foi ao local');
+  assert.equal(unpaidReason(loose), 'Sem número de pedido');
+  assert.equal(unpaidReason(marked), 'Não é pedido');
+  // Estes já têm aviso próprio na coluna Situação, ou têm frete.
+  for (const stop of [unknown, cancelled, delivered, paidMiss, paidLoose]) assert.equal(unpaidReason(stop), null);
+  assert.equal(weeklyStopSituation(paidMiss).detail, 'Frete avulso, sem ida ao local');
+  assert.equal(weeklyStopSituation(paidLoose).detail, 'Frete avulso, parada sem pedido');
+  assert.deepEqual(weeklyStopFacts(paidMiss, null), {
+    visit: { answer: 'Não', source: 'Informado pelo entregador no app' }, fee: { cents: 800, note: 'taxa manual' }, goal: 'Conta como falha',
+  });
+  assert.equal(weeklyStopFacts(paidLoose, null).goal, 'Não conta');
 });
 
 test('taxa manual inválida (negativa, quebrada, acima de R$ 1.000,00 ou NaN) é recusada; limites 0 e 100000 valem', () => {

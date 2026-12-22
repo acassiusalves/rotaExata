@@ -8,7 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { displayCents } from '@/lib/driver-statement';
 import { foldText, weeklyFeeMode, type WeeklyStopResult } from '@/lib/earnings/weekly';
-import { weeklyOutcomeCounts, type WeeklyDriverView, type WeeklyStopReview } from '@/lib/earnings/weekly-contract';
+import { unpaidReason, weeklyOutcomeCounts, type WeeklyDriverView, type WeeklyStopReview } from '@/lib/earnings/weekly-contract';
 import type { WeeklyRuleDefinition } from '@/lib/earnings/weekly-rule';
 import { km, stopOnDistanceMap, weeklyDayLabel } from './weekly-statement-view';
 import { WeeklyStopSituation } from './weekly-stop-situation';
@@ -168,6 +168,7 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
                 const place = [stop.neighborhood, stop.city].filter(Boolean).join(', ') || 'Endereço sem cidade';
                 const checked = selected.has(stop.stopKey);
                 const fee = stop.payable && stop.feeCents === null ? 'A confirmar' : displayCents(stop.feeCents ?? 0);
+                const whyZero = unpaidReason(stop);
                 return <tr key={stop.stopKey} className={'border-b align-top hover:bg-muted/30 ' + (checked ? 'bg-primary/5' : '')}>
                   <td className="px-3 py-3">{!readOnly && <Checkbox checked={checked} onCheckedChange={on => toggle(stop.stopKey, on === true)}
                     aria-label={'Selecionar pedido ' + (stop.orderNumber ?? 'sem número')} />}</td>
@@ -190,11 +191,12 @@ export function WeeklyOrdersTable({ driver, rule, readOnly, busy, onReview, onDi
                   <td className="whitespace-nowrap px-3 py-3 text-right font-medium tabular-nums">
                     {!readOnly && weeklyFeeMode(stop) ? <button type="button" aria-haspopup="dialog" disabled={busy}
                       className="-mr-1 inline-flex min-h-8 items-center gap-1.5 rounded-md px-1 hover:bg-primary/10 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                      aria-label={'Ajustar frete de ' + stop.orderNumber + ' em ' + weeklyDayLabel(stop.routeDate) + ', ' + fee}
+                      aria-label={'Ajustar frete ' + (stop.orderKey ? 'de ' + stop.orderNumber : 'da parada sem número') + ' em ' + weeklyDayLabel(stop.routeDate) + ', ' + fee}
                       title={weeklyFeeMode(stop) === 'redelivery' ? 'Ajustar frete da reentrega' : 'Ajustar frete'} onClick={() => onFee(stop)}>
                       {fee}<Pencil className="size-3.5 text-primary" aria-hidden="true" />
                     </button> : fee}
                     {stop.feeReason === 'manual' && <span className="block text-[11px] text-primary">Manual</span>}
+                    {whyZero && <span className="block whitespace-normal text-[11px] font-normal leading-tight text-muted-foreground">{whyZero}</span>}
                   </td>
                   <td className="px-3 py-3"><ReviewCell review={reviewOf(stop)} readOnly={readOnly} busy={busy} onConfirm={() => void review([stop.stopKey], 'confirmed')} /></td>
                   <td className="px-2 py-2 text-right">{rowMenu(stop)}</td>

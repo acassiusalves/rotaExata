@@ -57,7 +57,7 @@ export type WeeklyStopInput = {
   distanceNeedsReview: boolean;
   // Taxa digitada pelo financeiro para a parada (centavos, 0 a MAX_MANUAL_FEE_CENTS); vale só para parada paga.
   manualFeeCents?: number | null;
-  // Autorização específica para uma viagem adicional ou para uma parada sem baixa.
+  // Autorização específica para uma viagem adicional, uma parada sem baixa, uma falha sem ida ao local ou uma parada sem pedido.
   // Uma correção anterior da tabela nunca autoriza outra taxa por conta própria.
   manualCreditCents?: number | null;
 };
@@ -75,7 +75,8 @@ export type WeeklyInput = {
 
 export type WeeklyClassification =
   | 'delivered' | 'visited_absent' | 'visited_refused' | 'failure'
-  | 'paid_elsewhere' | 'open' | 'cancelled' | 'not_order' | 'manual_attempt' | 'manual_redelivery' | 'manual_open';
+  | 'paid_elsewhere' | 'open' | 'cancelled' | 'not_order' | 'manual_attempt' | 'manual_redelivery' | 'manual_open'
+  | 'manual_failure' | 'manual_service';
 
 export type WeeklyFeeReason = 'fixed_city' | 'distance_band' | 'missing_distance' | 'city_not_in_policy' | 'manual';
 
@@ -231,9 +232,11 @@ export function stopFee(
 
 type Draft = WeeklyStopResult;
 
-// Cada adicional remunera somente aquela viagem, sem disputar o frete principal.
+// Cada adicional remunera somente aquela parada, sem disputar o frete principal: tentativa com ida ao local, reentrega,
+// falha sem ida ao local (manual_failure) e parada sem número de pedido (manual_service).
+const EXTRA_FEES: readonly WeeklyClassification[] = ['manual_attempt', 'manual_redelivery', 'manual_failure', 'manual_service'];
 export function isExtraFee(stop: Pick<WeeklyStopResult, 'classification'>): boolean {
-  return stop.classification === 'manual_attempt' || stop.classification === 'manual_redelivery';
+  return EXTRA_FEES.includes(stop.classification);
 }
 
 export function claimsOrder(stop: WeeklyStopResult): boolean {
@@ -241,10 +244,14 @@ export function claimsOrder(stop: WeeklyStopResult): boolean {
 }
 
 export function weeklyFeeMode(stop: WeeklyStopResult) {
-  if (!stop.orderKey || stop.cancelled || stop.notOrder) return null;
+  if (stop.cancelled) return null;
+  // Sem número a parada já nasce fora da conta: a marca "Não é pedido" não acrescenta nada e não impede o frete avulso.
+  if (!stop.orderKey) return 'no_order';
+  if (stop.notOrder) return null;
   if (stop.status === 'open') return 'unconfirmed';
   if (stop.status === 'completed' && (stop.classification === 'paid_elsewhere' || stop.classification === 'manual_redelivery')) return 'redelivery';
   if (stop.status === 'failed' && stop.wentToLocation && (stop.classification === 'paid_elsewhere' || stop.manualCreditCents != null)) return 'attempt';
+  if (stop.classification === 'failure' || stop.classification === 'manual_failure') return 'no_visit';
   return stop.payable ? 'replace' : null;
 }
 
@@ -254,19 +261,20 @@ function countsAsRealized(item: Draft): boolean {
 }
 
 // Meta do bônus: toda tentativa que falhou conta como falha, inclusive a que
-// pagou taxa pela ida ao local. Cancelada pelo financeiro e não-pedido ficam fora.
+// pagou taxa pela ida ao local. Cancelada pelo financeiro e não-pedido (mesmo com frete avulso) ficam fora.
 function countsAsFailure(item: Draft): boolean {
-  return item.status === 'failed' && item.classification !== 'cancelled' && item.classification !== 'not_order';
+  return item.status === 'failed' && !['cancelled', 'not_order', 'manual_service'].includes(item.classification);
 }
 
 function initialClassification(stop: WeeklyStopInput, orderKey: string | null): WeeklyClassification {
+  if (!orderKey && !stop.cancelled && stop.manualCreditCents != null) return 'manual_service';
   if (stop.notOrder || !orderKey) return 'not_order';
   if (stop.status === 'open' || !STOP_STATUSES.includes(stop.status)) return 'open';
   if (stop.cancelled) return 'cancelled';
   if (stop.status === 'completed') return stop.manualCreditCents != null ? 'manual_redelivery' : 'delivered';
   if (stop.wentToLocation === true && stop.manualCreditCents != null) return 'manual_attempt';
   if (stop.wentToLocation === true) return foldText(stop.failureReason ?? '') === 'recusou' ? 'visited_refused' : 'visited_absent';
-  return 'failure';
+  return stop.manualCreditCents != null ? 'manual_failure' : 'failure';
 }
 
 function chronological(a: WeeklyStopInput, b: WeeklyStopInput): number {
@@ -313,7 +321,7 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
     const classification = initialClassification(stop, orderKey);
     if (classification === 'open' && !STOP_STATUSES.includes(stop.status)) issues.push({ code: 'unknown_status', stopKey: stop.stopKey });
     return {
-      ...stop, orderKey, classification, payable: false, feeCents: 0, feeReason: null, paidElsewhereOn: null,
+      ...stop, orderKey, classification, payable: isExtraFee({ classification }), feeCents: 0, feeReason: null, paidElsewhereOn: null,
       unknownVisit: classification === 'failure' && stop.wentToLocation === null,
     };
   });
@@ -340,7 +348,6 @@ export function computeWeeklyStatement(input: WeeklyInput, policy: WeeklyPolicy 
     // Não deixar o adicional ganhar a taxa principal, mesmo na prévia de um só entregador.
     for (const item of list) {
       if (!isExtraFee(item)) continue;
-      item.payable = true;
       item.paidElsewhereOn = winner?.routeDate ?? null;
     }
     for (const item of candidates) {

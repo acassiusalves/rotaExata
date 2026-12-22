@@ -36,6 +36,8 @@ export function stopAttention(stop: WeeklyStopResult, primary?: WeeklyFeeSource)
     stop.classification === 'manual_redelivery' ? 'Adicional de reentrega' : null,
     stop.classification === 'manual_attempt' ? 'Frete da tentativa' : null,
     stop.classification === 'manual_open' ? 'Frete sem baixa' : null,
+    stop.classification === 'manual_failure' ? 'Frete sem ida ao local' : null,
+    stop.classification === 'manual_service' ? 'Frete avulso' : null,
     stop.classification === 'failure' && stop.unknownVisit ? 'Ida ao local a confirmar' : null,
     stop.payable && stop.feeCents === null ? pendingFeeText[stop.feeReason ?? ''] ?? 'Taxa a confirmar' : null,
     stop.distanceNeedsReview ? 'Distância a conferir' : null,

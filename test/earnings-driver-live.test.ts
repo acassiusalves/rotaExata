@@ -239,8 +239,9 @@ test('conta do entregador: lê as rotas dele e chama a RPC própria com as chave
   assert.equal(call.name, 'rota_earnings_weekly_driver_live');
   assert.equal(call.body.p_week_start, WEEK);
   const keys = call.body.p_stop_keys as string[];
-  assert.equal(new Set(keys).size, 5);
-  assert.equal(keys.filter(key => key.startsWith('credit:completed:')).length, 2);
+  // Três paradas e uma chave de frete avulso para cada uma, inclusive a sem número de pedido.
+  assert.equal(new Set(keys).size, 6);
+  assert.equal(keys.filter(key => key.startsWith('credit:completed:')).length, 3);
   assert.deepEqual(call.body.p_address_keys, ['rua a|74000000', 'rua c|74000000']);
   assert.deepEqual(call.body.p_order_keys, [orderKeyOf('P1'), orderKeyOf('P2')]);
   assert.equal((call.body.p_order_keys as string[]).length, 2);
