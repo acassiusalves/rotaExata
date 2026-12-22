@@ -3,7 +3,7 @@ import { FieldValue, Timestamp, type CollectionReference, type DocumentData, typ
 import { z } from 'zod';
 import { factsHash } from '../../../../functions/src/earnings-source-adapter.ts';
 import { isValidOrigin } from '../../default-origin.ts';
-import { getStopIdentityKey, stopHasExecution } from '../../route-stop-utils.ts';
+import { getStopIdentityKey, stopHasExecution, poolStopKeys } from '../../route-stop-utils.ts';
 import { stopAddressVersion } from '../../stop-address.ts';
 import { routeDocumentId, staffPlannedPlaceSchema } from '../../staff/route-contract.ts';
 import { lunnaPlanningOrderIdSchema, type PlanningAllocation, type StaffPlanBatch } from '../../staff/route-plan-contract.ts';
@@ -110,6 +110,13 @@ function validateOrder(allocation: Allocation, client: DocumentData | undefined)
 function containsOrder(copies: PlaceValue[], point: PlaceValue) {
   const identity = getStopIdentityKey(point);
   return copies.some(stop => !stop.unlinkedAt && (stop.id === point.id || getStopIdentityKey(stop) === identity));
+}
+
+// The service lists the points unlinked from it. A pool copy left behind by one of them is not a pending delivery.
+function livePool(route: DocumentSnapshot, service: DocumentSnapshot | undefined) {
+  const unlinked: unknown = service?.get('unlinkedPoolStopKeys');
+  const keys = new Set(Array.isArray(unlinked) ? unlinked : []);
+  return storedPlaces(route, 'unassignedStops').filter(stop => !poolStopKeys(stop).some(key => keys.has(key)));
 }
 
 function orderNumbers(document: DocumentSnapshot, additions: PlaceValue[]) {
@@ -229,7 +236,7 @@ export async function prepareLunnaPlanning(
     const allocation = { entry, order: orderDocs[index], queue: queueDocs[index] };
     validateOrder(allocation, clients.get(allocation.order.get('client.id')));
     const related = source.id === route.id ? [route] : [source, route];
-    if (related.some(doc => containsOrder([...storedPlaces(doc, 'stops'), ...storedPlaces(doc, 'unassignedStops')], entry.stop))) {
+    if (related.some(doc => containsOrder([...storedPlaces(doc, 'stops'), ...livePool(doc, service)], entry.stop))) {
       deny('staff_planning_stale');
     }
     const group = grouped.get(route.id) ?? [];
@@ -246,11 +253,15 @@ export async function prepareLunnaPlanning(
     const service = services.get(serviceId)!;
     const members = storedPlaces(service, 'allStops');
     const siblings = await tx.get(db.collection('routes').where('serviceId', '==', serviceId).select('stops', 'unassignedStops'));
-    const copies = [...members, ...siblings.docs.flatMap(doc => [
-      ...storedPlaces(doc, 'stops'), ...storedPlaces(doc, 'unassignedStops'),
-    ])];
+    const copies = [...members, ...siblings.docs.flatMap(doc => [...storedPlaces(doc, 'stops'), ...livePool(doc, service)])];
     if (new Set(additions.map(getStopIdentityKey)).size !== additions.length ||
         additions.some(point => containsOrder(copies, point))) deny('staff_planning_stale');
+    // The order is a member again, so its old copies would become available once more. Drop them now.
+    for (const doc of siblings.docs) {
+      const pool = storedPlaces(doc, 'unassignedStops');
+      const current = pool.filter(stop => !additions.some(point => containsOrder([stop], point)));
+      if (current.length !== pool.length) queueWrite(doc.ref, ref => tx.update(ref, { unassignedStops: current }));
+    }
     const allStops = [...members, ...additions];
     queueWrite(service.ref, ref => tx.update(ref, {
       allStops, lunnaOrderIds: orderNumbers(service, additions),
